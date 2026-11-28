@@ -8,7 +8,7 @@ Want to see what it looks like first? [Jump to the screenshots](#screenshots).
 
 Wave is still in beta, so it helps to be comfortable with Linux and networking. Both Wave and WaterWall run as root.
 
-Packages are available for x86-64 and ARM64. On Ubuntu 24.04 or a compatible glibc-based Linux system with systemd, run this as root or from an account with `sudo` access.
+to install run this as root or from an account with `sudo` access.
 
 ```bash
 (
@@ -21,9 +21,12 @@ Packages are available for x86-64 and ARM64. On Ubuntu 24.04 or a compatible gli
 )
 ```
 
-The installer asks which version to install, where to put it, and which port to use. Start Wave when prompted, then open the **full setup URL** it prints. The link contains a private setup key. Use it on a trusted network to choose your panel’s URL path and create your administrator account.
+The installer asks which version to install, where to put it, and which port to use. 
 
-Setup uses HTTP. I recommend enabling HTTPS under **Settings → Panel → TLS** before you manage Wave remotely. If the browser console has trouble connecting over HTTP on your phone, try HTTPS. [HTTPS setup](doc/authentication.md#configure-tls)
+Start Wave when prompted, then open the **full setup URL** it prints. The link contains a private setup key. Use it 
+on a trusted network to choose your panel’s URL path and create your administrator account.
+
+The panel supports both Http or enabling Tls to use Https. using Https is recommended for most usecases but there is no force. enable tls in the pnael under **Settings → Panel → TLS**  more info: [HTTPS setup](doc/authentication.md#configure-tls)
 
 - [Installation and management](doc/installing.md)
 - [Build from source](doc/building.md)
@@ -31,8 +34,11 @@ Setup uses HTTP. I recommend enabling HTTPS under **Settings → Panel → TLS**
 ## Useful stuff to know
 
 - **Managing Wave.** Type `sudo wave` in your terminal to open the management menu, or just `wave` if you’re already root. You can also go straight to a command. For example, `sudo wave status` shows whether the panel is running and the URL to open.
+
 - **Where things live.** By default, the first instance keeps its settings, configs, and WaterWall files in `/opt/wave`. The installer also creates a systemd service and a `wave` command. When you’re ready to remove that instance, `sudo wave uninstall` takes care of all three.
+
 - **Running a second panel.** Run the same installer again. If `/opt/wave` is taken, it suggests `/opt/wave2` and a free port. Accept those defaults and `sudo wave2` opens the menu for the second panel. The same idea works for `wave3`, `wave4`, and so on.
+
 - **Before an update or uninstall.** Stop WaterWall in **Panel Controls**, then choose **Backup** and save the ZIP somewhere private outside the install directory. Keep a separate copy of any TLS certificates and keys. For most upgrades, run `sudo wave update`. If you’re upgrading from v0.0.5-beta or earlier, follow the [reinstall instructions](doc/installing.md#update-or-revert-wave), then use **Restore** to bring your workspace back. [Backup and restore](doc/building.md#workspace-backup-and-restore)
 
 ## Contributing
