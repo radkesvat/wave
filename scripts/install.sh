@@ -12,6 +12,7 @@ prepare_release=
 assume_yes=false
 start=true
 update_helpers=(release-preparer updater update-archive)
+install_args=("$@")
 
 usage() {
     cat <<'EOF'
@@ -61,18 +62,13 @@ case $architecture in
 esac
 
 dependencies=(curl python3)
-admin=()
 if [[ -z $prepare_release ]]; then
-    dependencies+=(flock systemctl systemd-escape journalctl)
-    if (( EUID == 0 )); then
-        dependencies+=(setpriv useradd userdel nologin)
-        default_bin=/usr/local/bin
-    else
-        dependencies+=(sudo)
-        admin=(sudo --)
-        [[ ${HOME:-} == /* ]] || fail 'Set HOME to your absolute home directory.'
-        default_bin=$HOME/.local/bin
+    if (( EUID != 0 )); then
+        command -v sudo >/dev/null || fail 'Root access is required to install Wave.'
+        exec sudo -u root -- /usr/bin/env "XDG_BIN_HOME=${XDG_BIN_HOME:-/usr/local/bin}" \
+            "SSH_CONNECTION=${SSH_CONNECTION:-}" /bin/bash -- "${BASH_SOURCE[0]}" "${install_args[@]}"
     fi
+    dependencies+=(flock systemctl systemd-escape journalctl)
 elif ! $assume_yes || [[ -n $instance || -n $port ]] || ! $start; then
     fail '--prepare-release requires --yes and cannot be combined with installation options.'
 fi
@@ -82,7 +78,7 @@ done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || fail 'Install Python 3.9 or later and rerun the installer.'
 if [[ -z $prepare_release ]]; then
     systemctl show --property=Version --value >/dev/null 2>&1 || fail 'Wave requires a running systemd system manager.'
-    bin_dir=${XDG_BIN_HOME:-$default_bin}
+    bin_dir=${XDG_BIN_HOME:-/usr/local/bin}
     [[ $bin_dir == /* && ! $bin_dir =~ [[:cntrl:]] ]] || fail 'Use an absolute command directory.'
     bin_dir=$(realpath -m -- "$bin_dir")
 fi
@@ -113,28 +109,21 @@ created_link=
 manager_target=
 unit_stage=
 created_unit=
-created_account=
-elevate=()
-as_service=()
-
 cleanup() {
     if [[ -n $created_unit ]]; then
-        "${admin[@]}" systemctl disable -- "$unit" || :
-        "${admin[@]}" rm -f -- "$created_unit" || :
-        "${admin[@]}" systemctl daemon-reload || :
+        systemctl disable -- "$unit" || :
+        rm -f -- "$created_unit" || :
+        systemctl daemon-reload || :
     fi
     if [[ -n $unit_stage ]]; then
-        "${admin[@]}" rm -f -- "$unit_stage" || :
+        rm -f -- "$unit_stage" || :
     fi
     if [[ -n $created_link && $(readlink -- "$created_link" 2>/dev/null || :) == "$manager_target" ]]; then
         rm -f -- "$created_link"
     fi
     if [[ -n $pending_directory && -d $pending_directory ]]; then
         find "$pending_directory" -xdev -mindepth 1 -delete || :
-        "${elevate[@]}" rmdir -- "$pending_directory" || :
-    fi
-    if [[ -n $created_account ]]; then
-        userdel -- "$created_account" || :
+        rmdir -- "$pending_directory" || :
     fi
     rm -rf -- "$work"
 }
@@ -237,7 +226,7 @@ else
 fi
 
 extract_release() {
-    python3 -I - "$work/$asset" "$work/SHA256SUMS" "$1" "$prepare_release" "${update_helpers[@]}" <<'PY' \
+    python3 -I - "$work/$asset" "$work/SHA256SUMS" "$1" "${update_helpers[@]}" <<'PY' \
         || fail 'Release verification or extraction failed.'
 from pathlib import Path
 import hashlib
@@ -248,8 +237,7 @@ import sys
 import zipfile
 
 asset, sums, destination = map(Path, sys.argv[1:4])
-preparing_update = bool(sys.argv[4])
-helpers = {f'wave-{name}' for name in sys.argv[5:]}
+helpers = {f'wave-{name}' for name in sys.argv[4:]}
 matches = []
 for line in sums.read_text(encoding='utf-8').splitlines():
     match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
@@ -281,12 +269,13 @@ with zipfile.ZipFile(asset) as archive:
     required = {'wave-backend', 'wave-manager', 'site/index.html', 'site/index.js', 'site/index.wasm'}
     if not required <= files:
         sys.exit('Wave release ZIP is missing required files.')
-    if (preparing_update or helpers.intersection(entries)) and not helpers <= files:
+    with archive.open('wave-manager') as manager:
+        manager.readline(128)
+        if manager.readline(128).rstrip(b'\n') != b'# Wave requires a root service':
+            sys.exit('This release uses the old service layout. Choose a release that runs Wave as root.')
+    if not helpers <= files:
         sys.exit('Wave release ZIP is missing update helpers.')
-    if preparing_update and (
-        not {'LICENSE', 'SOURCE.txt', 'wave-root-core-service'} <= files
-        or not any(name.startswith('licenses/') for name in files)
-    ):
+    if not {'LICENSE', 'SOURCE.txt'} <= files or not any(name.startswith('licenses/') for name in files):
         sys.exit('Wave release ZIP is missing the update payload.')
 
     try:
@@ -365,66 +354,29 @@ fi
 
 directory=$parent
 while [[ $directory != / ]]; do
-    if [[ ( -x $directory/wave-backend && -f $directory/site/index.wasm ) ||
-          -f $directory/.wave-run/service-user ]]; then
+    if [[ -f $directory/.wave-run/systemd-unit ]]; then
         fail "Choose a directory outside the existing Wave installation at $directory."
     fi
     directory=$(dirname -- "$directory")
 done
 
-if (( EUID == 0 )); then
-    trusted_root_path "$parent" || fail "Choose a root-owned installation parent such as /opt."
-    trusted_root_path "$bin_dir" || fail "Choose a root-owned command directory such as /usr/local/bin."
-elif [[ ! -w $parent ]]; then
-    trusted_root_path "$parent" || fail "Choose a writable parent directory instead of $parent."
-    elevate=("${admin[@]}")
-fi
+trusted_root_path "$parent" || fail "Choose a root-owned installation parent such as /opt."
+trusted_root_path "$bin_dir" || fail "Choose a root-owned command directory such as /usr/local/bin."
 
-staging=$("${elevate[@]}" mktemp -d -- "${parent%/}/.wave-install.XXXXXXXX") \
+staging=$(mktemp -d -- "${parent%/}/.wave-install.XXXXXXXX") \
     || fail "Could not prepare an installation directory in $parent."
 pending_directory=$staging
-if ((${#elevate[@]})); then
-    "${elevate[@]}" chown -- "$(id -u):$(id -g)" "$staging"
-fi
 # Clear any setgid bit inherited from the parent before creating instance files.
 chmod 00700 -- "$staging"
-data=$staging
-if (( EUID == 0 )); then
-    data=$staging/.wave-data
-    mkdir -m 0700 -- "$data"
-fi
 
-extract_release "$data"
+extract_release "$staging"
 mkdir -m 0700 -- "$staging/.wave-run"
-if [[ -f $data/wave-release-preparer ]]; then
-    for helper in "${update_helpers[@]}"; do
-        mv -T -- "$data/wave-$helper" "$staging/.wave-run/$helper"
-        chmod 0700 -- "$staging/.wave-run/$helper"
-    done
-fi
-backend=$data/wave-backend
-service_user=$EUID
-service_options=
-if (( EUID == 0 )); then
-    if ! grep -Fxq '# Supports root installation' -- "$data/wave-manager"; then
-        fail "Wave $version predates root installation support. Choose a newer Wave release."
-    fi
-    suffix=${staging##*.}
-    service_user=wave-${suffix,,}
-    useradd --system --user-group --no-create-home --home-dir "$instance/.wave-data" \
-        --shell "$(command -v nologin)" -- "$service_user" || fail 'Could not create the Wave service account.'
-    created_account=$service_user
-    service_uid=$(id -u -- "$service_user")
-    service_gid=$(id -g -- "$service_user")
-    [[ $service_uid != 0 && $service_gid != 0 ]] || fail 'The Wave service account must be unprivileged.'
-    as_service=(setpriv --reuid "$service_uid" --regid "$service_gid" --clear-groups --no-new-privs --reset-env --)
-    "${as_service[@]}" test -x "$parent" || fail 'Choose an installation parent the service account can access, such as /opt.'
-    chgrp -- "$service_gid" "$staging" "$data" "$backend" "$data/wave-manager"
-    chmod 00750 -- "$staging" "$data"
-    chmod 0750 -- "$backend" "$data/wave-manager"
-    service_options=$'NoNewPrivileges=true\n'
-fi
-if ! built_version=$("${as_service[@]}" "$backend" --version); then
+for helper in "${update_helpers[@]}"; do
+    mv -T -- "$staging/wave-$helper" "$staging/.wave-run/$helper"
+    chmod 0700 -- "$staging/.wave-run/$helper"
+done
+backend=$staging/wave-backend
+if ! built_version=$("$backend" --version); then
     fail 'The packaged backend could not run. Check the documented Linux and library requirements.'
 fi
 [[ $built_version == "${version#v}" ]] || fail "The packaged backend version does not match $version."
@@ -432,7 +384,7 @@ fi
 setup_token=
 listen_host=127.0.0.1
 port_host=()
-if "${as_service[@]}" "$backend" --supports-remote-setup >/dev/null 2>&1; then
+if "$backend" --supports-remote-setup >/dev/null 2>&1; then
     setup_token=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
     listen_host=0.0.0.0
     port_host=("$listen_host")
@@ -440,7 +392,7 @@ fi
 
 if [[ -z $port ]]; then
     default_port=2045
-    until "${as_service[@]}" "$backend" --check-port "$default_port" "${port_host[@]}" >/dev/null 2>&1; do
+    until "$backend" --check-port "$default_port" "${port_host[@]}" >/dev/null 2>&1; do
         ((default_port < 65535)) || fail "No panel port was available on $listen_host."
         ((default_port += 1))
     done
@@ -453,42 +405,27 @@ fi
 if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65535)); then
     fail 'Enter a port between 1 and 65535.'
 fi
-"${as_service[@]}" "$backend" --check-port "$port" "${port_host[@]}" >/dev/null \
+"$backend" --check-port "$port" "${port_host[@]}" >/dev/null \
     || fail "The panel cannot listen on $listen_host:$port."
 
-if [[ $data/wave-manager != "$staging/$name" ]]; then
+if [[ $staging/wave-manager != "$staging/$name" ]]; then
     [[ ! -e $staging/$name ]] || fail "The name $name is reserved by the Wave package."
-    mv -T -- "$data/wave-manager" "$staging/$name"
+    mv -T -- "$staging/wave-manager" "$staging/$name"
 fi
 if [[ -n $setup_token ]]; then
     printf '{"admin":[],"setup_token":"%s","listen":{"host":"%s","port":%s}}\n' \
-        "$setup_token" "$listen_host" "$port" > "$data/wave-db.json"
+        "$setup_token" "$listen_host" "$port" > "$staging/wave-db.json"
 else
-    printf '{"admin":[],"listen":{"host":"%s","port":%s}}\n' "$listen_host" "$port" > "$data/wave-db.json"
+    printf '{"admin":[],"listen":{"host":"%s","port":%s}}\n' "$listen_host" "$port" > "$staging/wave-db.json"
 fi
 
 mkdir -p -- "$bin_dir"
-if (( EUID == 0 )); then
-    trusted_root_path "$bin_dir" || fail "Choose a root-owned command directory such as /usr/local/bin."
-fi
 manager_target=$instance/$name
 link=$bin_dir/$name
 printf '%s\n' "$link" > "$staging/.wave-run/command-link"
 printf '%s\n' "$unit" > "$staging/.wave-run/systemd-unit"
 # A default ACL can give new files permissions that the umask would have removed.
-chmod 0600 -- "$data/wave-db.json" "$staging/.wave-run/command-link" "$staging/.wave-run/systemd-unit"
-if (( EUID == 0 )); then
-    printf '%s\n' "$service_user" > "$staging/.wave-run/service-user"
-    chmod 0600 -- "$staging/.wave-run/service-user"
-    if [[ -f $data/wave-root-core-service ]]; then
-        mv -T -- "$data/wave-root-core-service" "$staging/.wave-run/root-core-service"
-        chmod 0700 -- "$staging/.wave-run/root-core-service"
-    fi
-    mkdir -m 0700 -- "$data/.wave-run"
-    chmod 00700 -- "$data"
-    chmod 0700 -- "$backend"
-    chown -R --no-dereference -- "$service_uid:$service_gid" "$data"
-fi
+chmod 0600 -- "$staging/wave-db.json" "$staging/.wave-run/command-link" "$staging/.wave-run/systemd-unit"
 
 quote_systemd_word() {
     local value=${1//\\/\\\\}
@@ -506,8 +443,8 @@ RequiresMountsFor=$(quote_systemd_word "$instance")
 
 [Service]
 Type=exec
-User=$service_user
-${service_options}UMask=0077
+User=root
+UMask=0077
 ExecStart=:/bin/bash $(quote_systemd_word "$manager_target") __run-service
 StandardOutput=journal
 StandardError=journal
@@ -522,38 +459,43 @@ EOF
 
 ln -sT -- "$manager_target" "$link" || fail "Could not create the command $link."
 created_link=$link
-"${elevate[@]}" mv -T --no-clobber -- "$staging" "$instance" \
+mv -T --no-clobber -- "$staging" "$instance" \
     || fail "Could not install Wave in $instance."
 [[ ! -e $staging ]] || fail "The directory $instance is already in use."
 pending_directory=$instance
 
-unit_stage=$("${admin[@]}" mktemp -- /etc/systemd/system/.wave-unit.XXXXXXXX) \
+unit_stage=$(mktemp -- /etc/systemd/system/.wave-unit.XXXXXXXX) \
     || fail 'Could not prepare the systemd service file.'
-"${admin[@]}" install -m 0644 -o root -g root -- "$work/$unit" "$unit_stage" \
+install -m 0644 -o root -g root -- "$work/$unit" "$unit_stage" \
     || fail 'Could not write the systemd service file.'
-"${admin[@]}" ln -T -- "$unit_stage" "$unit_path" || fail "Could not register $unit."
+ln -T -- "$unit_stage" "$unit_path" || fail "Could not register $unit."
 created_unit=$unit_path
-"${admin[@]}" rm -- "$unit_stage"
+rm -- "$unit_stage"
 unit_stage=
-"${admin[@]}" systemctl enable -- "$unit" || fail "Could not enable $unit at boot."
+systemctl enable -- "$unit" || fail "Could not enable $unit at boot."
 
 pending_directory=
 created_link=
 created_unit=
-created_account=
-
 printf 'Wave %s is installed in %s.\n' "$version" "$instance"
 printf 'Systemd service %s is enabled at boot.\n' "$unit"
+manager_command=()
+if [[ ${SUDO_UID:-0} != 0 ]]; then
+    manager_command=(sudo)
+fi
 case :${PATH:-}: in
-    *":$bin_dir:"*) printf 'Run %s to manage this instance.\n' "$name" ;;
-    *) printf 'Run %q to manage this instance. Add %q to PATH to use %s directly.\n' "$link" "$bin_dir" "$name" ;;
+    *":$bin_dir:"*) manager_command+=("$name") ;;
+    *) manager_command+=("$link") ;;
 esac
+printf -v manager_display '%q ' "${manager_command[@]}"
+manager_display=${manager_display% }
+printf 'Run %s to manage this instance.\n' "$manager_display"
 
 if $start && { $assume_yes || confirm 'Start Wave now? [Y/n] '; }; then
-    "$manager_target" start >/dev/null || fail "Wave is installed. Run $name logs panel to inspect the startup failure."
+    "$manager_target" start >/dev/null || fail "Wave is installed. Run $manager_display logs panel to inspect the startup failure."
     printf 'Wave is listening on %s:%s.\n' "$listen_host" "$port"
 else
-    printf 'Start with %q start when ready.\n' "$link"
+    printf 'Start with %s start when ready.\n' "$manager_display"
 fi
 
 first_browser_host() {
@@ -576,5 +518,5 @@ if [[ -n $setup_token ]]; then
 else
     printf 'First setup URL: http://127.0.0.1:%s/\n' "$port"
     printf 'From another computer, forward the port with ssh -N -L 127.0.0.1:%s:127.0.0.1:%s %q@your-server\n' \
-        "$port" "$port" "$(id -un)"
+        "$port" "$port" "${SUDO_USER:-root}"
 fi

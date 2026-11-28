@@ -10,10 +10,10 @@ Run this in a terminal as root or as a regular user with sudo access. Wave publi
 ( installer=$(mktemp) && trap 'rm -f -- "$installer"' EXIT && curl -q --proto '=https' --proto-redir '=https' -fsSL https://raw.githubusercontent.com/radkesvat/wave/main/scripts/install.sh -o "$installer" && bash "$installer" )
 ```
 
-The installer asks for a version, directory, and port. Run `wave` to manage the
-first instance or `wave2` for the second. Start with the setup URL printed by
-the installer. Each instance is enabled as a systemd service and starts after
-a reboot.
+The installer asks for a version, directory, and port. Open the printed setup
+URL to create your administrator. Select **Start core** in Panel Controls to
+launch WaterWall as root, including when its configuration uses a privileged
+port such as 900. Systemd starts the Wave panel after a reboot.
 
 - [Installation and management](doc/installing.md)
 - [Build from source](doc/building.md)

@@ -283,7 +283,7 @@ int main(int argc, char* argv[])
                     next.listener->stop();
                 }
             }
-        }, !options.ready_file.empty(), std::getenv("WAVE_WATERWALL_SOCKET"));
+        }, !options.ready_file.empty());
         configure_workspace_routes(*server, store, database, preview);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -41,33 +41,6 @@ async function openOfflineEditor(page, y = 226, item = 1) {
     await click(page, rosterColumnX.options + 40, y + 18 + 23 * item);
 }
 
-test('opens a draft user database while the root-managed WaterWall service runs', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
-    const data = fixture('running');
-    const config = { name: 'Offline fixture', nodes: [{ name: 'staff', type: 'AuthenticationServer' }] };
-    data.server.core.management = 'systemd';
-    data.server.core.configs = [
-        { id: 11, name: config.name, enabled: true, active: false, auth_nodes: ['staff'],
-            users_access: { staff: offlineAccess } },
-    ];
-    const preview = await mockPreview(page, data);
-    try {
-        await page.goto(workspace.url);
-        await page.getByRole('link', { name: config.name, exact: true }).focus();
-        await page.keyboard.press('Enter');
-        const opened = await preview.action(0);
-        assertRequest(opened.request, { action: 'get_core_config', id: 11 });
-        opened.reply({ result: { config, revision: 'fixture', editable: true } });
-        await selectConfigTab(page, 'staff');
-        const roster = await preview.rosterAction(0);
-        assert.equal(roster.action, 'users_roster_subscribe');
-        assert.equal(roster.source, 'offline');
-        assert.equal(roster.database_generation, offlineAccess.database_generation);
-    } finally {
-        await page.close();
-    }
-});
-
 test('edits WaterWall user access and limits and creates a user with an exact ID while offline', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
     const data = fixture('stopped');

@@ -69,17 +69,6 @@ bool can_edit_configs(const Json& core)
     return supports(core, "configs") && field(core, "configs").is_array();
 }
 
-bool systemd_managed(const Json& core)
-{
-    return string_field(core, "management") == "systemd";
-}
-
-std::string_view restore_confirmation(const Json& core)
-{
-    return systemd_managed(core) ? "Restoring replaces saved Wave drafts and discards unsaved config edits."
-                                 : restore_confirm_message;
-}
-
 const char* backup_unavailable(const PreviewSession& session)
 {
     if (!session.ready()) {
@@ -88,9 +77,6 @@ const char* backup_unavailable(const PreviewSession& session)
     const auto& core = field(server_snapshot(session), "core");
     if (!can_edit_configs(core)) {
         return "Workspace backup and restore are unavailable.";
-    }
-    if (systemd_managed(core)) {
-        return nullptr;
     }
     const auto state = string_field(core, "state");
     if (state == "running") {
@@ -155,9 +141,6 @@ std::string controls_notice(const Json& core, const PreviewSession& session)
         return session.status() == PreviewStatus::unavailable
                    ? "Preview disconnected. Showing last reported values."
                    : "";
-    }
-    if (systemd_managed(core)) {
-        return "Your server administrator deploys the files WaterWall runs. Wave saves config edits as drafts.";
     }
     const bool lifecycle = supports(core, "lifecycle");
     const bool versions = field(core, "available_versions").is_array();
@@ -236,7 +219,6 @@ struct ControlsLayout {
     bool has_core;
     bool has_catalog;
     bool reconnect;
-    bool external_service;
     std::string_view core_state;
     std::string state_label;
     std::string active_label;
@@ -245,18 +227,17 @@ struct ControlsLayout {
     ControlsLayout(const PreviewSession& session, const Json& core, float width, bool compact)
         : width(width), frame_height(control_height(compact ? 32.0f : 40.0f)), has_core(core.is_object()),
           has_catalog(field(core, "available_versions").is_array()),
-          reconnect(session.status() == PreviewStatus::unavailable), external_service(systemd_managed(core)),
-          core_state(string_field(core, "state")),
+          reconnect(session.status() == PreviewStatus::unavailable), core_state(string_field(core, "state")),
           state_label(core_state_label(core)), notice(controls_notice(core, session))
     {
-        if (const auto version = string_field(core, "version"); !external_service && !version.empty()) {
+        if (const auto version = string_field(core, "version"); !version.empty()) {
             active_label = std::format("Core version {}", version);
         }
     }
 
     bool show_install() const
     {
-        return !external_service && (core_state == "missing" || core_state == "installing");
+        return core_state == "missing" || core_state == "installing";
     }
 
     float height() const
@@ -495,9 +476,6 @@ void render_confirmation(PanelControlsState& state, PreviewSession& session, con
         label = restart ? "Restart core" : "Stop core";
         question = restart ? "Restart WaterWall with the saved settings and enabled configs?"
                            : "Stop the WaterWall core process?";
-        if (restart && systemd_managed(core)) {
-            question = "Restart the WaterWall service with its deployed configuration?";
-        }
         if (!can_stop(core)) {
             unavailable = restart ? "Restart is unavailable in the current core state."
                                   : "Stop is unavailable in the current core state.";
@@ -534,17 +512,13 @@ void render_confirmation(PanelControlsState& state, PreviewSession& session, con
     }
 }
 
-std::string describe_restore_summary(const Json& reply, bool external_service)
+std::string describe_restore_summary(const Json& reply)
 {
     const auto version = string_field(reply, "waterwall_version");
     const auto current = string_field(reply, "current_waterwall_version");
-    std::string summary;
-    if (external_service) {
-        summary = std::format("Draft config format uses WaterWall {}.", version);
-    } else {
-        summary = version == current ? std::format("WaterWall {}.", version)
-                                     : std::format("WaterWall will change from {} to {}.", current, version);
-    }
+    std::string summary = version == current
+                              ? std::format("WaterWall {}.", version)
+                              : std::format("WaterWall will change from {} to {}.", current, version);
     if (const auto source = string_field(reply, "wave_version"); !source.empty()) {
         summary += std::format("\nCreated by Wave {}.", source);
     }
@@ -600,9 +574,8 @@ void update_backup_request(PanelControlsState& state, PreviewSession& session)
         if (operation == "apply" && ok) {
             state.restore_applied = true;
         } else if (operation == "prepare" && ok && !string_field(reply, "token").empty()) {
-            const auto& core = field(server_snapshot(session), "core");
             state.restore_proposal = PanelControlsState::RestoreProposal{
-                std::string(string_field(reply, "token")), describe_restore_summary(reply, systemd_managed(core))};
+                std::string(string_field(reply, "token")), describe_restore_summary(reply)};
         } else {
             if (operation != "apply" || !bool_field(reply, "retryable")) {
                 state.restore_proposal.reset();
@@ -633,7 +606,7 @@ void render_restore(PanelControlsState& state, const PreviewSession& session)
     ImGui::EndDisabled();
     if (state.restore_proposal) {
         wrapped(state.restore_proposal->summary);
-        wrapped(restore_confirmation(field(server_snapshot(session), "core")), Color::secondary_text);
+        wrapped(restore_confirm_message, Color::secondary_text);
     }
     if (unavailable && !pending) {
         wrapped(unavailable, Color::warning);
@@ -792,9 +765,8 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
                 submit(state, session, {{"action", "install_core"}});
             }
         } else {
-            const bool startable = layout.core_state == "stopped" ||
-                                   (layout.external_service && layout.core_state == "failed");
-            if (layout.button("Start core", lifecycle_disabled || !startable, primary_width)) {
+            if (layout.button("Start core", lifecycle_disabled || layout.core_state != "stopped",
+                              primary_width)) {
                 submit(state, session, {{"action", "start_core"}});
             }
             ImGui::SameLine();
@@ -943,7 +915,7 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
         if (core.is_object()) {
             description += core_state_label(core) + ' ';
         }
-        if (const auto active = string_field(core, "version"); !systemd_managed(core) && !active.empty()) {
+        if (const auto active = string_field(core, "version"); !active.empty()) {
             const auto target =
                 state.target_version.empty() ? active : std::string_view(state.target_version);
             description += std::format("Core version {}. Target version {}. ", active, target);
@@ -1003,7 +975,7 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
         description += "Restore backup. ";
         if (state.restore_proposal) {
             description += state.restore_proposal->summary + ' ';
-            description += restore_confirmation(core);
+            description += restore_confirm_message;
             description += ' ';
         }
         if (!state.restore_error.empty()) {

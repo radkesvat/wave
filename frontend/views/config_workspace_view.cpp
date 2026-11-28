@@ -27,9 +27,7 @@ void sync_node_tabs(ConfigWorkspaceState& state, PreviewSession& session, const 
         }
     }
     const auto& core = view::field(view::field(session.data(), "server"), "core");
-    const auto core_state = view::string_field(core, "management") == "systemd"
-                                ? "stopped"
-                                : view::string_field(core, "state");
+    const auto core_state = view::string_field(core, "state");
     const auto& access = view::field(config, "users_access");
     for (auto it = state.users.begin(); it != state.users.end();) {
         if (std::ranges::find(state.tabs, Tab{it->first, TabKind::users}) == state.tabs.end()) {

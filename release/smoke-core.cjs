@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { readFile, rm, writeFile } = require('node:fs/promises');
+const { createConnection, createServer } = require('node:net');
 const { basename, join } = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -16,10 +17,11 @@ const database = join(instance, 'wave-db.json');
 const ready = join(instance, 'fixture-ready');
 const stopped = join(instance, 'fixture-stopped');
 
-const fixtureProgram = `#!/usr/bin/python3
+const fixtureProgram = port => `#!/usr/bin/python3
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 import time
 
@@ -29,11 +31,49 @@ def stop(*args):
     sys.exit(0)
 
 signal.signal(signal.SIGTERM, stop)
-Path('fixture-ready').write_text(str(os.getpid()))
-signal.pause()
+with socket.socket() as listener:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(('127.0.0.1', ${port}))
+    listener.listen()
+    Path('fixture-ready').write_text(str(os.getpid()))
+    while True:
+        client, _ = listener.accept()
+        with client:
+            client.sendall(f'{os.geteuid()}:{os.getpid()}'.encode())
 `;
 
-async function startCore(socket) {
+async function lowPort() {
+    const threshold = Number(await readFile('/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8'));
+    const first = threshold > 256 ? Math.min(threshold - 1, 900) : 900;
+    for (let port = first; port >= 256; --port) {
+        const server = createServer();
+        try {
+            await new Promise((resolve, reject) => {
+                server.once('error', reject);
+                server.listen(port, '127.0.0.1', resolve);
+            });
+            await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+            return port;
+        } catch (error) {
+            if (error.code !== 'EADDRINUSE') throw error;
+        }
+    }
+    assert.fail('No free low TCP port for the WaterWall fixture.');
+}
+
+function listenerIdentity(port) {
+    return new Promise((resolve, reject) => {
+        const client = createConnection({ host: '127.0.0.1', port });
+        let identity = '';
+        client.setEncoding('utf8');
+        client.setTimeout(2000, () => client.destroy(new Error('The WaterWall listener did not respond.')));
+        client.on('data', chunk => { identity += chunk; });
+        client.once('end', () => resolve(identity));
+        client.once('error', reject);
+    });
+}
+
+async function startCore(socket, port) {
     await rm(ready, { force: true });
     await rm(stopped, { force: true });
     const reply = await requestPreview(socket, 'start_core');
@@ -43,17 +83,21 @@ async function startCore(socket) {
             if (error.code !== 'ENOENT') throw error;
             return '';
         });
-        if (/^[1-9][0-9]*$/.test(pid)) return pid;
+        if (/^[1-9][0-9]*$/.test(pid)) {
+            assert.equal(await listenerIdentity(port), `0:${pid}`, 'Expected the low-port listener to run as root.');
+            return pid;
+        }
         await delay(50);
     }
-    assert.fail('The WaterWall fixture did not start.');
+    assert.fail('The WaterWall fixture did not listen on its low TCP port.');
 }
 
-test('the systemd manager waits for WaterWall shutdown before stopping or restarting Wave', async t => {
+test('Wave starts WaterWall as root on a low port and waits for graceful shutdown', { timeout: 60_000 }, async t => {
+    const corePort = await lowPort();
     await run(manager, ['stop']);
     const { program } = await seedCore(join(instance, 'wave-backend'));
     await rm(program, { force: true });
-    await writeFile(program, fixtureProgram, { mode: 0o700 });
+    await writeFile(program, fixtureProgram(corePort), { mode: 0o700 });
     await run(manager, ['start']);
 
     const { setup_token: setupToken } = JSON.parse(await readFile(database, 'utf8'));
@@ -88,13 +132,13 @@ test('the systemd manager waits for WaterWall shutdown before stopping or restar
     const enabled = await requestPreview(socket, 'set_core_config_enabled', { id, enabled: true });
     assert.equal(enabled.ok, true, enabled.feedback);
 
-    const firstPid = await startCore(socket);
+    const firstPid = await startCore(socket, corePort);
     await run(manager, ['stop']);
     assert.equal(await readFile(stopped, 'utf8'), firstPid);
 
     await run(manager, ['start']);
     const reopened = await openPreview(t, origin, session);
-    const nextPid = await startCore(reopened.socket);
+    const nextPid = await startCore(reopened.socket, corePort);
     await run(manager, ['restart']);
     assert.equal(await readFile(stopped, 'utf8'), nextPid);
 });

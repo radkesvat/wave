@@ -13,7 +13,6 @@
 #include "panel_settings.h"
 #include "panel_update.h"
 #include "preview_backup.h"
-#include "root_waterwall.h"
 #include "session_settings.h"
 #include "users_roster_stream.h"
 #include "waterwall.h"
@@ -478,12 +477,10 @@ struct UsersRosterPoll {
 
 class Preview {
   public:
-    Preview(std::shared_ptr<PanelDatabase> database, PreparePanelRestart prepare_restart, bool log_panel_events,
-            const char* root_core_socket)
+    Preview(std::shared_ptr<PanelDatabase> database, PreparePanelRestart prepare_restart, bool log_panel_events)
         : database_(std::move(database)), prepare_restart_(std::move(prepare_restart)), config_files_(database_->directory()),
           config_users_(database_->directory()),
           core_(std::make_unique<WaterWall>(database_->directory(), waterwall_version())),
-          root_core_(root_core_socket ? std::make_unique<RootWaterWall>(root_core_socket) : nullptr),
           core_logs_(database_->directory()),
           waterwall_bin_(waterwall_bin_directory(database_->directory())), log_panel_events_(log_panel_events)
     {
@@ -503,16 +500,10 @@ class Preview {
         reload_core_settings();
         load_core_configs(stored.value("core_configs", Json::array()));
         auto& core = data_["server"]["core"];
-        if (root_core_) {
-            core["management"] = "systemd";
-            core.erase("version");
-            core.erase("available_versions");
-        } else {
-            core["available_versions"] = cached_waterwall_versions(waterwall_bin_);
-            sync_core_available_version(core);
-            if (database_->claim_waterwall_install()) {
-                core_->install_if_missing(waterwall_schematic());
-            }
+        core["available_versions"] = cached_waterwall_versions(waterwall_bin_);
+        sync_core_available_version(core);
+        if (database_->claim_waterwall_install()) {
+            core_->install_if_missing(waterwall_schematic());
         }
         host_.sample(data_["server"]);
         sync_core();
@@ -610,7 +601,7 @@ class Preview {
             replaced.push_back(name);
         }
         auto dependencies = std::move(backup.missing_dependencies);
-        if (!root_core_ && !WaterWall(database_->directory(), version).installed()) {
+        if (!WaterWall(database_->directory(), version).installed()) {
             dependencies.push_back("Install WaterWall " + std::string(version) + " before starting the core.");
         }
         Json result = {{"ok", true}, {"token", token}, {"waterwall_version", version},
@@ -715,9 +706,7 @@ class Preview {
             }
         }
         saved_core_settings_ = std::move(backup.manifest.at("core_settings"));
-        if (!root_core_) {
-            data_["server"]["core"]["available_versions"] = cached_waterwall_versions(waterwall_bin_);
-        }
+        data_["server"]["core"]["available_versions"] = cached_waterwall_versions(waterwall_bin_);
         publish_core_release({std::move(backup.schematic), std::move(candidate)});
         for (const auto& [scope, target] : roster_targets_) {
             ++target->saved_write;
@@ -932,8 +921,7 @@ class Preview {
         }
         snapshot["data"]["settings"]["donation"] = donation_settings(donation_);
         auto& core = snapshot["data"]["server"]["core"];
-        const auto state = root_core_ ? std::string_view("stopped")
-                                      : std::string_view(core["state"].get_ref<const std::string&>());
+        const auto state = core["state"].get_ref<const std::string&>();
         for (auto& config : core["configs"]) {
             if (const auto nodes = config.find("auth_nodes"); nodes != config.end()) {
                 auto access = Json::object();
@@ -1597,14 +1585,12 @@ class Preview {
         const bool allow_missing_revision =
             schematic_revision_ == 1 && waterwall_version() == bundled_waterwall_version;
         const bool edits_config_registry = action == "set_core_config_enabled" || action == "remove_core_config";
-        const bool needs_schematic = uses_core_schematic(action) &&
-                                     !(root_core_ && (action == "start_core" || action == "restart_core"));
-        const bool stale = (needs_schematic || (workspace_restored_ && edits_config_registry)) &&
+        const bool stale = (uses_core_schematic(action) || (workspace_restored_ && edits_config_registry)) &&
                            (revision == request.end()
                                 ? !allow_missing_revision
                                 : !revision->is_number_unsigned() || *revision != schematic_revision_);
         const bool changes_workspace = workspace_mutation(action) &&
-                                       (needs_schematic || edits_config_registry ||
+                                       (uses_core_schematic(action) || edits_config_registry ||
                                         action == "restore_preview_backup");
         std::optional<PanelListenerRestart> listener_restart;
         auto reply = action.empty() ? Reply{false, "Send a JSON panel action."}
@@ -1686,10 +1672,6 @@ class Preview {
 
     void update_core()
     {
-        if (root_core_) {
-            sync_core();
-            return;
-        }
         core_->update();
         for (const auto& entry : core_logs_.read()) {
             add_log(entry.source, entry.timestamp.substr(11, 8), entry.level, entry.message);
@@ -1709,9 +1691,8 @@ class Preview {
     void sync_core()
     {
         auto& core = data_["server"]["core"];
-        const auto service_status = root_core_ ? std::optional(root_core_->status()) : std::nullopt;
-        const std::string_view state = service_status ? std::string_view(service_status->state) : core_->state();
-        if (!root_core_ && !core_in_use(state)) {
+        const auto state = core_->state();
+        if (!core_in_use(state)) {
             core_logs_.stop();
             live_configs_.clear();
             live_users_access_.clear();
@@ -1719,7 +1700,7 @@ class Preview {
                 config["active"] = false;
             }
         }
-        const auto& error = service_status ? service_status->error : core_error();
+        const auto& error = core_error();
         if (error.empty()) {
             if (const auto previous = core.find("state"); previous != core.end()) {
                 if (*previous == "installing" && state == "stopped") {
@@ -1996,16 +1977,6 @@ class Preview {
         if (shutting_down_) {
             return {false, "Wave is shutting down."};
         }
-        if (root_core_) {
-            if (action == "install_core") {
-                return {false, "The server root account deploys WaterWall."};
-            }
-            const auto verb = action.substr(0, action.find('_'));
-            if (auto error = root_core_->request(verb); !error.empty()) {
-                return {false, std::move(error)};
-            }
-            return complete("Requested WaterWall service " + std::string(verb) + '.', "info");
-        }
         if (core_update_) {
             return {false, "Wait for the WaterWall update to finish."};
         }
@@ -2210,9 +2181,6 @@ class Preview {
 
     Reply check_updates()
     {
-        if (root_core_) {
-            return check_panel_updates();
-        }
         auto& checking = data_["server"]["checking_updates"];
         if (checking == true) {
             return {true, "Wave is already checking for updates."};
@@ -2327,10 +2295,8 @@ class Preview {
         ++live_run_;
         reload_core_settings();
         auto& status = data_["server"]["core"];
-        if (!root_core_) {
-            status["version"] = waterwall_version();
-            sync_core_available_version(status);
-        }
+        status["version"] = waterwall_version();
+        sync_core_available_version(status);
         next_catalog_check_ = {};
     }
 
@@ -3006,7 +2972,7 @@ class Preview {
             return change_core_state(action);
         }
         if (action == "check_core_updates") {
-            return root_core_ ? Reply{false, "The server root account deploys WaterWall."} : check_core_updates();
+            return check_core_updates();
         }
         if (action == "check_panel_updates") {
             return check_panel_updates();
@@ -3015,7 +2981,7 @@ class Preview {
             return check_updates();
         }
         if (action == "update_core") {
-            return root_core_ ? Reply{false, "The server root account deploys WaterWall."} : update_core_release(input);
+            return update_core_release(input);
         }
         if (action == "create_core_config") {
             return create_core_config(input);
@@ -3055,9 +3021,8 @@ class Preview {
             return restore_backup(input);
         }
         if (action == "diagnostics") {
-            const auto& core = data_["server"]["core"];
-            auto feedback = "WaterWall is " + core.at("state").get<std::string>() + '.';
-            const auto error = core.value("error", std::string{});
+            auto feedback = "WaterWall is " + std::string(core_->state()) + '.';
+            const auto& error = core_error();
             if (!error.empty()) {
                 feedback += ' ' + error;
             }
@@ -3075,7 +3040,6 @@ class Preview {
     CoreConfigFiles config_files_;
     CoreConfigUsers config_users_;
     std::unique_ptr<WaterWall> core_;
-    std::unique_ptr<RootWaterWall> root_core_;
     WaterWallLogs core_logs_;
     std::filesystem::path waterwall_bin_;
     bool log_panel_events_;
@@ -3292,9 +3256,9 @@ void configure_workspace_http_routes(httplib::Server& server, const std::shared_
 
 PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_ptr<PanelDatabase> database,
                                   PreparePanelRestart prepare_restart, RestartPanel restart_panel,
-                                  bool log_panel_events, const char* root_core_socket)
+                                  bool log_panel_events)
 {
-    const auto preview = std::make_shared<Preview>(database, std::move(prepare_restart), log_panel_events, root_core_socket);
+    const auto preview = std::make_shared<Preview>(database, std::move(prepare_restart), log_panel_events);
     return {
         [preview, store = std::move(store), database = std::move(database), restart_panel = std::move(restart_panel)](
             httplib::Server& server) {

@@ -89,7 +89,7 @@ target_link_libraries(wave-backup-archive PRIVATE wave-miniz)
 add_executable(wave-backend
     main.cpp local_cli.cpp panel_settings.cpp panel_update.cpp preview.cpp linux_metrics.cpp auth.cpp auth_store.cpp
     workspace_backup.cpp
-    waterwall.cpp root_waterwall.cpp waterwall_install.cpp waterwall_logs.cpp waterwall_users.cpp users_roster.cpp users_roster_stream.cpp
+    waterwall.cpp waterwall_install.cpp waterwall_logs.cpp waterwall_users.cpp users_roster.cpp users_roster_stream.cpp
     core_config_files.cpp core_config_graph.cpp core_config_users.cpp console.cpp
     waterwall_schematic_file.cpp waterwall_schematic_catalog.cpp "${PROJECT_SOURCE_DIR}/common/waterwall_schematic.cpp"
 )

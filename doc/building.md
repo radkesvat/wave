@@ -365,7 +365,7 @@ Sign in and select **Console → Open terminal** to start a Linux shell. The
 shell starts beside `wave-backend`, the same working directory Wave uses for
 WaterWall. Wave uses Bash when installed and falls back to `/bin/sh`.
 The shell has the permissions of the operating system account running Wave.
-If Wave runs as root, the console has root access.
+With a packaged systemd installation, that account is root.
 Use HTTPS when accessing the console remotely.
 [HTTPS configuration](authentication.md#configure-tls)
 
@@ -489,6 +489,8 @@ stopped. **Stop core** and **Restart core** ask for confirmation while WaterWall
 is running. Restart waits for the old process to exit, then uses the saved
 settings and enabled configs. If the executable is removed while WaterWall is
 running, stop it to reinstall. Wave starts WaterWall only when requested.
+Packaged systemd installations launch WaterWall as root, which can bind
+privileged ports.
 
 Use **Settings → Core** to configure the selected WaterWall release. In the
 bundled schematic, **Runtime** covers workers, memory profiles, MTU, TCP

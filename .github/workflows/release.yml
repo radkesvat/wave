@@ -84,6 +84,7 @@ jobs:
           install -m 0755 scripts/install.sh "$assets/install.sh"
           (cd "$assets" && sha256sum -- "${archive##*/}" install.sh > SHA256SUMS)
           bash release/smoke.sh "$assets" "$tag"
+          sudo -- /usr/bin/env WAVE_SMOKE_NODE="$(command -v node)" bash release/smoke.sh "$assets" "$tag"
           bash release/smoke-update.sh "$assets" "$tag"
           sudo -- bash release/smoke-update.sh "$assets" "$tag"
       - uses: actions/upload-artifact@v7.0.2

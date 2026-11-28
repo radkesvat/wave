@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 2 || EUID == 0 )); then
-    printf 'Run as an ordinary user with systemd and non-interactive sudo: smoke.sh RELEASE_ASSETS TAG\n' >&2
+if (( $# != 2 )); then
+    printf 'Run with systemd as root or a user with non-interactive sudo: smoke.sh RELEASE_ASSETS TAG\n' >&2
     exit 1
 fi
 
@@ -14,45 +14,68 @@ fail() {
 assets=$(realpath -e -- "$1")
 tag=$2
 systemctl show --property=Version >/dev/null || fail 'A running systemd system manager is required.'
-sudo -n true || fail 'Authenticate sudo before running this smoke test.'
+admin=()
+if (( EUID != 0 )); then
+    admin=(sudo -n --)
+    "${admin[@]}" true || fail 'Authenticate sudo before running this smoke test.'
+fi
 work_dir=$(mktemp -d)
 work_dir=$(realpath -e -- "$work_dir")
-install_parent="$work_dir/instances with % and \$"
-first_install="$install_parent/wave"
-second_install="$install_parent/wave2"
+# A hosted runner can have a user-owned /opt. Use a trusted system directory.
+install_base=$("${admin[@]}" mktemp -d -- /var/lib/.wave-release-smoke.XXXXXXXX)
+install_parent="$install_base/instances with % and \$"
+export XDG_BIN_HOME="$install_base/bin"
+first_name=wave-smoke-${install_base##*.}
+second_name=$first_name-2
+first_install="$install_parent/$first_name"
+second_install="$install_parent/$second_name"
 first_unit="wave-instance-$(systemd-escape --path -- "$first_install").service"
 second_unit="wave-instance-$(systemd-escape --path -- "$second_install").service"
 system_units=/etc/systemd/system
 
+manage() {
+    local name=$1
+    shift
+    "${admin[@]}" "$XDG_BIN_HOME/$name" "$@"
+}
+
 cleanup() {
     local result=$?
-    local instance unit manager
-    for instance in "$first_install" "$second_install"; do
-        manager="$work_dir/bin/${instance##*/}"
-        if [[ -x $manager ]]; then
+    local name unit
+    for name in "$first_name" "$second_name"; do
+        if [[ -L $XDG_BIN_HOME/$name ]]; then
             if (( result != 0 )); then
-                "$manager" logs panel >&2 || true
+                manage "$name" logs panel >&2 || true
             fi
-            printf '%s\n' "${instance##*/}" | "$manager" uninstall || true
+            printf '%s\n' "$name" | manage "$name" uninstall || result=1
         fi
     done
     for unit in "$first_unit" "$second_unit"; do
         if [[ -e $system_units/$unit ]]; then
-            sudo -n systemctl disable --now "$unit" || result=1
-            sudo -n rm -f -- "$system_units/$unit" || result=1
-            sudo -n systemctl daemon-reload || result=1
+            "${admin[@]}" systemctl disable --now "$unit" || result=1
+            "${admin[@]}" rm -f -- "$system_units/$unit" || result=1
+            "${admin[@]}" systemctl daemon-reload || result=1
         fi
     done
-    rm -rf -- "$work_dir"
+    "${admin[@]}" rm -rf --one-file-system -- "$install_base" || result=1
+    rm -rf --one-file-system -- "$work_dir" || result=1
     exit "$result"
 }
 trap cleanup EXIT
 
-export HOME="$work_dir/home" XDG_BIN_HOME="$work_dir/bin"
-mkdir -- "$HOME" "$XDG_BIN_HOME" "$install_parent"
-chmod g+s -- "$install_parent"
-setfacl -m d:g::rx -- "$install_parent"
-export PATH="$XDG_BIN_HOME:$PATH"
+"${admin[@]}" chmod 0755 -- "$install_base"
+"${admin[@]}" install -d -m 0755 -- "$XDG_BIN_HOME" "$install_parent"
+"${admin[@]}" chmod g+s -- "$install_parent"
+"${admin[@]}" setfacl -m d:g::rx -- "$install_parent"
+if (( EUID == 0 )); then
+    cat > "$work_dir/sudo" <<'BASH'
+#!/usr/bin/env bash
+printf 'A root invocation tried to use sudo.\n' >&2
+exit 1
+BASH
+    chmod 0700 -- "$work_dir/sudo"
+    export PATH="$work_dir:$PATH"
+fi
 
 read -r first_port second_port < <(python3 <<'PY'
 from socket import socket
@@ -72,9 +95,9 @@ check_setup() {
     local instance=$1 port=$2
     local url="http://127.0.0.2:$port"
     curl_local --location "$url/" --output "$work_dir/setup.html"
-    cmp -- "$instance/site/index.html" "$work_dir/setup.html"
+    "${admin[@]}" cmp -- "$instance/site/index.html" "$work_dir/setup.html"
     curl_local "$url/_wave-setup/index.wasm" --output "$work_dir/setup.wasm"
-    cmp -- "$instance/site/index.wasm" "$work_dir/setup.wasm"
+    "${admin[@]}" cmp -- "$instance/site/index.wasm" "$work_dir/setup.wasm"
 }
 
 install_wave() {
@@ -83,7 +106,7 @@ install_wave() {
     output=$(SSH_CONNECTION='198.51.100.10 12345 192.0.2.10 22' \
         bash "$assets/install.sh" --from-dir "$input" --version "$tag" --yes \
         --path "$install_parent/$instance" --port "$port" "$@") || return
-    python3 -c '
+    "${admin[@]}" python3 -c '
 import json
 import re
 import sys
@@ -104,17 +127,20 @@ if link not in sys.stdin.read().splitlines():
 
 check_boot_service() {
     local instance=$1 unit=$2 record
-    [[ $(stat -c '%a' -- "$instance") == 700 && $(stat -c '%a' -- "$instance/.wave-run") == 700 ]] \
-        || fail 'Inherited permissions left the installation or management directory without mode 0700.'
+    for record in "$instance" "$instance/.wave-run" "$instance/wave-backend" "$instance/${instance##*/}"; do
+        [[ $("${admin[@]}" stat -c '%u:%a' -- "$record") == 0:700 ]] \
+            || fail "$record is not privately owned by root."
+    done
     for record in wave-db.json .wave-run/command-link .wave-run/systemd-unit; do
-        [[ $(stat -c '%a' -- "$instance/$record") == 600 ]] || fail "$record does not have mode 0600."
+        [[ $("${admin[@]}" stat -c '%u:%a' -- "$instance/$record") == 0:600 ]] \
+            || fail "$record does not have root ownership and mode 0600."
     done
     systemctl is-enabled --quiet "$unit" || fail "$unit is not enabled."
     [[ $system_units/$unit -ef $system_units/multi-user.target.wants/$unit ]] \
         || fail "$unit is missing its persistent boot target link."
-    [[ $(systemctl show --value --property=User "$unit") == "$EUID" ]] \
-        || fail "$unit is not configured to run as the installing user."
-    [[ $(<"$instance/.wave-run/systemd-unit") == "$unit" ]] \
+    [[ $(systemctl show --value --property=User "$unit") == root ]] \
+        || fail "$unit is not configured to run as root."
+    [[ $("${admin[@]}" cat -- "$instance/.wave-run/systemd-unit") == "$unit" ]] \
         || fail 'The installation did not record its system service.'
 }
 
@@ -122,8 +148,8 @@ check_running_service() {
     local unit=$1 pid
     systemctl is-active --quiet "$unit" || fail "$unit is not active."
     pid=$(systemctl show --value --property=MainPID "$unit")
-    [[ $pid =~ ^[1-9][0-9]*$ && $(stat -c '%u' "/proc/$pid") == "$EUID" ]] \
-        || fail "$unit is not running under the installing account."
+    [[ $pid =~ ^[1-9][0-9]*$ && $("${admin[@]}" stat -c '%u' "/proc/$pid") == 0 ]] \
+        || fail "$unit is not running as root."
 }
 
 check_removed_service() {
@@ -139,42 +165,76 @@ tampered="$work_dir/tampered-assets"
 mkdir -- "$tampered"
 cp -- "$assets/$archive" "$assets/SHA256SUMS" "$tampered/"
 printf 'x' >> "$tampered/$archive"
-if install_wave "$tampered" wave "$first_port" --no-start; then
+if install_wave "$tampered" "$first_name" "$first_port" --no-start; then
     fail 'The installer accepted a ZIP with a mismatched checksum.'
 fi
-[[ ! -e $first_install && ! -L $XDG_BIN_HOME/wave ]] || fail 'Checksum rejection left files behind.'
+[[ ! -e $first_install && ! -L $XDG_BIN_HOME/$first_name ]] || fail 'Checksum rejection left files behind.'
 check_removed_service "$first_unit"
 
-install_wave "$assets" wave "$first_port" --no-start
-[[ -L $XDG_BIN_HOME/wave && -x $XDG_BIN_HOME/wave ]]
-[[ -s $first_install/site/licenses/musl.txt ]] || fail 'The release ZIP did not include the musl copyright notice.'
+legacy="$work_dir/legacy-assets"
+mkdir -- "$legacy"
+python3 - "$assets/$archive" "$legacy/$archive" <<'PY'
+from sys import argv
+from zipfile import ZipFile
+
+with ZipFile(argv[1]) as source, ZipFile(argv[2], "w") as target:
+    for entry in source.infolist():
+        content = source.read(entry)
+        if entry.filename == "wave-manager":
+            content = content.replace(b"# Wave requires a root service", b"# Supports root installation", 1)
+        target.writestr(entry, content)
+PY
+(cd -- "$legacy" && sha256sum -- "$archive" > SHA256SUMS)
+if message=$(install_wave "$legacy" "$first_name" "$first_port" --no-start 2>&1); then
+    fail 'The installer accepted a package for the previous service layout.'
+fi
+[[ $message == *'old service layout'* && ! -e $first_install && ! -L $XDG_BIN_HOME/$first_name ]] \
+    || fail 'The installer did not reject the previous service layout cleanly.'
+check_removed_service "$first_unit"
+
+untrusted="$work_dir/unsafe"
+mkdir -- "$untrusted"
+if bash "$assets/install.sh" --from-dir "$assets" --version "$tag" --yes \
+    --path "$untrusted/$first_name" --port "$first_port" --no-start; then
+    fail 'The installer accepted an untrusted installation parent.'
+fi
+if XDG_BIN_HOME="$untrusted" install_wave "$assets" "$first_name" "$first_port" --no-start; then
+    fail 'The installer accepted an untrusted command directory.'
+fi
+[[ ! -e $first_install && ! -e $untrusted/$first_name ]] || fail 'A refused installation left files behind.'
+
+install_wave "$assets" "$first_name" "$first_port" --no-start
+[[ $(readlink -- "$XDG_BIN_HOME/$first_name") == "$first_install/$first_name" ]]
+"${admin[@]}" test -s "$first_install/site/licenses/musl.txt" || fail 'The release ZIP did not include the musl copyright notice.'
 check_boot_service "$first_install" "$first_unit"
 if systemctl is-active --quiet "$first_unit"; then
     fail 'Wave started despite --no-start.'
 fi
-wave start
+manage "$first_name" start
 check_running_service "$first_unit"
-status=$(wave status)
+status=$(manage "$first_name" status)
 [[ $status == *"http://127.0.0.1:$first_port/"* ]] || fail 'Status did not report the listening URL.'
 check_setup "$first_install" "$first_port"
 
-if install_wave "$assets" wave/wave2 "$second_port" --no-start; then
+if install_wave "$assets" "$first_name/$second_name" "$second_port" --no-start; then
     fail 'The installer allowed one Wave instance inside another.'
 fi
-[[ ! -e $first_install/wave2 && ! -L $XDG_BIN_HOME/wave2 ]] || fail 'Nested installation left files behind.'
+if "${admin[@]}" test -e "$first_install/$second_name" || [[ -L $XDG_BIN_HOME/$second_name ]]; then
+    fail 'Nested installation left files behind.'
+fi
 
-if install_wave "$assets" wave2 "$first_port" --no-start; then
+if install_wave "$assets" "$second_name" "$first_port" --no-start; then
     fail 'The installer accepted a port already in use.'
 fi
-[[ ! -e $second_install && ! -L $XDG_BIN_HOME/wave2 ]] || fail 'A refused installation left files behind.'
+[[ ! -e $second_install && ! -L $XDG_BIN_HOME/$second_name ]] || fail 'A refused installation left files behind.'
 check_removed_service "$second_unit"
-install_wave "$assets" wave2 "$second_port"
-[[ -L $XDG_BIN_HOME/wave2 && -x $XDG_BIN_HOME/wave2 ]]
+install_wave "$assets" "$second_name" "$second_port"
+[[ $(readlink -- "$XDG_BIN_HOME/$second_name") == "$second_install/$second_name" ]]
 check_boot_service "$second_install" "$second_unit"
 check_running_service "$second_unit"
 check_setup "$second_install" "$second_port"
 
-wave stop
+manage "$first_name" stop
 if systemctl is-active --quiet "$first_unit" ||
     curl -q --silent --noproxy '*' --max-time 1 \
     "http://127.0.0.1:$first_port/" >/dev/null 2>&1; then
@@ -183,30 +243,28 @@ fi
 systemctl is-enabled --quiet "$first_unit" || fail 'Stopping Wave disabled its boot service.'
 check_running_service "$second_unit"
 check_setup "$second_install" "$second_port"
-wave start
+manage "$first_name" start
 old_pid=$(systemctl show --value --property=MainPID "$first_unit")
-wave restart
+manage "$first_name" restart
 check_running_service "$first_unit"
 [[ $(systemctl show --value --property=MainPID "$first_unit") != "$old_pid" ]] || fail 'Wave retained its old process after restart.'
 check_setup "$first_install" "$first_port"
-settings=$(wave settings)
+settings=$(manage "$first_name" settings)
 [[ $settings == *"Port: $first_port"* && $settings == *'TLS: disabled'* ]] || fail 'Settings did not show the port and TLS.'
-panel_logs=$(wave logs panel)
+panel_logs=$(manage "$first_name" logs panel)
 [[ $panel_logs == *'Wave started.'* ]] || fail 'The panel log did not contain the startup event.'
-wave logs core
-printf '\n' | wave2 uninstall
+manage "$first_name" logs core
+printf '\n' | manage "$second_name" uninstall
 check_boot_service "$second_install" "$second_unit"
 check_setup "$second_install" "$second_port"
-printf 'wave2\n' | XDG_BIN_HOME="$work_dir/unused-bin" "$second_install/wave2" uninstall
-[[ ! -e $second_install && ! -L $XDG_BIN_HOME/wave2 ]] || fail 'Uninstall left the instance or command link.'
+printf '%s\n' "$second_name" | "${admin[@]}" "$second_install/$second_name" uninstall
+[[ ! -e $second_install && ! -L $XDG_BIN_HOME/$second_name ]] || fail 'Uninstall left the instance or command link.'
 check_removed_service "$second_unit"
 check_setup "$first_install" "$first_port"
 # The core shutdown checks start a new test phase on this fixture unit.
-sudo -n systemctl reset-failed "$first_unit"
-node "$(dirname -- "${BASH_SOURCE[0]}")/smoke-core.cjs" "$first_install" "$first_port"
-printf 'wave\n' | wave uninstall
-[[ ! -e $first_install && ! -L $XDG_BIN_HOME/wave ]] || fail 'Uninstall left the first instance or command link.'
+"${admin[@]}" systemctl reset-failed "$first_unit"
+"${admin[@]}" "${WAVE_SMOKE_NODE:-$(command -v node)}" \
+    "$(dirname -- "${BASH_SOURCE[0]}")/smoke-core.cjs" "$first_install" "$first_port"
+printf '%s\n' "$first_name" | manage "$first_name" uninstall
+[[ ! -e $first_install && ! -L $XDG_BIN_HOME/$first_name ]] || fail 'Uninstall left the first instance or command link.'
 check_removed_service "$first_unit"
-
-sudo -n -- /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin WAVE_SMOKE_NODE="$(command -v node)" \
-    /bin/bash "$(dirname -- "${BASH_SOURCE[0]}")/smoke-root.sh" "$assets" "$tag"

@@ -668,56 +668,6 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
     }
 });
 
-test('controls a root-managed WaterWall service and backs up its separate Wave workspace', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
-    const data = fixture('failed');
-    const core = data.server.core;
-    core.management = 'systemd';
-    core.configs[0].active = false;
-    delete core.version;
-    delete core.available_versions;
-    delete core.latest_version;
-    const preview = await mockPreview(page, data);
-    try {
-        await page.route('**/api/backup', route => route.fulfill({
-            contentType: 'application/zip', body: 'fixture',
-        }));
-        await page.goto(workspace.url);
-        await openView(page, 'Server Status');
-        await status(page, /WaterWall core failed\..*Wave saves config edits as drafts\./);
-        const description = await page.locator('#canvas').getAttribute('aria-label');
-        assert.doesNotMatch(description, /Change core version/);
-
-        await lifecycleButton(page, 'start');
-        const start = await preview.action(0);
-        assertRequest(start.request, { action: 'start_core' });
-        core.state = 'running';
-        start.reply();
-        await status(page, /WaterWall core running\./);
-
-        const [title] = await verticalRuns(page, 510, 250, 650, [43, 39, 48], 14);
-        const [backup] = await verticalRuns(page, 510, title[1] + 104, title[1] + 178, [69, 64, 79], 20);
-        assert.ok(backup, 'Expected the workspace Backup button while the service is running.');
-        const download = page.waitForEvent('download', { timeout });
-        await click(page, 510, Math.floor((backup[0] + backup[1]) / 2));
-        assert.equal((await download).suggestedFilename(), 'wave-backup.zip');
-
-        for (const action of ['restart', 'stop']) {
-            await lifecycleButton(page, action);
-            await status(page, new RegExp(`Confirm ${action}\\.`));
-            await confirmDialog(page, (x, y) => click(page, x, y));
-            const operation = await preview.action(action === 'restart' ? 1 : 2);
-            assertRequest(operation.request, { action: action + '_core' });
-            core.state = action === 'restart' ? 'running' : 'stopped';
-            operation.reply();
-            await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
-        }
-        await status(page, /WaterWall core stopped\./);
-    } finally {
-        await page.close();
-    }
-});
-
 test('checks for WaterWall releases and switches core versions only after stopping', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
     const data = fixture();
