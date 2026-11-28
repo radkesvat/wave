@@ -87,6 +87,8 @@ struct ConfigNodesState {
     void drag_touch(float dx, float dy);
 };
 
+void update_config_nodes(ConfigNodesState& state, PreviewSession& session);
+void save_config_nodes(ConfigNodesState& state, PreviewSession& session);
 void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int config_id, bool narrow);
 std::string describe_config_nodes(const ConfigNodesState& state);
 

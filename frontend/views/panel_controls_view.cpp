@@ -1,6 +1,7 @@
 #include "panel_controls_view.h"
 
 #include "browser_ui.h"
+#include "config_workspace_view.h"
 #include "dialog.h"
 #include "view_helpers.h"
 #include "waterwall_schematic.h"
@@ -8,6 +9,7 @@
 #include <imgui_internal.h>
 
 #include <format>
+#include <iterator>
 #include <utility>
 
 namespace wave {
@@ -31,6 +33,7 @@ constexpr char build_guide_url[] =
 constexpr char update_notice[] =
     "WaterWall will stay stopped. Open configuration forms will reload from their saved settings.";
 constexpr char unsaved_config_warning[] = "Unsaved node changes will be lost.";
+constexpr char start_saved_notice[] = "Start core uses the last saved configs.";
 constexpr char managed_starter_notice[] = "Grants Wave all live user-management permissions for this config.";
 constexpr char restore_message[] = "Choose a Wave backup ZIP.";
 constexpr char restore_confirm_message[] =
@@ -106,6 +109,18 @@ bool core_update_pending(const Json& core)
     return !string_field(core, "update_target").empty();
 }
 
+const char* start_unavailable(const PanelControlsState& state, const PreviewSession& session, const Json& core)
+{
+    if (!session.ready()) {
+        return "The workspace connection is unavailable.";
+    }
+    if (state.request_id || backup_request_pending() || !supports(core, "lifecycle") ||
+        core_update_pending(core) || string_field(core, "state") != "stopped") {
+        return "Start is unavailable in the current core state.";
+    }
+    return nullptr;
+}
+
 std::string_view core_update_unavailable(const Json& core)
 {
     const auto current = string_field(core, "state");
@@ -173,6 +188,7 @@ void close_dialog(PanelControlsState& state)
 {
     ImGui::CloseCurrentPopup();
     state.dialog = ControlsDialog::none;
+    state.start = {};
 }
 
 void submit(PanelControlsState& state, PreviewSession& session, Json request)
@@ -198,6 +214,9 @@ bool core_transition_pending(const PreviewSession& session)
 
 bool dialog_pending(const PanelControlsState& state, const PreviewSession& session)
 {
+    if (state.dialog == ControlsDialog::start) {
+        return state.start.saving.has_value();
+    }
     if (state.dialog == ControlsDialog::restore) {
         return backup_request_pending();
     }
@@ -434,6 +453,89 @@ void render_create(PanelControlsState& state, PreviewSession& session, const Jso
             request["allow_live_user_management"] = true;
         }
         submit(state, session, std::move(request));
+    }
+}
+
+std::string describe_start_drafts(const PanelControlsState::StartConfirmation& start)
+{
+    if (start.drafts.empty()) {
+        return "Configuration changes saved.";
+    }
+    std::string names;
+    for (const auto& [_, name] : start.drafts) {
+        if (!names.empty()) {
+            names += ", ";
+        }
+        names += std::format("'{}'", name);
+    }
+    return start.drafts.size() == 1 ? std::format("Config {} has unsaved changes.", names)
+                                    : std::format("Configs {} have unsaved changes.", names);
+}
+
+void render_start_confirmation(PanelControlsState& state, PreviewSession& session, const Json& core,
+                               std::map<int, ConfigWorkspaceState>& workspaces)
+{
+    auto& start = state.start;
+    bool pending = false;
+    bool workspace_changed = false;
+    for (auto it = start.drafts.begin(); it != start.drafts.end();) {
+        const auto workspace = workspaces.find(it->first);
+        if (workspace == workspaces.end()) {
+            workspace_changed = true;
+            ++it;
+            continue;
+        }
+        auto& nodes = workspace->second.nodes;
+        update_config_nodes(nodes, session);
+        pending |= nodes.request.has_value();
+        it = nodes.dirty ? std::next(it) : start.drafts.erase(it);
+    }
+
+    const auto* unavailable = start_unavailable(state, session, core);
+    bool continue_saving = false;
+    if (start.saving && !pending) {
+        // A draft is removed only after the editor has accepted the saved config and revision.
+        const auto unsaved = start.drafts.find(*start.saving);
+        if (unsaved != start.drafts.end()) {
+            start.error = std::format("Could not save config '{}'. Check Logs before retrying.", unsaved->second);
+        } else {
+            continue_saving = !workspace_changed && !unavailable;
+        }
+        start.saving.reset();
+    }
+    if (workspace_changed) {
+        start.error = "The config workspace changed. Reopen this dialog to review the current configs.";
+    }
+
+    const bool disabled = pending || workspace_changed || unavailable;
+    Dialog frame("Start core###ServerPanelControlsDialog", 500,
+                 {{"Cancel", start.saving.has_value()}, {"Start core", disabled},
+                  {"Save and start core", disabled || start.drafts.empty()}},
+                 {.busy = pending});
+    if (!frame) {
+        return;
+    }
+    wrapped(describe_start_drafts(start), start.drafts.empty() ? Color::primary_text : Color::warning);
+    if (!start.drafts.empty()) {
+        wrapped(start_saved_notice, Color::secondary_text);
+    }
+    if (unavailable && !pending) {
+        wrapped(unavailable, Color::warning);
+    }
+    if (!start.error.empty()) {
+        wrapped(start.error, Color::error);
+    }
+
+    const int action = frame.footer();
+    if (action == 0 || (!start.saving && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+        close_dialog(state);
+    } else if (action == 1 || (continue_saving && start.drafts.empty())) {
+        submit(state, session, {{"action", "start_core"}});
+        close_dialog(state);
+    } else if (action == 2 || continue_saving) {
+        start.error.clear();
+        start.saving = start.drafts.begin()->first;
+        save_config_nodes(workspaces.at(*start.saving).nodes, session);
     }
 }
 
@@ -765,9 +867,9 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
                 submit(state, session, {{"action", "install_core"}});
             }
         } else {
-            if (layout.button("Start core", lifecycle_disabled || layout.core_state != "stopped",
+            if (layout.button("Start core", start_unavailable(state, session, core) != nullptr,
                               primary_width)) {
-                submit(state, session, {{"action", "start_core"}});
+                open_dialog(state, ControlsDialog::start);
             }
             ImGui::SameLine();
             const bool stop_disabled = disabled || !can_stop(core);
@@ -823,15 +925,36 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
     state.keyboard_focus = focus;
 }
 
-void render_panel_control_dialog(PanelControlsState& state, PreviewSession& session)
+void render_panel_control_dialog(PanelControlsState& state, PreviewSession& session,
+                                 std::map<int, ConfigWorkspaceState>& workspaces)
 {
-    if (state.open_dialog) {
-        ImGui::OpenPopup(popup_id);
-        state.open_dialog = false;
-    }
     const auto& core = field(server_snapshot(session), "core");
+    if (state.open_dialog) {
+        state.open_dialog = false;
+        if (state.dialog == ControlsDialog::start) {
+            for (auto& [id, workspace] : workspaces) {
+                auto& nodes = workspace.nodes;
+                if (!nodes.dirty) {
+                    continue;
+                }
+                update_config_nodes(nodes, session);
+                if (const auto* config = find_config(core, id); nodes.dirty && config) {
+                    state.start.drafts.emplace(id, string_field(*config, "name"));
+                }
+            }
+            if (state.start.drafts.empty()) {
+                state.dialog = ControlsDialog::none;
+                submit(state, session, {{"action", "start_core"}});
+                return;
+            }
+        }
+        ImGui::OpenPopup(popup_id);
+    }
     switch (state.dialog) {
     case ControlsDialog::none:
+        break;
+    case ControlsDialog::start:
+        render_start_confirmation(state, session, core, workspaces);
         break;
     case ControlsDialog::create:
         render_create(state, session, core);
@@ -943,6 +1066,17 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
     }
     switch (state.dialog) {
     case ControlsDialog::none:
+        break;
+    case ControlsDialog::start:
+        description += describe_start_drafts(state.start) + ' ';
+        if (!state.start.drafts.empty()) {
+            description += start_saved_notice;
+            description += ' ';
+        }
+        description += "Cancel. Start core. Save and start core. ";
+        if (!state.start.error.empty()) {
+            description += state.start.error + ' ';
+        }
         break;
     case ControlsDialog::stop:
         description += "Confirm stop. ";

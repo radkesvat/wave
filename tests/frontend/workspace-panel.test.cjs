@@ -25,6 +25,7 @@ const {
     horizontalRuns,
     dialogFrame,
     confirmDialog,
+    graphCanvasBounds,
     waitForServerStatus,
 } = require('./workspace_fixture.cjs');
 
@@ -663,6 +664,105 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
         cleared.reply({ feedback: 'Logs cleared.' });
         await status(page, /0 log entries\./);
         await progressIndicator.waitFor({ state: 'hidden', timeout });
+    } finally {
+        await page.close();
+    }
+});
+
+test('confirms core start with unsaved config drafts and waits for successful saves', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const data = fixture('stopped');
+    const [enabled] = data.server.core.configs;
+    enabled.active = false;
+    const disabled = { id: 2, name: 'Lab', enabled: false, active: false };
+    data.server.core.configs.push(disabled);
+    const preview = await mockPreview(page, data);
+    const dialogWidth = 500;
+    const controls = page.locator('#panel-controls');
+    let nextAction = 0;
+    const openConfig = async name => {
+        await page.getByRole('link', { name, exact: true }).press('Enter');
+        await status(page, new RegExp(`^Wave Config ${name}\\.`));
+    };
+    const editDraft = async ({ id, name }) => {
+        const node = { name: 'sink', type: 'BlackHole', settings: {}, 'panel-settings': { x: 26, y: 26 } };
+        await openConfig(name);
+        const load = await preview.action(nextAction++);
+        assertRequest(load.request, { action: 'get_core_config', id });
+        load.reply({ result: { config: { name, nodes: [node] }, revision: `loaded-${id}`, editable: true } });
+        await status(page, /Nodes tab\. Nodes\. 1 node\./);
+        const { left, top } = await graphCanvasBounds(page);
+        await page.mouse.move(left + 100, top + 55);
+        await page.mouse.down();
+        await settleCanvas(page);
+        await page.mouse.move(left + 136, top + 79);
+        await settleCanvas(page);
+        await page.mouse.up();
+        await status(page, /Unsaved changes\./);
+        return { name, nodes: [{ ...node, 'panel-settings': { x: 62, y: 50 } }] };
+    };
+    const openStart = async names => {
+        await openView(page, 'Server Status');
+        await lifecycleButton(page, 'start');
+        await status(page, names);
+        assert.equal(preview.actions.length, nextAction, 'Opening the dialog sends no request.');
+    };
+    const choose = async index => {
+        await page.mouse.move(0, 0);
+        const y = (await dialogFrame(page)).bottom - 15;
+        const left = (coreDesktop.width - dialogWidth) / 2;
+        const buttons = await horizontalRuns(page, y, left, left + dialogWidth, [43, 39, 48], 40);
+        assert.equal(buttons.length, 3, 'Expected the three start confirmation choices.');
+        await click(page, (buttons[index][0] + buttons[index][1]) / 2, y);
+    };
+    const saveAndStart = () => confirmDialog(page, (x, y) => click(page, x, y), dialogWidth);
+    const expectSave = async (id, config) => {
+        const save = await preview.action(nextAction++);
+        assertRequest(save.request, { action: 'save_core_config', id, revision: `loaded-${id}`, config });
+        await status(page, /Operation in progress\./);
+        assert.equal(preview.actions.length, nextAction, 'Wave waits for this save before continuing.');
+        return save;
+    };
+    const bothDrafts = /Configs 'Default', 'Lab' have unsaved changes\./;
+    try {
+        await page.goto(workspace.url);
+        const firstDraft = await editDraft(enabled);
+        await openStart(/Config 'Default' has unsaved changes\./);
+        await choose(0); // Cancel
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        assert.equal(preview.actions.length, nextAction, 'Cancel keeps the draft and the core stopped.');
+
+        const secondDraft = await editDraft(disabled);
+        await openStart(bothDrafts);
+        await choose(1); // Start with saved configs
+        const skipped = await preview.action(nextAction++);
+        assertRequest(skipped.request, { action: 'start_core' });
+        skipped.reply();
+        await page.getByRole('img', { name: /Operation in progress\./ }).waitFor({ state: 'hidden', timeout });
+
+        await openStart(bothDrafts);
+        await saveAndStart();
+        const firstSave = await expectSave(enabled.id, firstDraft);
+        firstSave.reply({ result: { config: firstDraft, revision: 'saved-default' } });
+        const secondSave = await expectSave(disabled.id, secondDraft);
+        secondSave.reply({ ok: false, feedback: 'Could not save the config file.', feedback_in_logs_only: true });
+        await status(page, /Could not save config 'Lab'\. Check Logs before retrying\./);
+        await expectLoggedOnce(page, 'Could not save the config file.');
+        assert.equal(await controls.evaluate(node => node.inert), true, 'A failed save keeps the dialog open.');
+        assert.equal(preview.actions.length, nextAction, 'A failed save does not start the core.');
+
+        await saveAndStart();
+        const retry = await expectSave(disabled.id, secondDraft);
+        retry.reply({ result: { config: secondDraft, revision: 'saved-lab' } });
+        const started = await preview.action(nextAction++);
+        assertRequest(started.request, { action: 'start_core' });
+        data.server.core.state = 'running';
+        enabled.active = true;
+        started.reply();
+        await status(page, /WaterWall core running\./);
+        await openConfig(disabled.name);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes\./);
+        assert.equal(preview.actions.length, nextAction, 'Starting and saving settle the existing draft.');
     } finally {
         await page.close();
     }

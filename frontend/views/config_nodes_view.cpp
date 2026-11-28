@@ -314,53 +314,6 @@ void reset_graph_view(State& state)
     state.zoom = 1;
 }
 
-void poll(State& state, PreviewSession& session)
-{
-    auto result = session.take_reply(state.request);
-    if (!result) {
-        return;
-    }
-    const bool loading = state.operation == State::Request::load;
-    if (result->ok()) {
-        const auto& config = field(result->result, "config");
-        const auto& revision = field(result->result, "revision");
-        if (!config.is_object() || !field(config, "nodes").is_array() || revision.is_null()) {
-            if (loading) {
-                state.error = "Wave did not return the configuration and its revision.";
-            } else {
-                session.add_local_log(
-                    "error",
-                    "Wave did not return the saved configuration and its revision. Reload before retrying.");
-            }
-            return;
-        }
-        state.saved = config;
-        state.draft = config;
-        state.revision = revision;
-        state.dirty = false;
-        state.context_node.reset();
-        if (state.operation == State::Request::save_import) {
-            reset_graph_view(state);
-            state.reply = PreviewReply{PreviewReply::Status::accepted, {}};
-        } else {
-            state.link_from.reset();
-            state.grabbed.reset();
-            state.last_clicked_node.reset();
-            state.touch_node.reset();
-            if (state.selected && *state.selected >= nodes(state).size()) {
-                state.selected.reset();
-            }
-        }
-    } else if (loading) {
-        if (result->status == PreviewReply::Status::timed_out) {
-            result->message = "Wave did not confirm the request. Reload to check the saved configuration.";
-        } else if (result->status == PreviewReply::Status::disconnected) {
-            result->message = "The configuration connection closed. Reconnect to continue.";
-        }
-        state.reply = std::move(result);
-    }
-}
-
 bool config_active(const PreviewSession& session, int id)
 {
     const auto& configs = array_field(field(field(session.data(), "server"), "core"), "configs");
@@ -1607,8 +1560,15 @@ std::optional<ImVec2> menu_status_position(std::string_view message)
 
 void save_menu_item(State& state, PreviewSession& session)
 {
-    if (ImGui::MenuItem("Save", nullptr, false, state.graph_editable && state.dirty)) {
-        submit(state, session, State::Request::save);
+    if (state.dirty) {
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::warning));
+    }
+    const bool save = ImGui::MenuItem("Save", nullptr, false, state.graph_editable && state.dirty);
+    if (state.dirty) {
+        ImGui::PopStyleColor();
+    }
+    if (save) {
+        save_config_nodes(state, session);
     }
 }
 
@@ -1809,6 +1769,60 @@ void ConfigNodesState::drag_touch(float dx, float dy)
     }
 }
 
+void update_config_nodes(ConfigNodesState& state, PreviewSession& session)
+{
+    auto result = session.take_reply(state.request);
+    if (!result) {
+        return;
+    }
+    const bool loading = state.operation == State::Request::load;
+    if (result->ok()) {
+        const auto& config = field(result->result, "config");
+        const auto& revision = field(result->result, "revision");
+        if (!config.is_object() || !field(config, "nodes").is_array() || revision.is_null()) {
+            if (loading) {
+                state.error = "Wave did not return the configuration and its revision.";
+            } else {
+                session.add_local_log(
+                    "error",
+                    "Wave did not return the saved configuration and its revision. Reload before retrying.");
+            }
+            return;
+        }
+        state.saved = config;
+        state.draft = config;
+        state.revision = revision;
+        state.dirty = false;
+        state.context_node.reset();
+        if (state.operation == State::Request::save_import) {
+            reset_graph_view(state);
+            state.reply = PreviewReply{PreviewReply::Status::accepted, {}};
+        } else {
+            state.link_from.reset();
+            state.grabbed.reset();
+            state.last_clicked_node.reset();
+            state.touch_node.reset();
+            if (state.selected && *state.selected >= nodes(state).size()) {
+                state.selected.reset();
+            }
+        }
+    } else if (loading) {
+        if (result->status == PreviewReply::Status::timed_out) {
+            result->message = "Wave did not confirm the request. Reload to check the saved configuration.";
+        } else if (result->status == PreviewReply::Status::disconnected) {
+            result->message = "The configuration connection closed. Reconnect to continue.";
+        }
+        state.reply = std::move(result);
+    }
+}
+
+void save_config_nodes(ConfigNodesState& state, PreviewSession& session)
+{
+    if (state.dirty && !state.request) {
+        submit(state, session, State::Request::save);
+    }
+}
+
 void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int config_id, bool narrow)
 {
     if (state.config_id != config_id) {
@@ -1827,7 +1841,7 @@ void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int c
         submit(state, session, State::Request::load);
     }
     const bool was_reloading = state.dialog == State::Dialog::reload && state.request.has_value();
-    poll(state, session);
+    update_config_nodes(state, session);
     if (session.status() == PreviewStatus::unavailable) {
         wrapped("The configuration connection is unavailable.", Color::warning);
         if (theme::button("Reconnect")) {

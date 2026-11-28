@@ -485,7 +485,11 @@ In Panel Controls, **Start core** shares a row with **Stop core**, and **Backup*
 shares a row with **Restore**. The left button in each pair gets twice the width.
 The desktop grid uses shorter rows, and the stacked layout gives touch controls
 more height. **Start core** is available after installation while WaterWall is
-stopped. **Stop core** and **Restart core** ask for confirmation while WaterWall
+stopped. If this browser tab has unsaved node edits, Wave names the affected
+configs and offers **Start core**, **Save and start core**, and **Cancel**.
+**Start core** uses the last saved enabled configs and keeps the drafts.
+**Save and start core** waits for every draft to save successfully.
+**Stop core** and **Restart core** ask for confirmation while WaterWall
 is running. Restart waits for the old process to exit, then uses the saved
 settings and enabled configs. If the executable is removed while WaterWall is
 running, stop it to reinstall. Wave starts WaterWall only when requested.
@@ -578,7 +582,8 @@ TunDevice and RawSocket show the connected port when placed at either end of
 a chain. Unconnected adapters show both ports so you can attach either side.
 Roll the mouse wheel up to zoom in around the pointer and down to zoom out.
 Use **View** to zoom or fit the graph. Select **Save** at the start of the
-menu bar to write `config.json`. Choose **Config → View saved JSON** to see
+menu bar to write `config.json`. **Save** is highlighted while the config has
+unsaved changes. Choose **Config → View saved JSON** to see
 the saved configuration in read-only **Text** mode. Select formatted JSON
 directly, or use **Copy JSON** to copy the full saved configuration.
 Wave writes coordinates and each node's custom JSON preference into its

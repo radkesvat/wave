@@ -5,11 +5,14 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace wave {
+
+struct ConfigWorkspaceState;
 
 struct PanelUpdateState {
     std::optional<std::uint64_t> request_id;
@@ -21,6 +24,7 @@ struct PanelUpdateState {
 struct PanelControlsState {
     enum class Dialog {
         none,
+        start,
         stop,
         restart,
         update,
@@ -34,8 +38,15 @@ struct PanelControlsState {
         std::string summary;
     };
 
+    struct StartConfirmation {
+        std::map<int, std::string> drafts;
+        std::optional<int> saving;
+        std::string error;
+    };
+
     Dialog dialog = Dialog::none;
     bool open_dialog = false;
+    StartConfirmation start;
     PanelUpdateState updates;
     std::string target_version;
     // Leave room for one extra UTF-8 character so validation can detect an overlong name.
@@ -60,7 +71,8 @@ void render_config_header(PanelControlsState& state, PreviewSession& session, co
 bool config_action_pending(const PanelControlsState& state, int config_id);
 float panel_controls_height(const PreviewSession& session, float width, bool compact);
 void render_panel_controls(PanelControlsState& state, PreviewSession& session, float width, bool compact);
-void render_panel_control_dialog(PanelControlsState& state, PreviewSession& session);
+void render_panel_control_dialog(PanelControlsState& state, PreviewSession& session,
+                                 std::map<int, ConfigWorkspaceState>& workspaces);
 void render_panel_update_dialog(PanelUpdateState& state, PreviewSession& session);
 std::string describe_panel_update_dialog(const PanelUpdateState& state);
 std::string describe_panel_controls(const PanelControlsState& state, const PreviewSession& session,

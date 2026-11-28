@@ -997,7 +997,7 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
             render_logs(state.logs, session, layout.narrow);
         }
         ImGui::EndChild();
-        render_panel_control_dialog(state.panel_controls, session);
+        render_panel_control_dialog(state.panel_controls, session, state.workspaces);
         render_dialogs(state, session);
         render_panel_update_dialog(state.panel_controls.updates, session);
     }
