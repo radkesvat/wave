@@ -171,6 +171,18 @@ fi
 [[ ! -e $first_install && ! -L $XDG_BIN_HOME/$first_name ]] || fail 'Checksum rejection left files behind.'
 check_removed_service "$first_unit"
 
+incomplete="$work_dir/incomplete-assets"
+mkdir -- "$incomplete"
+cp -- "$assets/$archive" "$incomplete/"
+(cd -- "$incomplete" && zip -qd "$archive" SOURCE.txt wave-updater && sha256sum -- "$archive" > SHA256SUMS)
+if message=$(install_wave "$incomplete" "$first_name" "$first_port" --no-start 2>&1); then
+    fail 'The installer accepted a ZIP with missing files.'
+fi
+[[ $message == *"$archive is missing required files (SOURCE.txt, wave-updater)."* ]] \
+    || fail "Incorrect missing-file diagnostic. $message"
+[[ ! -e $first_install && ! -L $XDG_BIN_HOME/$first_name ]] || fail 'Incomplete package rejection left files behind.'
+check_removed_service "$first_unit"
+
 legacy="$work_dir/legacy-assets"
 mkdir -- "$legacy"
 python3 - "$assets/$archive" "$legacy/$archive" <<'PY'
@@ -188,7 +200,8 @@ PY
 if message=$(install_wave "$legacy" "$first_name" "$first_port" --no-start 2>&1); then
     fail 'The installer accepted a package for the previous service layout.'
 fi
-[[ $message == *'old service layout'* && ! -e $first_install && ! -L $XDG_BIN_HOME/$first_name ]] \
+[[ $message == *'lacks the required root service layout. Choose Wave v0.0.6-beta or later.'* &&
+    ! -e $first_install && ! -L $XDG_BIN_HOME/$first_name ]] \
     || fail 'The installer did not reject the previous service layout cleanly.'
 check_removed_service "$first_unit"
 

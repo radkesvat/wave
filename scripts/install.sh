@@ -226,8 +226,7 @@ else
 fi
 
 extract_release() {
-    python3 -I - "$work/$asset" "$work/SHA256SUMS" "$1" "${update_helpers[@]}" <<'PY' \
-        || fail 'Release verification or extraction failed.'
+    python3 -I - "$work/$asset" "$work/SHA256SUMS" "$1" "${update_helpers[@]}" <<'PY'
 from pathlib import Path
 import hashlib
 import os
@@ -266,17 +265,20 @@ with zipfile.ZipFile(asset) as archive:
         entries[key] = entry.is_dir()
 
     files = {name for name, is_directory in entries.items() if not is_directory}
-    required = {'wave-backend', 'wave-manager', 'site/index.html', 'site/index.js', 'site/index.wasm'}
-    if not required <= files:
-        sys.exit('Wave release ZIP is missing required files.')
+    required = {
+        'wave-backend', 'wave-manager', 'site/index.html', 'site/index.js',
+        'site/index.wasm', 'LICENSE', 'SOURCE.txt',
+    } | helpers
+    missing = required - files
+    if not any(name.startswith('licenses/') for name in files):
+        missing.add('files under licenses/')
+    if missing:
+        sys.exit(f'{asset.name} is missing required files ({", ".join(sorted(missing))}).')
+
     with archive.open('wave-manager') as manager:
         manager.readline(128)
         if manager.readline(128).rstrip(b'\n') != b'# Wave requires a root service':
-            sys.exit('This release uses the old service layout. Choose a release that runs Wave as root.')
-    if not helpers <= files:
-        sys.exit('Wave release ZIP is missing update helpers.')
-    if not {'LICENSE', 'SOURCE.txt'} <= files or not any(name.startswith('licenses/') for name in files):
-        sys.exit('Wave release ZIP is missing the update payload.')
+            sys.exit(f'{asset.name} lacks the required root service layout. Choose Wave v0.0.6-beta or later.')
 
     try:
         fd = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

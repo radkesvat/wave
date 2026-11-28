@@ -107,9 +107,14 @@ The recovery ZIP contains private data. Wave prints its path under
 `/var/tmp`. Copy it to a private location if you need to retain it beyond
 the system's temporary file cleanup.
 
-To move from an installation of Wave v0.0.5-beta or earlier, export a
-workspace backup, uninstall using the existing manager, and install the new
-release. Restore the workspace in Panel Controls before starting WaterWall.
+The Wave v0.0.5-beta updater requires `wave-root-core-service`. Wave v0.0.6-beta
+launches WaterWall directly as root, so its ZIP omits that helper. The old
+updater reports `Wave release ZIP is missing the update payload.` during
+verification, before stopping the installed panel.
+
+To move from Wave v0.0.5-beta or earlier, export a workspace backup, uninstall
+using the existing manager, and install the new release. Restore the workspace
+in Panel Controls before starting WaterWall.
 If a separate WaterWall service uses the same listener, stop it before
 starting WaterWall from Wave.
 [Workspace backup and restore](building.md#workspace-backup-and-restore)
