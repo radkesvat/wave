@@ -160,6 +160,38 @@ class File {
 };
 #endif
 
+class DatabaseWriteLock {
+  public:
+    DatabaseWriteLock(std::mutex& mutex, [[maybe_unused]] const fs::path& directory)
+        : thread_lock_(mutex)
+#ifdef __linux__
+        , state_directory_(::open((directory / ".wave-run").c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC))
+#endif
+    {
+#ifdef __linux__
+        const int fd = state_directory_.get();
+        if (fd < 0 && errno == ENOENT) {
+            return;
+        }
+        if (fd < 0) {
+            throw std::runtime_error("Cannot open the Wave state directory for writing settings.");
+        }
+        // The manager also locks this directory while saving edits from Nano.
+        while (::flock(fd, LOCK_EX) != 0) {
+            if (errno != EINTR) {
+                throw std::runtime_error("Cannot lock the Wave settings database.");
+            }
+        }
+#endif
+    }
+
+  private:
+    std::lock_guard<std::mutex> thread_lock_;
+#ifdef __linux__
+    File state_directory_;
+#endif
+};
+
 class DatabaseFile {
   public:
     explicit DatabaseFile(const fs::path& directory)
@@ -457,8 +489,10 @@ struct PanelDatabase::Impl {
     Impl(const char* executable, const fs::path& document_root, bool check_only)
         : directory(database_directory(executable, document_root)), site_dir(document_root), file(directory)
     {
+        std::optional<DatabaseWriteLock> lock;
         if (!check_only) {
             file.lock();
+            lock.emplace(write_mutex, directory);
         }
         auto loaded = load_database(file.read_settings(!check_only).value_or(Json::object()));
         if (const auto path = loaded.contents.find(panel_base_path_key); path != loaded.contents.end()) {
@@ -473,6 +507,11 @@ struct PanelDatabase::Impl {
         contents = std::move(loaded.contents);
         settings = std::move(loaded.settings);
         session_expiry_days = loaded.session_expiry_days;
+    }
+
+    DatabaseWriteLock lock_write()
+    {
+        return DatabaseWriteLock(write_mutex, directory);
     }
 
     Json read_existing() const
@@ -496,7 +535,7 @@ struct PanelDatabase::Impl {
 
     void save_fields(std::initializer_list<std::pair<std::string_view, std::reference_wrapper<const Json>>> fields)
     {
-        std::lock_guard lock(write_mutex);
+        const auto lock = lock_write();
         auto current = read_existing();
         for (const auto& [key, value] : fields) {
             current[key] = value.get();
@@ -565,7 +604,7 @@ bool PanelDatabase::save_panel_base_path(std::string_view previous, std::string_
         throw std::invalid_argument("Invalid panel base path.");
     }
     std::string next(path);
-    std::lock_guard lock(impl_->write_mutex);
+    const auto lock = impl_->lock_write();
     if (impl_->listener_restart_pending || impl_->base_path != previous) {
         return false;
     }
@@ -584,10 +623,19 @@ bool PanelDatabase::save_panel_base_path(std::string_view previous, std::string_
     return true;
 }
 
+void PanelDatabase::save_panel_port(int port)
+{
+    const auto lock = impl_->lock_write();
+    auto current = impl_->read_existing();
+    current["listen"]["port"] = port;
+    impl_->save(current);
+    impl_->listener_restart_pending = true;
+}
+
 Json PanelDatabase::save_tls_settings(const std::optional<TlsSettings>& tls,
                                       std::unique_ptr<httplib::Server>* activation)
 {
-    std::lock_guard lock(impl_->write_mutex);
+    const auto lock = impl_->lock_write();
     auto current = impl_->read_existing();
     std::unique_ptr<httplib::Server> validated;
     if (tls) {
@@ -655,7 +703,7 @@ int PanelDatabase::session_expiry_days() const
 
 void PanelDatabase::save_session_expiry_days(int days)
 {
-    std::lock_guard lock(impl_->write_mutex);
+    const auto lock = impl_->lock_write();
     auto current = impl_->read_existing();
     current["session_expiry_days"] = days;
     impl_->save(current);
@@ -676,7 +724,7 @@ void PanelDatabase::save_donation(std::string_view answer, std::string_view answ
 
 bool PanelDatabase::claim_waterwall_install()
 {
-    std::lock_guard lock(impl_->write_mutex);
+    const auto lock = impl_->lock_write();
     auto current = impl_->read_existing();
     const auto attempted = current.find("waterwall_install_attempted");
     if (attempted != current.end() && *attempted == true) {
@@ -698,7 +746,7 @@ void PanelDatabase::save_waterwall_version(std::string_view version)
 
 void PanelDatabase::save_auth(const Json& admins, const Json& auth)
 {
-    std::lock_guard lock(impl_->write_mutex);
+    const auto lock = impl_->lock_write();
     auto current = impl_->read_existing();
     current["admin"] = admins;
     current["auth"] = auth;
@@ -823,7 +871,7 @@ std::string PanelDatabase::panel_backup_tls_error(const Json& panel) const
 
 void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& restore_id, const Json& auth_state)
 {
-    std::lock_guard lock(impl_->write_mutex);
+    const auto lock = impl_->lock_write();
     auto current = impl_->read_existing();
     current["waterwall_version"] = manifest.at("waterwall_version");
     current["core_settings"] = manifest.at("core_settings");

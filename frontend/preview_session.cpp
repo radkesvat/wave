@@ -89,6 +89,9 @@ EM_JS(void, reload_workspace_session, (), {
 });
 
 EM_JS(void, open_panel_https, (const char* url), { Module['followPanelHttps'](UTF8ToString(url)); });
+EM_JS(void, open_panel_port, (const char* base_path, int port), {
+    Module['followRestartedPanel'](UTF8ToString(base_path) + '/', { port });
+});
 // clang-format on
 
 bool valid_snapshot(const Json& data)
@@ -571,10 +574,19 @@ bool PreviewSession::receive(std::string_view payload)
                     const auto status =
                         ok->get<bool>() ? PreviewReply::Status::accepted : PreviewReply::Status::rejected;
                     auto result = frame.find("result");
-                    if (status == PreviewReply::Status::accepted && request->second.action == "apply_tls_settings" &&
-                        result != frame.end() && result->is_object()) {
-                        if (const auto target = result->find("https_url"); target != result->end() && target->is_string()) {
-                            open_panel_https(target->get_ref<const std::string&>().c_str());
+                    if (status == PreviewReply::Status::accepted && result != frame.end() && result->is_object()) {
+                        if (request->second.action == "apply_tls_settings") {
+                            if (const auto target = result->find("https_url");
+                                target != result->end() && target->is_string()) {
+                                open_panel_https(target->get_ref<const std::string&>().c_str());
+                            }
+                        } else if (request->second.action == "apply_panel_port") {
+                            const auto port = result->find("port");
+                            const auto path = result->find("base_path");
+                            if (port != result->end() && port->is_number_integer() && *port >= 1 && *port <= 65535 &&
+                                path != result->end() && path->is_string()) {
+                                open_panel_port(path->get_ref<const std::string&>().c_str(), port->get<int>());
+                            }
                         }
                     }
                     request->second.reply = PreviewReply{status, feedback->get<std::string>(),

@@ -32,6 +32,7 @@ class PanelDatabase {
     std::string panel_base_path() const;
     void observe_listener(std::function<void(const PanelSettings&, std::string_view)> publish);
     bool save_panel_base_path(std::string_view previous, std::string_view path);
+    void save_panel_port(int port);
     nlohmann::json save_tls_settings(const std::optional<TlsSettings>& tls,
                                      std::unique_ptr<httplib::Server>* activation = nullptr);
     void begin_listener_restart();

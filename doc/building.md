@@ -866,6 +866,7 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `install_core`, `start_core`, `stop_core`, `restart_core` | None |
 | `check_panel_updates`, `check_core_updates` | None. Checks one project. |
 | `update_core` | Cached WaterWall `version` to select |
+| `apply_panel_port` | New `port`, an integer from 1 through 65535. A listener switch returns `port` and `base_path` in `result`. Snapshots report the active setting as `data.settings.panel_port`, with zero for an automatic port. |
 | `apply_core_settings` | Overrides supported by the selected schematic as `settings`, up to 16 KiB |
 | `apply_theme` | `theme` set to `default`, `light`, `classic`, `dark`, or `darker` |
 | `apply_donation` | `answer` set to the string `no`, `1`, `3`, `5`, `10`, `15`, `30`, or `50_plus`. Older clients can still send `below_5` or `more_than_5`. The snapshot reports `answer`, `answered_at` (UTC), and `reminder_due` in `data.settings.donation`. `next_reminder_at` (UTC) is present when a donation reminder is scheduled and still upcoming. |

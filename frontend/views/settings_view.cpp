@@ -24,6 +24,8 @@ using theme::Color;
 constexpr char tls_dialog_title[] = "Apply TLS settings";
 constexpr char tls_restart_notice[] = "Restart Wave to apply the saved TLS settings.";
 constexpr char tls_unavailable[] = "TLS settings are unavailable on this backend.";
+constexpr char port_dialog_title[] = "Change panel port";
+constexpr char port_error[] = "Enter a whole number from 1 to 65535 for the panel port.";
 
 EM_JS(bool, panel_uses_https, (), { return location.protocol === 'https:'; });
 
@@ -213,16 +215,15 @@ void render_administrator_settings(SettingsViewState& state, AuthSession& auth)
     }
 }
 
-std::optional<int> entered_expiry(const SessionSettingsDraft& draft)
+std::optional<int> entered_number(std::string_view input, int maximum)
 {
-    const auto& input = draft.expiry_days;
     const auto end = input.data() + input.size();
-    int days = 0;
-    const auto parsed = std::from_chars(input.data(), end, days);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || days < 1 || days > max_session_expiry_days) {
+    int number = 0;
+    const auto parsed = std::from_chars(input.data(), end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || number < 1 || number > maximum) {
         return std::nullopt;
     }
-    return days;
+    return number;
 }
 
 std::string expiry_error()
@@ -236,8 +237,9 @@ void update_session_settings(SessionSettingsDraft& draft, PreviewSession& sessio
     if (auto reply = session.take_reply(draft.request)) {
         accepted = reply->ok();
     }
-    if (!accepted && (draft.request || !session.ready() ||
-                      (draft.saved_days && entered_expiry(draft) != draft.saved_days))) {
+    const bool edited = draft.saved_days &&
+                        entered_number(draft.expiry_days, max_session_expiry_days) != draft.saved_days;
+    if (!accepted && (draft.request || !session.ready() || edited)) {
         return;
     }
     const auto& stored = field(field(session.data(), "settings"), "session_expiry_days");
@@ -263,7 +265,7 @@ void render_session_settings(SessionSettingsDraft& draft, PreviewSession& sessio
     ImGui::SetNextItemWidth(-1);
     ImGui::InputText("##value", &draft.expiry_days);
     ImGui::PopID();
-    const auto days = entered_expiry(draft);
+    const auto days = entered_number(draft.expiry_days, max_session_expiry_days);
     ImGui::BeginDisabled(!days || days == draft.saved_days);
     if (theme::button("Save session settings")) {
         draft.request =
@@ -278,6 +280,61 @@ void render_session_settings(SessionSettingsDraft& draft, PreviewSession& sessio
     wrapped("Applies to new sign-ins.", Color::secondary_text);
     if (!days) {
         wrapped(expiry_error(), Color::error);
+    }
+}
+
+void sync_panel_port(PanelPortDraft& draft, PreviewSession& session)
+{
+    const auto& port = field(field(session.data(), "settings"), "panel_port");
+    if (!session.ready() || draft.request || !port.is_number_integer() || port < 0 || port > 65535) {
+        return;
+    }
+    const auto active = port.get<int>();
+    if (draft.active_port != active) {
+        draft.active_port = active;
+        draft.input = active == 0 ? std::string{} : std::to_string(active);
+    }
+}
+
+void render_panel_port(PanelPortDraft& draft, PreviewSession& session)
+{
+    const auto reply = session.take_reply(draft.request);
+    const bool pending = draft.request.has_value();
+    ImGui::BeginDisabled(!session.ready() || pending);
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##port", draft.active_port == 0 ? "Automatic" : "", &draft.input);
+    const auto port = entered_number(draft.input, 65535);
+    ImGui::BeginDisabled(!port || port == draft.active_port);
+    if (theme::button("Save port")) {
+        ImGui::OpenPopup(port_dialog_title);
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (!port && (draft.active_port != 0 || !draft.input.empty())) {
+        wrapped(port_error, Color::error);
+    }
+
+    if (Dialog frame{
+            port_dialog_title,
+            370,
+            {{"Cancel", pending}, {"Change port", pending || !session.ready() || !port}},
+            {.busy = pending}};
+        frame) {
+        draft.confirming = true;
+        if (port) {
+            wrapped(std::format("Wave will open this tab on port {}. Save any open edits first.", *port));
+        }
+        const int action = frame.footer();
+        if (action == 0 || reply) {
+            ImGui::CloseCurrentPopup();
+            draft.confirming = false;
+        } else if (action == 1) {
+            draft.request = session.submit({{"action", "apply_panel_port"}, {"port", *port}}, 0);
+            if (!draft.request) {
+                ImGui::CloseCurrentPopup();
+                draft.confirming = false;
+            }
+        }
     }
 }
 
@@ -336,16 +393,18 @@ void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewS
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     const int columns = std::clamp(static_cast<int>((available + gap) / (min_column_width + gap)), 1, 4);
     const float width = std::min(max_card_width, (available - (columns - 1) * gap) / columns);
-    int card_index = 0;
-    const auto begin_card = [&](const char* title) {
-        if (card_index++ % columns != 0) {
+    int column_index = 0;
+    const auto next_column = [&] {
+        if (column_index++ % columns != 0) {
             ImGui::SameLine();
         }
+    };
+    const auto begin_card = [&](const char* title) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 8});
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::control_radius);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(Color::pane));
         ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
-        // Recompute card heights and keep processing the TLS dialog while its card is scrolled out of view.
+        // Keep processing dialogs while their cards are scrolled out of view.
         const bool visible =
             ImGui::BeginChild(title, {width, 0},
                               ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened |
@@ -362,6 +421,7 @@ void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewS
     };
 
     if (session.status() != PreviewStatus::loading || state.tls.request) {
+        next_column();
         if (begin_card("TLS")) {
             if (session.ready()) {
                 render_tls_settings(state.tls, field(field(session.data(), "settings"), "tls"), narrow);
@@ -372,17 +432,30 @@ void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewS
         }
         ImGui::EndChild();
     }
+    next_column();
     if (begin_card("Administrator")) {
         render_administrator_settings(state, auth);
     }
     ImGui::EndChild();
-    if (state.sessions.saved_days) {
-        if (begin_card("Sessions")) {
-            render_session_settings(state.sessions, session);
+    if (state.sessions.saved_days || state.port.active_port) {
+        next_column();
+        ImGui::BeginGroup();
+        if (state.sessions.saved_days) {
+            if (begin_card("Sessions")) {
+                render_session_settings(state.sessions, session);
+            }
+            ImGui::EndChild();
         }
-        ImGui::EndChild();
+        if (state.port.active_port) {
+            if (begin_card("Panel port")) {
+                render_panel_port(state.port, session);
+            }
+            ImGui::EndChild();
+        }
+        ImGui::EndGroup();
     }
     if (!auth.base_path().empty()) {
+        next_column();
         if (begin_card("Panel base path")) {
             render_base_path_settings(state, auth);
         }
@@ -397,7 +470,9 @@ void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession
     update_core_settings(state.core, session);
     update_session_settings(state.sessions, session);
     sync_tls_settings(state.tls, field(field(session.data(), "settings"), "tls"));
+    sync_panel_port(state.port, session);
     state.tls.confirming = false;
+    state.port.confirming = false;
     if (!ImGui::BeginTabBar("Settings tabs")) {
         return;
     }
@@ -457,9 +532,20 @@ std::string describe_settings(const SettingsViewState& state, const AuthSession&
     if (sessions.saved_days) {
         description += std::format(" Session settings. Session expiry {} {}.", *sessions.saved_days,
                                    *sessions.saved_days == 1 ? "day" : "days");
-        if (!entered_expiry(sessions)) {
+        if (!entered_number(sessions.expiry_days, max_session_expiry_days)) {
             description += ' ' + expiry_error();
         }
+    }
+    const auto& port = state.port;
+    if (port.active_port) {
+        description += *port.active_port == 0 ? " Panel port. Automatic."
+                                             : std::format(" Panel port. Current port {}.", *port.active_port);
+        if (!entered_number(port.input, 65535) && (port.active_port != 0 || !port.input.empty())) {
+            description += std::string(" ") + port_error;
+        }
+    }
+    if (port.confirming) {
+        description += std::string(" ") + port_dialog_title + '.';
     }
     if (!auth.base_path().empty()) {
         description += std::format(" Panel base path. Current path {}.", auth.base_path());
@@ -469,7 +555,7 @@ std::string describe_settings(const SettingsViewState& state, const AuthSession&
             description += ' ' + auth.error();
         }
     }
-    if (tls.request || sessions.request ||
+    if (tls.request || sessions.request || port.request ||
         (auth.pending() && (auth.action() == AuthSession::Action::update_administrator ||
                             auth.action() == AuthSession::Action::base_path))) {
         description += std::string(" ") + busy_description;

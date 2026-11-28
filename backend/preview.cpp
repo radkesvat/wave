@@ -129,6 +129,7 @@ bool workspace_mutation(std::string_view action)
         "create_core_config",  "set_core_config_enabled",
         "remove_core_config",  "restore_preview_backup",
         "apply_settings",      "apply_tls_settings",
+        "apply_panel_port",
         "apply_core_settings", "apply_session_settings",
         "apply_theme",         "apply_donation",
         "save_core_config",    "create_config_user",
@@ -486,8 +487,9 @@ class Preview {
     {
         data_["settings"]["session_expiry_days"] = database_->session_expiry_days();
         const auto& stored = database_->initial_contents();
-        data_["settings"]["tls"] = panel_tls_settings(stored.value("tls", Json::object()),
-                                                       database_->settings().tls);
+        const auto active = database_->settings();
+        data_["settings"]["panel_port"] = active.listen_port;
+        data_["settings"]["tls"] = panel_tls_settings(stored.value("tls", Json::object()), active.tls);
         const auto saved_theme = stored.find("theme");
         const auto* key = saved_theme == stored.end() ? nullptr : saved_theme->get_ptr<const std::string*>();
         const auto preset = key ? theme::parse_preset(*key).value_or(theme::Preset::standard)
@@ -768,8 +770,11 @@ class Preview {
         std::lock_guard lock(mutex_);
         listener_restart_pending_ = false;
         if (applied) {
-            data_["settings"]["tls"]["restart_required"] = false;
-            log("info", database_->settings().tls ? "Panel HTTPS is active." : "Panel HTTP is active.");
+            const auto active = database_->settings();
+            auto& settings = data_["settings"];
+            settings["panel_port"] = active.listen_port;
+            settings["tls"] = panel_tls_settings(settings.at("tls"), active.tls);
+            log("info", active.tls ? "Panel HTTPS is active." : "Panel HTTP is active.");
         } else {
             log("error", "Could not restart the panel listener. Wave resumed the previous listener with the saved settings pending.");
         }
@@ -1794,6 +1799,35 @@ class Preview {
         const bool restart = data_["settings"]["tls"]["restart_required"] == true;
         return complete(restart ? "Saved panel TLS settings. Restart Wave to apply them."
                                 : "Saved panel TLS settings.");
+    }
+
+    Reply apply_panel_port(const Json& input, std::optional<PanelListenerRestart>& activation)
+    {
+        if (listener_restart_pending_) {
+            return {false, "The panel listener is already restarting."};
+        }
+        const auto value = input.find("port");
+        if (value == input.end() || !integer_value(*value, 1, 65535)) {
+            return {false, "Enter a whole number from 1 to 65535 for the panel port."};
+        }
+        const auto port = value->get<int>();
+        auto settings = database_->settings();
+        if (settings.listen_port == port) {
+            return complete("Wave already uses that panel port.");
+        }
+        settings.listen_port = port;
+        try {
+            auto listener = database_->make_listener(settings);
+            auto restart = prepare_restart_(std::move(listener), std::move(settings));
+            database_->save_panel_port(port);
+            activation.emplace(std::move(restart));
+        } catch (const std::exception& error) {
+            return {false, error.what()};
+        }
+        listener_restart_pending_ = true;
+        auto reply = complete("Saved panel port " + std::to_string(port) + ". Restarting the panel listener.");
+        reply.result = {{"port", port}, {"base_path", database_->panel_base_path()}};
+        return reply;
     }
 
     Reply apply_session_settings(const Json& input)
@@ -3004,6 +3038,9 @@ class Preview {
         }
         if (action == "apply_tls_settings") {
             return apply_tls_settings(input, listener_restart);
+        }
+        if (action == "apply_panel_port") {
+            return apply_panel_port(input, listener_restart);
         }
         if (action == "apply_session_settings") {
             return apply_session_settings(input);

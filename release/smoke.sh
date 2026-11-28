@@ -160,6 +160,57 @@ check_removed_service() {
     fi
 }
 
+check_settings_editor() {
+    local editor_dir=$work_dir/editor database=$first_install/wave-db.json
+    local pid checksum settings
+    local -a edit=("${admin[@]}" /usr/bin/env "PATH=$editor_dir:$PATH")
+    mkdir -- "$editor_dir"
+    cat > "$editor_dir/nano" <<'PY'
+#!/usr/bin/python3
+import json
+import os
+import sys
+from pathlib import Path
+
+draft = Path(sys.argv[-1])
+assert draft.name == "wave-db.json"
+mode = os.environ["WAVE_SMOKE_EDIT"]
+if mode == "invalid":
+    draft.write_text("{", encoding="utf-8")
+elif mode != "unchanged":
+    settings = json.loads(draft.read_text(encoding="utf-8"))
+    settings["session_expiry_days"] = int(mode)
+    draft.write_text(json.dumps(settings) + "\n", encoding="utf-8")
+PY
+    chmod 0700 -- "$editor_dir/nano"
+
+    pid=$(systemctl show --value --property=MainPID "$first_unit")
+    checksum=$("${admin[@]}" sha256sum -- "$database")
+    printf 'y\n' | "${edit[@]}" WAVE_SMOKE_EDIT=unchanged "$XDG_BIN_HOME/$first_name" edit-settings
+    [[ $(systemctl show --value --property=MainPID "$first_unit") == "$pid" ]] \
+        || fail 'Closing the settings editor without changes restarted Wave.'
+    if printf 'y\n' | "${edit[@]}" WAVE_SMOKE_EDIT=invalid "$XDG_BIN_HOME/$first_name" edit-settings; then
+        fail 'The settings editor accepted invalid JSON.'
+    fi
+    [[ $("${admin[@]}" sha256sum -- "$database") == "$checksum" ]] \
+        || fail 'Closing the editor without valid changes modified the database.'
+
+    printf '\n' | "${edit[@]}" WAVE_SMOKE_EDIT=4 "$XDG_BIN_HOME/$first_name" edit-settings
+    [[ $(systemctl show --value --property=MainPID "$first_unit") == "$pid" ]] \
+        || fail 'Declining the settings restart restarted Wave.'
+    settings=$(manage "$first_name" settings)
+    [[ $settings == *'Session expiry: 4 days'* ]] || fail 'Declining the restart lost the saved settings.'
+
+    printf '11\nyes\n0\n' | "${edit[@]}" WAVE_SMOKE_EDIT=6 "$XDG_BIN_HOME/$first_name"
+    check_running_service "$first_unit"
+    [[ $(systemctl show --value --property=MainPID "$first_unit") != "$pid" ]] \
+        || fail 'Confirming the settings restart did not restart Wave.'
+    settings=$(manage "$first_name" settings)
+    [[ $settings == *'Session expiry: 6 days'* ]] || fail 'The restart lost the saved settings.'
+    [[ $("${admin[@]}" stat -c '%u:%a' -- "$database") == 0:600 ]] \
+        || fail 'Editing settings changed database permissions.'
+}
+
 archive="wave-$tag-linux-$(uname -m).zip"
 tampered="$work_dir/tampered-assets"
 mkdir -- "$tampered"
@@ -264,6 +315,7 @@ check_running_service "$first_unit"
 check_setup "$first_install" "$first_port"
 settings=$(manage "$first_name" settings)
 [[ $settings == *"Port: $first_port"* && $settings == *'TLS: disabled'* ]] || fail 'Settings did not show the port and TLS.'
+check_settings_editor
 panel_logs=$(manage "$first_name" logs panel)
 [[ $panel_logs == *'Wave started.'* ]] || fail 'The panel log did not contain the startup event.'
 manage "$first_name" logs core

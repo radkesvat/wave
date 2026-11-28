@@ -378,7 +378,7 @@
           location.replace(target.href);
         }
 
-        async function navigateAfterRestore(target, previous) {
+        async function navigateAfterRestart(target, previous) {
           if (previous.protocol === "https:" && target.protocol === "http:") {
             // The browser blocks an HTTP readiness fetch from HTTPS, but permits top-level navigation.
             let switched = await waitForPanel(previous, false);
@@ -397,7 +397,7 @@
           location.replace(target.href);
         }
 
-        function followRestoredPanel(path, restart) {
+        function followRestartedPanel(path, restart) {
           if (openingPanelLocation) return true;
           if (!validPanelLocation(path) || !restart || typeof restart !== "object" || Array.isArray(restart)) {
             return false;
@@ -419,7 +419,7 @@
             target.port = restart.port;
           }
           showPanelTransition("Restarting Wave…");
-          void navigateAfterRestore(target, previous);
+          void navigateAfterRestart(target, previous);
           return true;
         }
 
@@ -1100,7 +1100,7 @@
               if (apply && (reply.base_path !== undefined || reply.restart !== undefined)) {
                 const path = typeof reply.base_path === "string" ? reply.base_path + "/" : null;
                 const followed = reply.restart === undefined ? followPanelLocation(path, true) :
-                  followRestoredPanel(path, reply.restart);
+                  followRestartedPanel(path, reply.restart);
                 if (!followed) await reportUnconfirmedRestore();
                 return;
               }
@@ -1170,7 +1170,8 @@
         window.addEventListener("error", showStartupError, true);
         window.addEventListener("unhandledrejection", showStartupError);
         return {
-          basePath, followPanelLocation, followPanelHttps, panelLocationPending, authRequestHeaders, clearSetupToken,
+          basePath, followPanelLocation, followPanelHttps, followRestartedPanel, panelLocationPending,
+          authRequestHeaders, clearSetupToken,
           canvas, showPanel, updateDescription, registerHeaderControls, registerPanelPage, updateNavigation,
           updateConfigLinks, updateConfigTabs,
           panelFocus, setTextInput, updateKeyboardState, contentViewport, installTextInput, copyText,

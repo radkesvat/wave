@@ -29,6 +29,13 @@ struct TlsSettingsDraft {
     std::optional<std::uint64_t> request;
 };
 
+struct PanelPortDraft {
+    std::optional<int> active_port;
+    std::string input;
+    std::optional<std::uint64_t> request;
+    bool confirming = false;
+};
+
 struct SettingsViewState {
     enum class Tab {
         panel,
@@ -40,6 +47,7 @@ struct SettingsViewState {
     CoreSettingsDraft core;
     SessionSettingsDraft sessions;
     TlsSettingsDraft tls;
+    PanelPortDraft port;
     std::optional<std::string> base_path;
     std::string administrator;
     std::array<char, 65> admin_username{};

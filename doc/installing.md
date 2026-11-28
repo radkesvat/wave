@@ -73,15 +73,27 @@ other installs, such as `wave2 status`.
 | `wave stop` | Stops the instance until you start it again or reboot. Wave gives a running WaterWall process time to shut down and save before exiting. |
 | `wave restart` | Stops the instance and starts it with its saved listener settings. Start WaterWall again from Panel Controls when needed. |
 | `wave settings` | Shows saved settings including the listener address, port, TLS, base path, administrator username, and selected WaterWall release. |
+| `wave edit-settings` | Opens `wave-db.json` in GNU nano and offers to restart the panel after saving changes. |
 | `wave logs panel` | Shows recent panel events and startup output from the systemd journal. Add `--follow` to watch the log. |
 | `wave logs core` | Shows the configured WaterWall log files. |
 | `wave update` | Verifies and installs a newer release, then starts the panel. |
 | `wave revert` | Restores the saved pre-update installation and starts the panel. |
 | `wave uninstall` | Offers time to back up the workspace, then stops and removes the confirmed instance, its systemd service, and its command link. |
 
-Use the panel to edit the base path, TLS, and administrator. If saved listener
-settings need a restart, compare `wave settings` with the active URL from
-`wave status`. Before uninstalling, open **Panel Controls → Backup** and save
+Use **Settings → Panel → Panel port** to change the listener port. Enter a
+port from 1 to 65535 and select **Save port**, then **Change port** to confirm.
+Wave reserves the new port before saving and opens the current tab on the new
+address. WaterWall keeps running during the listener switch. Check **Logs**
+if Wave cannot bind to the requested port.
+
+Use the browser panel to edit the base path, TLS, and administrator.
+Choose **Edit settings** to edit a private copy of `wave-db.json` in GNU nano.
+Wave checks the settings before saving. If the database changed during editing,
+open the editor again to work from the latest settings. If you decline the restart,
+the saved listener changes take effect the next time Wave starts. Compare
+`wave settings` with the active URL from `wave status`.
+
+Before uninstalling, open **Panel Controls → Backup** and save
 the workspace ZIP outside the instance directory. Copy any separately supplied
 TLS certificates or config dependencies you want to keep.
 [Workspace backup and restore](building.md#workspace-backup-and-restore)

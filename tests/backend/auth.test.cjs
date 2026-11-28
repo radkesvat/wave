@@ -543,6 +543,67 @@ test('saves validated panel TLS settings for restart and keeps preview backups s
     await withPreview(fixture, tlsState(false, false), async (_apply, assertListener) => assertListener());
 });
 
+for (const encrypted of [false, true]) {
+    test(`changes the ${encrypted ? 'HTTPS' : 'HTTP'} panel port in place`, async t => {
+        const fixture = await authFixture(t, undefined, { encrypted, managed: true, basePath: '/control/room' });
+        const original = client(fixture);
+        await fixture.start();
+        const pid = fixture.pid;
+        const credentials = { username: 'fixture-admin', password: 'fixture port change passphrase 8Kp3N' };
+        assert.equal((await original.post('setup', credentials)).status, 201);
+        const login = await original.post('sign-in', credentials);
+        assert.equal(login.status, 204);
+        const Cookie = login.headers['set-cookie'][0].split(';', 1)[0];
+        const identity = await original.request('/api/session', { headers: { Cookie } });
+        assert.equal(identity.status, 200);
+        const headers = { Cookie, 'X-Wave-Session': JSON.parse(identity.body).session_id };
+        const snapshot = await original.request('/api/workspace', { headers });
+        assert.equal(snapshot.status, 200);
+        const initial = JSON.parse(snapshot.body);
+        assert.equal(initial.data.settings.panel_port, Number(new URL(fixture.origin).port));
+        let requestId = 0;
+        const change = async port => {
+            const response = await original.request('/api/workspace', {
+                method: 'POST', data: { action: 'apply_panel_port', port, request_id: ++requestId },
+                headers: { ...headers, 'X-Wave-Workspace': initial.workspace_id, Origin: fixture.origin,
+                    'Content-Type': 'application/json', 'X-Wave-CSRF': '1' },
+            });
+            assert.equal(response.status, 200);
+            return JSON.parse(response.body);
+        };
+
+        const occupied = http.createServer();
+        occupied.listen(0, fixture.bindHost);
+        await once(occupied, 'listening');
+        t.after(() => { if (occupied.listening) occupied.close(); });
+        const port = occupied.address().port;
+        const before = await readFile(fixture.database, 'utf8');
+        for (const invalid of [0, '900', 65536, 1.5]) assert.equal((await change(invalid)).ok, false);
+        const blocked = await change(port);
+        assert.equal(blocked.ok, false);
+        assert.match(blocked.feedback, /Could not bind the panel listener/);
+        assert.equal(await readFile(fixture.database, 'utf8'), before);
+        assert.equal((await original.request('/api/session', { headers })).status, 200);
+        await new Promise((resolve, reject) => occupied.close(error => error ? reject(error) : resolve()));
+
+        const accepted = await change(port);
+        assert.equal(accepted.ok, true, accepted.feedback);
+        assert.deepEqual(accepted.result, { port, base_path: fixture.basePath });
+        const origin = new URL(fixture.origin);
+        origin.port = port;
+        const moved = client({ ...fixture, origin: origin.origin });
+        const active = await moved.request('/api/workspace', { headers });
+        assert.equal(active.status, 200);
+        assert.equal(JSON.parse(active.body).data.settings.panel_port, port);
+        assert.equal(fixture.pid, pid);
+        assert.equal(await readFile(fixture.ready, 'utf8'), `${pid}\n${origin.origin}${fixture.basePath}/\n`);
+        const expected = JSON.parse(before);
+        expected.listen.port = port;
+        assert.deepEqual(JSON.parse(await readFile(fixture.database, 'utf8')), expected);
+        await assert.rejects(original.request('/api/session', { headers }), { code: 'ECONNREFUSED' });
+    });
+}
+
 for (const transport of ['WebSocket', 'HTTP']) {
     test(`activates panel TLS over ${transport} without restarting the backend process`, async t => {
         const fixture = await authFixture(t, undefined, { encrypted: false, basePath: '/control/room' });

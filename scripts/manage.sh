@@ -5,7 +5,7 @@ set -uo pipefail
 umask 077
 
 usage() {
-    printf 'Usage: %s [status|start|stop|restart|settings|logs panel [--follow]|logs core|uninstall]\n' "$1"
+    printf 'Usage: %s [status|start|stop|restart|settings|edit-settings|logs panel [--follow]|logs core|uninstall]\n' "$1"
     printf 'Releases: %s update [--version TAG] [--from-dir DIR] or %s revert\n' "$1" "$1"
     printf 'Run without arguments to open the instance menu.\n'
 }
@@ -140,6 +140,53 @@ show_settings() {
     fi
     "$backend" --local-settings
 }
+
+edit_settings() (
+    local database=$instance_dir/wave-db.json work original draft answer
+    if ! command -v nano >/dev/null; then
+        fail 'Install GNU nano to edit Wave settings.'
+        return 1
+    fi
+    if ! private_update_file "$database" 600; then
+        fail 'Cannot open the private Wave database (wave-db.json).'
+        return 1
+    fi
+
+    work=$(mktemp -d -- "$instance_dir/.wave-settings.XXXXXXXX") || return 1
+    trap 'rm -rf --one-file-system -- "$work"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    original=$work/original.json
+    draft=$work/wave-db.json
+    cp -- "$database" "$original" && cp -- "$original" "$draft" || return 1
+    nano --ignorercfiles --nonewlines -- "$draft" 9>&- || return 1
+    if cmp -s -- "$original" "$draft"; then
+        printf 'Wave settings are unchanged.\n'
+        return 0
+    fi
+
+    # The backend checks the database beside its executable.
+    if ! private_update_file "$draft" 600 || ! cp -- "$backend" "$work/wave-backend" ||
+        ! "$work/wave-backend" --local-settings >/dev/null; then
+        fail 'Wave could not save the edited settings.'
+        return 1
+    fi
+    (
+        flock -x 8 || return 1
+        if ! private_update_file "$database" 600 || ! cmp -s -- "$original" "$database"; then
+            fail 'Wave settings changed while Nano was open. Reopen Edit settings to try again.'
+            return 1
+        fi
+        mv -fT -- "$draft" "$database"
+    ) 8<"$state_dir" || return 1
+
+    printf 'Wave settings saved.\n'
+    if read -r -p 'Restart the panel now? [y/N] ' answer && [[ ${answer,,} == y || ${answer,,} == yes ]]; then
+        change_service restart
+    else
+        printf 'Saved settings will be used the next time Wave starts.\n'
+    fi
+)
 
 run_systemd_wave() {
     if [[ -L $site_dir || ! -f $site_dir/index.wasm ]]; then
@@ -298,7 +345,7 @@ menu() {
     local answer
     while true; do
         printf '\nWave instance %s\n' "$instance_name"
-        printf '1) Status\n2) Start\n3) Stop\n4) Restart\n5) Settings\n6) Panel logs\n7) Core logs\n8) Uninstall\n9) Update\n10) Revert\n0) Exit\n'
+        printf '1) Status\n2) Start\n3) Stop\n4) Restart\n5) Settings\n6) Panel logs\n7) Core logs\n8) Uninstall\n9) Update\n10) Revert\n11) Edit settings\n0) Exit\n'
         read -r -p 'Choose an action. ' answer || return 0
         case $answer in
             1) show_status ;;
@@ -311,6 +358,7 @@ menu() {
             8) with_manager_lock uninstall_wave; [[ -d $instance_dir ]] || return 0 ;;
             9) with_manager_lock manage_release update ;;
             10) with_manager_lock manage_release revert ;;
+            11) with_manager_lock edit_settings ;;
             0|q|Q) return 0 ;;
             *) printf 'Choose a number from the menu.\n' ;;
         esac
@@ -327,6 +375,7 @@ case $#:${1:-}:${2:-}:${3:-} in
     1:status::) show_status ;;
     1:start::|1:stop::|1:restart::) with_manager_lock change_service "$1" ;;
     1:settings::) show_settings ;;
+    1:edit-settings::) with_manager_lock edit_settings ;;
     2:logs:panel:|3:logs:panel:--follow) show_panel_logs "${3:-}" ;;
     2:logs:core:) "$backend" --local-core-logs ;;
     1:uninstall::) with_manager_lock uninstall_wave ;;

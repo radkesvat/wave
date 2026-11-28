@@ -1232,6 +1232,75 @@ test('enables TLS and opens the HTTPS panel after the listener responds', async 
     }
 });
 
+test('validates and applies the panel port, then waits for the new listener', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const data = fixture();
+    const target = new URL(workspace.url);
+    data.settings.panel_port = Number(target.port);
+    data.settings.tls = { ...tlsFixture(), enabled: false };
+    const port = data.settings.panel_port === 40455 ? 40456 : 40455;
+    target.port = port;
+    const preview = await mockPreview(page, data);
+    const probeGate = Promise.withResolvers();
+    let probes = 0;
+    await page.route(`${target.origin}/**`, async route => {
+        if (route.request().isNavigationRequest()) {
+            await route.fulfill({ contentType: 'text/html', body: '<title>New Wave port fixture</title>' });
+        } else {
+            ++probes;
+            await probeGate.promise;
+            await route.fulfill({ status: 200 });
+        }
+    });
+    try {
+        await page.goto(workspace.url);
+        await openView(page, 'Settings');
+        await status(page, `Panel port. Current port ${data.settings.panel_port}.`);
+        const inputs = await verticalRuns(page, 1080, 145, 410, [13, 11, 14], 20);
+        assert.equal(inputs.length, 2, 'Expected the panel port input directly below session expiry.');
+        const [, input] = inputs;
+        const enterPort = text => replaceText(page, 1080, (input[0] + input[1]) / 2, text);
+        const save = () => click(page, 985, input[1] + 19);
+        await enterPort('65536');
+        await status(page, /Enter a whole number from 1 to 65535 for the panel port\./);
+        await save();
+        assert.equal(preview.actions.length, 0);
+
+        await enterPort(String(port));
+        const confirm = async index => {
+            await save();
+            await status(page, /Change panel port\./);
+            assert.equal(preview.actions.length, index, 'Changing ports requires confirmation.');
+            await confirmDialog(page, (x, y) => click(page, x, y), 370);
+            const action = await preview.action(index);
+            assertRequest(action.request, { action: 'apply_panel_port', port });
+            return action;
+        };
+        const rejected = await confirm(0);
+        const feedback = `Could not bind the panel listener to port ${port}.`;
+        rejected.reply({ ok: false, feedback, feedback_in_logs_only: true });
+        await expectLoggedOnce(page, feedback);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        assert.equal(probes, 0);
+        assert.equal(page.url(), workspace.url);
+
+        const accepted = await confirm(1);
+        const probe = page.waitForRequest(request => !request.isNavigationRequest() &&
+            request.url() === new URL('sign-in', target).href, { timeout });
+        accepted.reply({ result: { port, base_path: target.pathname.slice(0, -1) } });
+        await probe;
+        await page.locator('#startup').waitFor({ timeout });
+        assert.equal(await page.locator('#startup').textContent(), 'Restarting Wave…');
+        assert.equal(page.url(), workspace.url);
+        probeGate.resolve();
+        await page.waitForURL(target.href, { timeout });
+        assert.equal(await page.title(), 'New Wave port fixture');
+    } finally {
+        probeGate.resolve();
+        await page.close();
+    }
+});
+
 test('edits and saves session expiry from Panel Settings', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
     const data = fixture();
