@@ -64,29 +64,58 @@ jobs:
         with:
           name: release-site
           path: build/web-release/site/
-      - name: Build native backend
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends acl libssl-dev ninja-build zip
-          cmake --preset backend-release -DBUILD_TESTING=OFF -DWAVE_ENABLE_AUTH=ON
-          cmake --build --preset backend-release --parallel 2
-      - name: Package and smoke test Wave
+      - name: Build and package Wave on Ubuntu 22.04
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          tag="v$(build/backend-release/wave-backend --version)"
+          tag=
           if [[ $GITHUB_REF_TYPE == tag ]]; then
             tag="$GITHUB_REF_NAME"
           fi
           assets="$RUNNER_TEMP/release-assets"
           source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/$(git rev-parse HEAD).tar.gz"
-          archive=$(bash release/package.sh "$tag" "$ARCH" build/backend-release build/web-release/site "$assets" "$source_url")
-          install -m 0755 scripts/install.sh "$assets/install.sh"
-          (cd "$assets" && sha256sum -- "${archive##*/}" install.sh > SHA256SUMS)
-          bash release/smoke.sh "$assets" "$tag"
-          sudo -- /usr/bin/env WAVE_SMOKE_NODE="$(command -v node)" bash release/smoke.sh "$assets" "$tag"
-          bash release/smoke-update.sh "$assets" "$tag"
-          sudo -- bash release/smoke-update.sh "$assets" "$tag"
+          mkdir -p "$assets"
+          docker build --file release/ubuntu-22.04.Dockerfile --target build --tag wave-release-build release
+          docker run --rm --workdir /wave \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/wave,readonly" \
+            --mount "type=bind,source=$assets,target=/assets" \
+            wave-release-build bash -euo pipefail -c '
+              cmake --preset backend-release -B /build -DBUILD_TESTING=OFF -DWAVE_ENABLE_AUTH=ON
+              cmake --build /build --parallel 2
+              tag=${1:-v$(/build/wave-backend --version)}
+              archive=$(bash release/package.sh "$tag" "$2" /build build/web-release/site /assets "$3")
+              install -m 0755 scripts/install.sh /assets/install.sh
+              (cd /assets && sha256sum -- "${archive##*/}" install.sh > SHA256SUMS)
+              printf "%s\n" "$tag" > /assets/tag
+            ' -- "$tag" "$ARCH" "$source_url"
+      - name: Smoke test Wave on Ubuntu 22.04
+        run: |
+          assets="$RUNNER_TEMP/release-assets"
+          tag=$(cat "$assets/tag")
+          docker build --file release/ubuntu-22.04.Dockerfile --target smoke --tag wave-release-smoke release
+          # systemd needs writable cgroups. The port check uses the container's network namespace.
+          smoke_container=$(docker run --detach --privileged --cgroupns=private --tmpfs /run \
+            --sysctl net.ipv4.ip_unprivileged_port_start=1024 --workdir /wave \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/wave,readonly" \
+            --mount "type=bind,source=$assets,target=/assets,readonly" \
+            --mount "type=bind,source=$(command -v node),target=/usr/local/bin/node,readonly" \
+            wave-release-smoke)
+          cleanup() {
+            if [[ $? != 0 ]]; then
+              docker logs "$smoke_container" >&2 || true
+            fi
+            docker stop --time 5 "$smoke_container" >/dev/null || true
+            docker rm "$smoke_container" >/dev/null
+          }
+          trap cleanup EXIT
+          # A regular user reaches systemd through the system bus.
+          docker exec --user wave-smoke "$smoke_container" timeout 30s bash -c '
+            until systemctl show --property=Version >/dev/null 2>&1; do sleep 1; done
+          '
+          docker exec --user wave-smoke "$smoke_container" bash release/smoke.sh /assets "$tag"
+          docker exec "$smoke_container" bash release/smoke.sh /assets "$tag"
+          docker exec --user wave-smoke "$smoke_container" bash release/smoke-update.sh /assets "$tag"
+          docker exec "$smoke_container" bash release/smoke-update.sh /assets "$tag"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: wave-linux-${{ matrix.arch }}

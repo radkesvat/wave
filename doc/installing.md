@@ -3,10 +3,12 @@
 Wave publishes one ZIP for Linux `x86_64` and one for Linux `aarch64`. Each
 contains the native backend, the WebAssembly site, the instance manager, and
 license notices. The release workflow builds and tests both packages on
-Ubuntu 24.04. Use that runtime baseline or a compatible glibc-based system
-with systemd, OpenSSL 3, and libstdc++. The installer uses Bash, `curl`,
-Python 3.9 or later, and `flock`. Run it as root or as a regular user with
-`sudo` access. The installer registers Wave as a root systemd service.
+Ubuntu 22.04. Use that runtime baseline or a compatible system with glibc
+2.35 or newer, systemd, OpenSSL 3, and a compatible libstdc++.
+For older packages, see the installation guide at their release tag.
+The installer uses Bash, `curl`, Python 3.9 or later, and `flock`. Run it as
+root or as a regular user with `sudo` access. The installer registers Wave
+as a root systemd service.
 [Installation command](../README.md#install)
 
 ## Install an instance
@@ -123,8 +125,10 @@ starting WaterWall from Wave.
 
 Set the Wave version and channel in `CMakeLists.txt` and use the matching tag.
 The **Wave release packages** GitHub Actions workflow
-builds the web site once and uses native x86-64 and ARM64 runners for the two
-backends. The smoke tests check the packaged musl notice, installation under
+builds the web site once. On the native Ubuntu 24.04 runners, it builds each
+backend in an Ubuntu 22.04 container with CMake 4.5.1 and checks the package
+in a separate Ubuntu 22.04 container running systemd with the distro libraries.
+The smoke tests check the packaged musl notice, installation under
 inherited directory permissions, boot enablement, the setup key, and the
 served WebAssembly. They also check installation from a root or regular-user
 session, update and revert, graceful WaterWall shutdown, and binding a low
