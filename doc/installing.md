@@ -77,16 +77,16 @@ instance directory for other installs, such as `wave2 status`.
 | `wave restart` | Stops the instance and starts it with its saved listener settings. Start WaterWall again from Panel Controls when needed. |
 | `wave settings` | Shows saved settings including the listener address, port, TLS, base path, administrator username, and selected WaterWall release. |
 | `wave logs panel` | Shows recent panel events and startup output from the systemd journal. Add `--follow` to watch the log. |
-| `wave logs core` | Shows recent WaterWall entries from the files configured by the selected release and core settings. |
+| `wave logs core` | Shows the configured log files for a Wave-launched core. An attached root service logs to its systemd journal. |
+| `wave root-core attach UNIT` | Connects a root-installed Wave instance to a root-owned WaterWall service. Start or restart Wave to apply. |
+| `wave root-core detach` | Removes access to the root-owned WaterWall service. Restart Wave to apply. |
+| `wave update` | Verifies and installs a newer release, then starts the panel. |
+| `wave revert` | Restores the saved pre-update installation and starts the panel. |
 | `wave uninstall` | Offers time to back up the workspace, then stops and removes the confirmed instance, its systemd service, and its command link. |
 
 When run as a regular user, the manager uses `sudo` for systemd lifecycle
 actions and panel journal access. For a root installation, run the manager as
 root. Uninstalling removes the instance's service account.
-
-Panel Controls starts WaterWall under the Wave service account. If WaterWall
-must run as root, manage it separately with a root-owned executable and
-configuration.
 
 Use the panel to edit the base path, TLS, and administrator. If saved listener
 settings need a restart, compare `wave settings` with the active URL from
@@ -95,6 +95,91 @@ the workspace ZIP outside the instance directory. Copy any separately supplied
 TLS certificates or config dependencies you want to keep.
 [Workspace backup and restore](building.md#workspace-backup-and-restore)
 
+## Update or revert Wave
+
+Make your own workspace backup before updating. Copy any TLS files and
+other resources you supply outside the instance separately. Run
+`wave update` for the latest stable release, with a beta fallback when
+there is no stable package. Use `wave update --version TAG` to choose a
+specific newer release.
+For offline updates, keep the matching ZIP and `SHA256SUMS` in the same
+directory and pass `--version TAG --from-dir DIR`. The manager verifies the
+package before asking you to confirm that you have a backup.
+
+For a regular-user installation, the updater checks that the account can
+preserve the ownership of the instance files before proceeding.
+
+Wave stops the panel, saves the instance and its systemd files and command
+link in a private recovery ZIP, and replaces the old release files. The
+update carries over saved settings and configs and uses the same service
+account, panel address, and root WaterWall attachment. If the new panel
+fails to start, the manager restores the previous release. Back up separately
+the executable and files deployed to a root-managed WaterWall service.
+
+Open the panel and check the update. To return to the previous release, run
+`wave revert` and confirm. This restores the pre-update snapshot, including
+settings and configs, so save any changes you made while testing first.
+The recovery ZIP contains private data. Wave prints its path under
+`/var/tmp`. Copy it to a private location if you need to retain it beyond
+the system's temporary file cleanup.
+
+These commands are available on installations that ship an update-capable
+Wave manager.
+
+## Run WaterWall as root
+
+Install Wave as root with `--no-start` to attach a WaterWall systemd service
+before the panel starts. A root-managed WaterWall can use privileged TCP
+ports such as 900.
+
+As server root, put a verified WaterWall executable and your reviewed
+`core.json`, node configs, and their dependencies in a root-controlled
+directory such as `/etc/waterwall`. List the node config files in
+`core.json` under `configs`. Keep the executable, configuration, log
+directory and referenced resources outside directories writable by Wave
+or by other unprivileged accounts.
+[WaterWall core settings](https://github.com/radkesvat/WaterWall/blob/v1.6.0/core/readme.md)
+
+For example, create `/etc/systemd/system/waterwall.service` with the following
+unit. You can give each instance its own unit name such as
+`waterwall-edge.service`.
+
+```ini
+[Unit]
+Description=WaterWall
+After=network.target
+
+[Service]
+User=root
+WorkingDirectory=/etc/waterwall
+ExecStart=/etc/waterwall/Waterwall --config:/etc/waterwall/core.json
+UMask=0077
+Restart=on-failure
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+systemctl daemon-reload
+wave root-core attach waterwall.service
+wave start
+```
+
+Use **Start core**, **Stop core**, and **Restart core** in Panel Controls.
+Systemd starts the WaterWall instance at boot if you enable its service with
+`systemctl enable waterwall.service`. The server root account deploys changes
+to the executable and configurations. Configs, user edits, and backups in Wave
+refer to its draft workspace. Review and deploy any changes to the service
+files as root. Use `journalctl -u waterwall.service` for the root service logs.
+
+The attachment limits service control to the dedicated Wave instance account.
+Stopping, restarting, or uninstalling Wave leaves the attached WaterWall
+service running. To remove the attachment, run `wave root-core detach` and
+`wave restart`. Wave uses its regular service account for WaterWall when
+there is no attachment.
+
 ## Package a release
 
 Set the Wave version and channel in `CMakeLists.txt` and use the matching tag,
@@ -102,8 +187,9 @@ such as `v0.0.4-beta`. The **Wave release packages** GitHub Actions workflow
 builds the web site once and uses native x86-64 and ARM64 runners for the two
 backends. The smoke tests check the packaged musl notice, installation under
 inherited directory permissions, boot enablement, the setup key, and the
-served WebAssembly. They also check root and regular-user management and
-verify that WaterWall can finish shutting down during a service stop or restart.
+served WebAssembly. They also check root and regular-user management, update
+and revert, graceful WaterWall shutdown, and control of an attached UID 0
+service on a low TCP port.
 
 A manual workflow run produces a downloadable `release-bundle` artifact. A
 version-tag push also stages a draft GitHub Release after both smoke tests

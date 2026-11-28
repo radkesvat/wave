@@ -8,8 +8,10 @@ version=
 instance=
 port=
 source_dir=
+prepare_release=
 assume_yes=false
 start=true
+update_helpers=(release-preparer updater update-archive)
 
 usage() {
     cat <<'EOF'
@@ -31,13 +33,14 @@ fail() {
 
 while (($#)); do
     case $1 in
-        --version|--path|--port|--from-dir)
+        --version|--path|--port|--from-dir|--prepare-release)
             [[ $# -gt 1 && -n $2 && $2 != --* ]] || fail "Missing value for $1."
             case $1 in
                 --version) version=$2 ;;
                 --path) instance=$2 ;;
                 --port) port=$2 ;;
                 --from-dir) source_dir=$2 ;;
+                --prepare-release) prepare_release=$2 ;;
             esac
             shift 2
             ;;
@@ -57,26 +60,32 @@ case $architecture in
     *) fail "Unsupported Linux architecture $architecture." ;;
 esac
 
-dependencies=(curl python3 flock systemctl systemd-escape journalctl)
+dependencies=(curl python3)
 admin=()
-if (( EUID == 0 )); then
-    dependencies+=(setpriv useradd userdel nologin)
-    default_bin=/usr/local/bin
-else
-    dependencies+=(sudo)
-    admin=(sudo --)
-    [[ ${HOME:-} == /* ]] || fail 'Set HOME to your absolute home directory.'
-    default_bin=$HOME/.local/bin
+if [[ -z $prepare_release ]]; then
+    dependencies+=(flock systemctl systemd-escape journalctl)
+    if (( EUID == 0 )); then
+        dependencies+=(setpriv useradd userdel nologin)
+        default_bin=/usr/local/bin
+    else
+        dependencies+=(sudo)
+        admin=(sudo --)
+        [[ ${HOME:-} == /* ]] || fail 'Set HOME to your absolute home directory.'
+        default_bin=$HOME/.local/bin
+    fi
+elif ! $assume_yes || [[ -n $instance || -n $port ]] || ! $start; then
+    fail '--prepare-release requires --yes and cannot be combined with installation options.'
 fi
 for dependency in "${dependencies[@]}"; do
     command -v "$dependency" >/dev/null || fail "Install $dependency and rerun the installer."
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || fail 'Install Python 3.9 or later and rerun the installer.'
-systemctl show --property=Version --value >/dev/null 2>&1 || fail 'Wave requires a running systemd system manager.'
-
-bin_dir=${XDG_BIN_HOME:-$default_bin}
-[[ $bin_dir == /* && ! $bin_dir =~ [[:cntrl:]] ]] || fail 'Use an absolute command directory.'
-bin_dir=$(realpath -m -- "$bin_dir")
+if [[ -z $prepare_release ]]; then
+    systemctl show --property=Version --value >/dev/null 2>&1 || fail 'Wave requires a running systemd system manager.'
+    bin_dir=${XDG_BIN_HOME:-$default_bin}
+    [[ $bin_dir == /* && ! $bin_dir =~ [[:cntrl:]] ]] || fail 'Use an absolute command directory.'
+    bin_dir=$(realpath -m -- "$bin_dir")
+fi
 
 if ! $assume_yes; then
     if ! { exec 3<>/dev/tty; } 2>/dev/null; then
@@ -198,7 +207,7 @@ if [[ $version == latest ]]; then
         version=$(choose_release "${release_pages[@]}") || fail 'Could not read published Wave releases.'
     fi
     [[ -n $version ]] || fail "No Wave release package is available for Linux $architecture."
-    if [[ $version == *-beta ]]; then
+    if [[ $version == *-beta && -z $prepare_release ]]; then
         if $assume_yes; then
             fail "No stable Wave package is available. To install the beta, specify --version $version."
         fi
@@ -216,11 +225,91 @@ if [[ -n $source_dir ]]; then
     cp -- "$source_dir/$asset" "$source_dir/SHA256SUMS" "$work/"
 else
     download="https://github.com/$repository/releases/download/$version"
-    printf 'Downloading Wave %s for Linux %s.\n' "$version" "$architecture"
+    if [[ -n $prepare_release ]]; then
+        printf 'Downloading Wave %s for Linux %s.\n' "$version" "$architecture" >&2
+    else
+        printf 'Downloading Wave %s for Linux %s.\n' "$version" "$architecture"
+    fi
     curl_https --fail --max-time 60 --output "$work/SHA256SUMS" "$download/SHA256SUMS" \
         || fail "Could not download checksums for $version."
     curl_https --fail --max-time 300 --output "$work/$asset" "$download/$asset" \
         || fail "Could not download $asset."
+fi
+
+extract_release() {
+    python3 -I - "$work/$asset" "$work/SHA256SUMS" "$1" "$prepare_release" "${update_helpers[@]}" <<'PY' \
+        || fail 'Release verification or extraction failed.'
+from pathlib import Path
+import hashlib
+import os
+import re
+import stat
+import sys
+import zipfile
+
+asset, sums, destination = map(Path, sys.argv[1:4])
+preparing_update = bool(sys.argv[4])
+helpers = {f'wave-{name}' for name in sys.argv[5:]}
+matches = []
+for line in sums.read_text(encoding='utf-8').splitlines():
+    match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
+    if match and match[2] == asset.name:
+        matches.append(match[1].lower())
+
+digest = hashlib.sha256()
+with asset.open('rb') as source:
+    for chunk in iter(lambda: source.read(1024 * 1024), b''):
+        digest.update(chunk)
+if matches != [digest.hexdigest()]:
+    sys.exit(f'SHA-256 verification failed for {asset.name}.')
+
+with zipfile.ZipFile(asset) as archive:
+    entries = {}
+    for entry in archive.infolist():
+        name = entry.orig_filename
+        components = name.removesuffix('/').split('/')
+        key = '/'.join(components)
+        expected = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
+        mode = stat.S_IFMT(entry.external_attr >> 16)
+        if (any(part in ('', '.', '..') for part in components)
+                or any(ord(character) < 32 or character == '\\' for character in name)
+                or mode not in (0, expected) or key in entries):
+            sys.exit(f'Unsafe ZIP entry {name!r}.')
+        entries[key] = entry.is_dir()
+
+    files = {name for name, is_directory in entries.items() if not is_directory}
+    required = {'wave-backend', 'wave-manager', 'site/index.html', 'site/index.js', 'site/index.wasm'}
+    if not required <= files:
+        sys.exit('Wave release ZIP is missing required files.')
+    if (preparing_update or helpers.intersection(entries)) and not helpers <= files:
+        sys.exit('Wave release ZIP is missing update helpers.')
+    if preparing_update and (
+        not {'LICENSE', 'SOURCE.txt', 'wave-root-core-service'} <= files
+        or not any(name.startswith('licenses/') for name in files)
+    ):
+        sys.exit('Wave release ZIP is missing the update payload.')
+
+    try:
+        fd = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        sys.exit('Use an existing private directory for release staging.')
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700 or os.listdir(fd):
+            sys.exit('Use an empty mode-0700 staging directory owned by this account.')
+        # Extract through the validated directory handle.
+        archive.extractall(f'/proc/self/fd/{fd}')
+        for executable in ('wave-backend', 'wave-manager'):
+            os.chmod(executable, 0o700, dir_fd=fd)
+    finally:
+        os.close(fd)
+PY
+}
+
+if [[ -n $prepare_release ]]; then
+    extract_release "$prepare_release"
+    printf '%s\n' "$version"
+    exit 0
 fi
 
 name_available() {
@@ -305,51 +394,14 @@ if (( EUID == 0 )); then
     mkdir -m 0700 -- "$data"
 fi
 
-python3 - "$work/$asset" "$work/SHA256SUMS" "$data" <<'PY' || fail 'Release verification or extraction failed.'
-from pathlib import Path
-import hashlib
-import re
-import stat
-import sys
-import zipfile
-
-asset, sums, destination = map(Path, sys.argv[1:])
-matches = []
-for line in sums.read_text(encoding='utf-8').splitlines():
-    match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
-    if match and match[2] == asset.name:
-        matches.append(match[1].lower())
-
-digest = hashlib.sha256()
-with asset.open('rb') as source:
-    for chunk in iter(lambda: source.read(1024 * 1024), b''):
-        digest.update(chunk)
-if matches != [digest.hexdigest()]:
-    sys.exit(f'SHA-256 verification failed for {asset.name}.')
-
-with zipfile.ZipFile(asset) as archive:
-    entries = {}
-    for entry in archive.infolist():
-        name = entry.orig_filename
-        components = name.removesuffix('/').split('/')
-        key = '/'.join(components)
-        expected = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
-        mode = stat.S_IFMT(entry.external_attr >> 16)
-        if (any(part in ('', '.', '..') for part in components)
-                or any(ord(character) < 32 or character == '\\' for character in name)
-                or mode not in (0, expected) or key in entries):
-            sys.exit(f'Unsafe ZIP entry {name!r}.')
-        entries[key] = entry.is_dir()
-
-    files = {name for name, is_directory in entries.items() if not is_directory}
-    required = {'wave-backend', 'wave-manager', 'site/index.html', 'site/index.js', 'site/index.wasm'}
-    if not required <= files:
-        sys.exit('Wave release ZIP is missing required files.')
-
-    archive.extractall(destination)
-PY
-
-chmod 0700 -- "$data/wave-backend" "$data/wave-manager"
+extract_release "$data"
+mkdir -m 0700 -- "$staging/.wave-run"
+if [[ -f $data/wave-release-preparer ]]; then
+    for helper in "${update_helpers[@]}"; do
+        mv -T -- "$data/wave-$helper" "$staging/.wave-run/$helper"
+        chmod 0700 -- "$staging/.wave-run/$helper"
+    done
+fi
 backend=$data/wave-backend
 service_user=$EUID
 service_options=
@@ -421,7 +473,6 @@ if (( EUID == 0 )); then
 fi
 manager_target=$instance/$name
 link=$bin_dir/$name
-mkdir -m 0700 -- "$staging/.wave-run"
 printf '%s\n' "$link" > "$staging/.wave-run/command-link"
 printf '%s\n' "$unit" > "$staging/.wave-run/systemd-unit"
 # A default ACL can give new files permissions that the umask would have removed.
@@ -429,6 +480,10 @@ chmod 0600 -- "$data/wave-db.json" "$staging/.wave-run/command-link" "$staging/.
 if (( EUID == 0 )); then
     printf '%s\n' "$service_user" > "$staging/.wave-run/service-user"
     chmod 0600 -- "$staging/.wave-run/service-user"
+    if [[ -f $data/wave-root-core-service ]]; then
+        mv -T -- "$data/wave-root-core-service" "$staging/.wave-run/root-core-service"
+        chmod 0700 -- "$staging/.wave-run/root-core-service"
+    fi
     mkdir -m 0700 -- "$data/.wave-run"
     chmod 00700 -- "$data"
     chmod 0700 -- "$backend"

@@ -36,6 +36,6 @@ struct PreviewRoutes {
 
 PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_ptr<PanelDatabase> database,
                                   PreparePanelRestart prepare_restart, RestartPanel restart_panel,
-                                  bool log_panel_events);
+                                  bool log_panel_events, const char* root_core_socket);
 
 } // namespace wave

@@ -170,10 +170,15 @@ check_running "$first_name" "$first_port"
 if systemctl is-active --quiet "$first_unit"; then
     fail 'Root could not stop the service.'
 fi
+systemctl reset-failed "$first_unit"
+"${WAVE_SMOKE_NODE:-node}" "$(dirname -- "${BASH_SOURCE[0]}")/smoke-root-core.cjs" \
+    "$work_dir/$first_name" "$first_port" "$first_unit" "$(unit_name "$second_name")"
 check_running "$second_name" "$second_port"
 
 for name in "$first_name" "$second_name"; do
-    printf '%s\n' "$name" | "$name" uninstall
+    if [[ -x $work_dir/$name/$name ]]; then
+        printf '%s\n' "$name" | "$name" uninstall
+    fi
     unit=$(unit_name "$name")
     [[ ! -e $work_dir/$name && ! -L $XDG_BIN_HOME/$name && ! -e $system_units/$unit &&
         ! -L $system_units/multi-user.target.wants/$unit ]] \

@@ -45,6 +45,10 @@ staging="$work_dir/staging"
 mkdir -p -- "$staging/site" "$staging/licenses"
 install -m 0755 -- "$backend_dir/wave-backend" "$staging/wave-backend"
 install -m 0755 -- "$repo_dir/scripts/manage.sh" "$staging/wave-manager"
+install -m 0700 -- "$repo_dir/scripts/root-core-service.sh" "$staging/wave-root-core-service"
+install -m 0700 -- "$repo_dir/scripts/install.sh" "$staging/wave-release-preparer"
+install -m 0700 -- "$repo_dir/scripts/update.sh" "$staging/wave-updater"
+install -m 0700 -- "$repo_dir/scripts/update_archive.py" "$staging/wave-update-archive"
 install -m 0644 -- "$repo_dir/LICENSE" "$staging/LICENSE"
 for notice in argon2 cpp-httplib miniz utf8proc zxcvbn-c; do
     install -m 0644 -- "$backend_dir/licenses/$notice.txt" "$staging/licenses/$notice.txt"
@@ -56,7 +60,8 @@ printf 'Wave %s for Linux %s\n\nCorresponding Wave source code\n%s\n' \
 archive="wave-$tag-linux-$arch.zip"
 (
     cd -- "$staging"
-    zip -q -r -X "../$archive" LICENSE SOURCE.txt licenses site wave-backend wave-manager
+    zip -q -r -X "../$archive" LICENSE SOURCE.txt licenses site wave-backend wave-manager \
+        wave-root-core-service wave-release-preparer wave-updater wave-update-archive
 )
 mv -fT -- "$work_dir/$archive" "$output_dir/$archive"
 printf '%s\n' "$output_dir/$archive"

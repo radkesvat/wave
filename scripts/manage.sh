@@ -6,6 +6,8 @@ umask 077
 
 usage() {
     printf 'Usage: %s [status|start|stop|restart|settings|logs panel [--follow]|logs core|uninstall]\n' "$1"
+    printf 'Releases: %s update [--version TAG] [--from-dir DIR] or %s revert\n' "$1" "$1"
+    printf 'Root installations: %s root-core attach UNIT or %s root-core detach\n' "$1" "$1"
     printf 'Run without arguments to open the instance menu.\n'
 }
 
@@ -33,6 +35,7 @@ runtime_dir=$data_dir/.wave-run
 command_file=$state_dir/command-link
 service_file=$state_dir/systemd-unit
 account_file=$state_dir/service-user
+root_core_helper=$state_dir/root-core-service
 ready_file=$runtime_dir/ready
 temporary_dir=$runtime_dir/tmp
 service_user=$EUID
@@ -278,6 +281,47 @@ service_enablement_link() {
     printf '%s\n' "$path"
 }
 
+configure_root_core() {
+    local action=$1
+    shift
+    if (( EUID != 0 )); then
+        fail 'Run root-core as root for a root-installed Wave instance.'
+        return 1
+    fi
+    if [[ ! -f $root_core_helper || -L $root_core_helper || ! -O $root_core_helper ||
+          $(stat -c %a -- "$root_core_helper") != 700 ]]; then
+        fail 'The root-owned WaterWall service helper is missing or has unsafe permissions.'
+        return 1
+    fi
+    /bin/bash "$root_core_helper" "$action" "$service_unit" "$@"
+}
+
+root_core_attached() {
+    local directory=/etc/systemd/system
+    local bridge=wave-root-core-${service_user#wave-}
+    local dropin=$directory/$service_unit.d/40-wave-root-core.conf
+    [[ -e $dropin || -L $dropin || -e $directory/$bridge.socket || -L $directory/$bridge.socket ||
+       -e $directory/$bridge.service || -L $directory/$bridge.service ||
+       -e /run/$bridge.sock || -L /run/$bridge.sock ]]
+}
+
+private_update_file() {
+    [[ -f $1 && ! -L $1 && -O $1 && $(stat -c %a -- "$1") == "$2" ]]
+}
+
+manage_release() {
+    local helper
+    for helper in release-preparer updater update-archive; do
+        if ! private_update_file "$state_dir/$helper" 700; then
+            fail 'Wave update files are missing or have unsafe permissions.'
+            return 1
+        fi
+    done
+    # shellcheck source=scripts/update.sh
+    source "$state_dir/updater" || return 1
+    release_operation "$@"
+}
+
 uninstall_wave() {
     local confirmation link database_fd enablement_link
     local parent=${instance_dir%/*}
@@ -300,6 +344,9 @@ uninstall_wave() {
         sudo -v || return 1
     fi
 
+    if (( EUID == 0 )) && root_core_attached; then
+        configure_root_core detach || return 1
+    fi
     if [[ -e $unit_file || -L $unit_file ]]; then
         read_service_status || return 1
         "${admin[@]}" systemctl --system disable --now "$service_unit" || return 1
@@ -344,7 +391,7 @@ menu() {
     local answer
     while true; do
         printf '\nWave instance %s\n' "$instance_name"
-        printf '1) Status\n2) Start\n3) Stop\n4) Restart\n5) Settings\n6) Panel logs\n7) Core logs\n8) Uninstall\n0) Exit\n'
+        printf '1) Status\n2) Start\n3) Stop\n4) Restart\n5) Settings\n6) Panel logs\n7) Core logs\n8) Uninstall\n9) Update\n10) Revert\n0) Exit\n'
         read -r -p 'Choose an action. ' answer || return 0
         case $answer in
             1) show_status ;;
@@ -355,6 +402,8 @@ menu() {
             6) show_panel_logs ;;
             7) "${as_service[@]}" "$backend" --local-core-logs ;;
             8) with_manager_lock uninstall_wave; [[ -d $instance_dir ]] || return 0 ;;
+            9) with_manager_lock manage_release update ;;
+            10) with_manager_lock manage_release revert ;;
             0|q|Q) return 0 ;;
             *) printf 'Choose a number from the menu.\n' ;;
         esac
@@ -370,6 +419,10 @@ check_instance && read_service_unit || exit 1
 if (( EUID == 0 )); then
     read_service_account || exit 1
 fi
+if [[ ${1:-} == update || ${1:-} == revert ]]; then
+    with_manager_lock manage_release "$@"
+    exit $?
+fi
 case $#:${1:-}:${2:-}:${3:-} in
     0:::) menu ;;
     1:status::) show_status ;;
@@ -377,6 +430,8 @@ case $#:${1:-}:${2:-}:${3:-} in
     1:settings::) show_settings ;;
     2:logs:panel:|3:logs:panel:--follow) show_panel_logs "${3:-}" ;;
     2:logs:core:) "${as_service[@]}" "$backend" --local-core-logs ;;
+    3:root-core:attach:*) with_manager_lock configure_root_core attach "$3" ;;
+    2:root-core:detach:) with_manager_lock configure_root_core detach ;;
     1:uninstall::) with_manager_lock uninstall_wave ;;
     1:__run-service::) run_systemd_wave ;;
     *) usage "$instance_name" >&2; exit 2 ;;
