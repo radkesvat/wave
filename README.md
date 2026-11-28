@@ -11,9 +11,7 @@ Run this in a terminal as root or as a regular user with sudo access. Wave publi
 ```
 
 The installer asks for a version, directory, and port. Open the printed setup
-URL to create your administrator. Select **Start core** in Panel Controls to
-launch WaterWall as root, including when its configuration uses a privileged
-port such as 900. Systemd starts the Wave panel after a reboot.
+URL to create your administrator. Wave and WaterWall both run as root.
 
 - [Installation and management](doc/installing.md)
 - [Build from source](doc/building.md)
