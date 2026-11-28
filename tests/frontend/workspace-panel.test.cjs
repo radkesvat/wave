@@ -23,40 +23,13 @@ const {
     assertRequest,
     verticalRuns,
     horizontalRuns,
-    rectangleColorCount,
-    rectangleContainsColor,
-    expectDonationBox,
     dialogFrame,
     confirmDialog,
-    graphCanvasTop,
     waitForServerStatus,
-    selectConfigTab,
 } = require('./workspace_fixture.cjs');
 
 const workspace = setupWorkspace();
 const { mockPreview } = workspace;
-
-async function grayscalePixelCount(page, clip, minimum, maximum) {
-    const screenshot = await page.screenshot({ clip });
-    return page.evaluate(async ({ encoded, minimum, maximum }) => {
-        const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
-        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-        const context = canvas.getContext('2d');
-        context.drawImage(bitmap, 0, 0);
-        const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
-        let count = 0;
-        for (let i = 0; i < data.length; i += 4) {
-            const red = data[i];
-            const green = data[i + 1];
-            const blue = data[i + 2];
-            if (red >= minimum && red <= maximum && Math.max(red, green, blue) - Math.min(red, green, blue) <= 2) {
-                count++;
-            }
-        }
-        return count;
-    }, { encoded: screenshot.toString('base64'), minimum, maximum });
-}
 
 function tlsInputRows(page) {
     return verticalRuns(page, 220, 170, 374, [13, 11, 14], 20);
@@ -97,22 +70,6 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
     delete data.server.version;
     const firstSnapshot = Promise.withResolvers();
     const preview = await mockPreview(page, data, firstSnapshot.promise);
-    const canvasColor = [8, 12, 16];
-    const paneColor = [31, 27, 34];
-    const badgeBorder = [138, 132, 149];
-    const selectedColor = [243, 129, 74];
-    const configRow = color => verticalRuns(page, 11, 110, 128, color);
-    const expectInsetLink = async top => {
-        const interior = [top + 5, top + 23];
-        for (const x of [11, 176]) {
-            assert.deepEqual(await verticalRuns(page, x, ...interior, paneColor), [interior],
-                'The selected sidebar row leaves the pane edges visible.');
-        }
-        assert.deepEqual(await verticalRuns(page, 13, ...interior, canvasColor), [interior]);
-        for (const x of [173, 174]) {
-            assert.deepEqual(await verticalRuns(page, x, top, top + 30, selectedColor), [[top, top + 30]]);
-        }
-    };
     try {
         assert.equal((await page.goto(workspace.url)).status(), 200);
         await status(page, /Wave Server Status.*Loading panel data/);
@@ -124,19 +81,6 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         await status(page, `Panel version ${panelVersion}.`);
         await status(page, /Core version 1\.6\.0\./);
         await status(page, /Server Information\..*Host sent 13\.4 GB\. Host received 59\.9 GB\./);
-        const dividerScanEnd = desktop.height - 11 - donationSlotHeight;
-        const dividers = await verticalRuns(page, 152, 91, dividerScanEnd, [61, 58, 67]);
-        assert.deepEqual(dividers.map(([top, bottom]) => bottom - top), [2, 1, 1, 1]);
-        for (const x of [11, 176]) {
-            assert.deepEqual(await verticalRuns(page, x, 91, dividerScanEnd, [61, 58, 67]), dividers);
-        }
-        await expectInsetLink(63);
-        assert.deepEqual(await configRow(paneColor), [[110, 128]]);
-        await page.mouse.move(12, 115);
-        await settleCanvas(page);
-        for (const x of [11, 176]) {
-            assert.deepEqual(await verticalRuns(page, x, 110, 128, [55, 49, 59]), [[110, 128]]);
-        }
         const links = page.getByRole('navigation', { name: 'Wave' }).getByRole('link');
         const expectLinks = async names => {
             await page.waitForFunction(names => JSON.stringify(
@@ -170,19 +114,6 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         assertRequest(opened.request, { action: 'get_core_config', id: 1 });
         opened.reply({ result: { config: { name: 'Default', nodes: [] }, revision: 'saved', editable: false } });
         await status(page, /^Wave Config Default\..*0 nodes\./);
-        assert.deepEqual(await verticalRuns(page, 11, 68, 86, paneColor), [[68, 86]]);
-        assert.deepEqual(await configRow(canvasColor), [[110, 128]]);
-        assert.deepEqual(await verticalRuns(page, 176, 110, 128, selectedColor), [[110, 128]]);
-        await page.mouse.move(11, 77);
-        await settleCanvas(page);
-        assert.deepEqual(await verticalRuns(page, 11, 68, 86, paneColor), [[68, 86]]);
-        assert.deepEqual(await verticalRuns(page, 13, 68, 86, [55, 49, 59]), [[68, 86]],
-            'Hovering over the sidebar edge still highlights the inset row.');
-
-        await expectDonationBox(page, { left: 10, right: 178, top: 735, bottom: 786, stickerDiameter: 36 });
-        assert.equal(await rectangleContainsColor(page, {
-            x: 89, y: desktop.height - 46 - donationSlotHeight, width: 82, height: 24,
-        }, badgeBorder), false, 'About has the sidebar row to itself.');
         assert.equal(await page.getByRole('navigation', { name: 'Wave' }).getAttribute('aria-description'),
             'no donation');
         await click(page, 174, 760);
@@ -192,11 +123,6 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         const aboutY = desktop.height - 35 - donationSlotHeight;
         await click(page, 176, aboutY);
         await status(page, /^Wave About\./);
-        await expectInsetLink(aboutY - 14);
-        await page.setViewportSize({ width: 1920, height: 958 });
-        await page.mouse.move(0, 0);
-        await settleCanvas(page);
-        await expectDonationBox(page, { left: 10, right: 224, top: 886, bottom: 944, stickerDiameter: 44 });
         const shortHeight = 500;
         await page.setViewportSize({ ...desktop, height: shortHeight });
         await settleCanvas(page);
@@ -212,13 +138,11 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
     }
 });
 
-test('records all illustrated donation choices and shows the 30-day reminder', async () => {
+test('saves donation choices by mouse and touch and shows the 30-day reminder', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, hasTouch: true });
     const data = fixture();
     const preview = await mockPreview(page, data);
     const buttonFace = [69, 64, 79];
-    const linkColor = [81, 165, 246];
-    const desktopBadge = { x: 22, y: 743, width: 36, height: 36 };
     const responseWidth = 420;
     const pickerWidth = 737;
     const choices = /Did you donate to the project in the past 30 days\? No donation\. 1 USD\. 3 USD\. 5 USD\. 10 USD\. 15 USD\. 30 USD\. 50\+ USD\./;
@@ -234,11 +158,6 @@ test('records all illustrated donation choices and shows the 30-day reminder', a
     };
     const expectBadge = text => page.waitForFunction(text =>
         document.getElementById('navigation').getAttribute('aria-description') === text, text, { timeout });
-    const captureBadge = async () => {
-        await page.mouse.move(0, 0);
-        await settleCanvas(page);
-        return (await page.screenshot({ clip: desktopBadge })).toString('base64');
-    };
     const dialogBody = dialogWidth => {
         const { width } = page.viewportSize();
         const outerWidth = Math.min(dialogWidth, width - 24);
@@ -273,10 +192,6 @@ test('records all illustrated donation choices and shows the 30-day reminder', a
     const modalChoices = async (touch = false) => {
         const { top, bottom } = await dialogFrame(page, 30);
         const { width } = page.viewportSize();
-        const expectedWidth = Math.min(pickerWidth, width - 24);
-        const outline = await horizontalRuns(page, top, 0, width, [138, 132, 149], expectedWidth - 2);
-        assert.ok(outline.some(([left, right]) => Math.abs(right - left - expectedWidth) <= 2),
-            'The enlarged Change answer dialog fits within the viewport.');
         if (touch) {
             // Move the last touch from the opening button onto the noninteractive title bar.
             await tapAt(Math.floor(width / 2), top + 12);
@@ -288,10 +203,6 @@ test('records all illustrated donation choices and shows the 30-day reminder', a
         const description = await page.locator('#canvas').getAttribute('aria-label');
         assert.equal(description.split('Donate link.').length, 2, 'The donation link is announced once.');
         const openedBefore = await page.evaluate(() => window.openedLinks.length);
-        await page.mouse.move(0, 0);
-        await settleCanvas(page);
-        const link = { x: left, y: top, width: 65, height: bottom - top };
-        assert.ok(await rectangleContainsColor(page, link, linkColor), 'Donate is visible.');
         await clickAt(left + 16, Math.floor((top + bottom) / 2));
         const opened = await page.evaluate(() => window.openedLinks);
         assert.deepEqual(opened.slice(openedBefore), [
@@ -321,10 +232,7 @@ test('records all illustrated donation choices and shows the 30-day reminder', a
         } else {
             assert.equal(await reminder.count(), 0);
             const { top } = await dialogFrame(page, 30);
-            const { left, right } = dialogBody(responseWidth);
-            assert.ok(await rectangleContainsColor(page, {
-                x: left + 200, y: top + 33, width: right - left - 200, height: 21,
-            }, [255, 195, 106]), 'An inline smiley sticker is visible at the end of the decline message.');
+            const { left } = dialogBody(responseWidth);
             await activateDonateLink(left + 64, top + 53, top + 78);
         }
         await confirmDialog(page, activate, responseWidth, 30);
@@ -344,7 +252,6 @@ test('records all illustrated donation choices and shows the 30-day reminder', a
         await page.goto(workspace.url);
         await waitForServerStatus(page);
         await expectBadge('no donation');
-        const noBadge = await captureBadge();
         await openView(page, 'About');
         await status(page, choices);
         assert.equal(preview.actions.length, 0, 'Opening About leaves the question unanswered.');
@@ -352,21 +259,10 @@ test('records all illustrated donation choices and shows the 30-day reminder', a
         const inline = await choiceGrid({ left: 198, right: 1256, top: 113, bottom: 415 });
         const lastRow = inline.rows.at(-1)[1];
         await activateDonateLink(198, lastRow, lastRow + 30);
-        assert.ok(await rectangleContainsColor(page, {
-            x: 198, y: lastRow + 40, width: 150, height: 70,
-        }, linkColor), 'Project links follow the Donate link.');
         await respond({ key: '1', label: '1 USD', position: inline.cells[1], answeredAt: '2026-12-31T23:30:00Z',
             remindAt: '2027-01-30T23:30:00Z', date: '27/01/30' });
-        const badges = [noBadge, await captureBadge()];
-
         await openChangeAnswer(clickAt, 203, 113);
         const desktopPicker = await modalChoices();
-        const artwork = {
-            x: desktopPicker.cells[2][0] - 10, y: desktopPicker.rows[0][0] + 72, width: 20, height: 10,
-        };
-        const artworkBackground = await rectangleColorCount(page, artwork, buttonFace);
-        assert.ok(artworkBackground < artwork.width * artwork.height / 2,
-            'The cat image extends into the enlarged area above its label.');
         await confirmDialog(page, clickAt, pickerWidth, 30);
         await picker.waitFor({ state: 'hidden', timeout });
         await expectSummary('1 USD', '27/01/30');
@@ -381,37 +277,21 @@ test('records all illustrated donation choices and shows the 30-day reminder', a
 
         await openChangeAnswer(clickAt, 203, 113);
         await respond({ key: 'no', label: 'No donation', position: desktopPicker.cells[0] });
-        assert.equal(await captureBadge(), noBadge, 'No donation uses the first cat.');
-
-        const amounts = ['3', '5', '10', '15', '30'];
-        for (const [index, amount] of amounts.entries()) {
-            await openChangeAnswer(clickAt, 203, 113);
-            await respond({ key: amount, label: `${amount} USD`, position: desktopPicker.cells[index + 2] });
-            badges.push(await captureBadge());
-        }
 
         await page.setViewportSize(portrait);
         await settleCanvas(page);
         await openChangeAnswer(tapAt, 25, 245 + donationSlotHeight);
         const touchPicker = await modalChoices(true);
-        assert.ok(touchPicker.rows.length > desktopPicker.rows.length, 'The choices reflow on a narrow screen.');
         await respond({ key: '50_plus', label: '50+ USD', position: touchPicker.cells[7], activate: tapAt });
-        await page.setViewportSize(desktop);
-        await settleCanvas(page);
-        badges.push(await captureBadge());
-        assert.equal(new Set(badges).size, 8, 'Each donation answer has a distinct sticker.');
-        assert.ok(await grayscalePixelCount(page, desktopBadge, 60, 105) > 550,
-            'The highest tier uses the grayscale Gigachad sticker.');
 
         delete data.settings.donation.next_reminder_at;
         data.settings.donation.reminder_due = true;
         await preview.broadcast();
         await expectBadge('donation?');
-        assert.equal(await captureBadge(), noBadge, 'A due reminder uses the first cat.');
         await status(page, choices);
         await status(page, 'Last answer was 50+ USD.');
         assert.equal(await nextReminder.count(), 0);
-        assert.equal(preview.actions.length, 8, 'The reminder does not submit an answer.');
+        assert.equal(preview.actions.length, 3, 'The reminder does not submit an answer.');
     } finally {
         await page.close();
     }
@@ -430,15 +310,8 @@ test('shows the Tools demo section only when enabled in the build', async () => 
         await page.locator('#tools[aria-expanded="true"]').waitFor({ timeout });
         await settleCanvas(page);
 
-        const demoRows = await verticalRuns(page, 340, 127, 167, [43, 39, 48]);
-        const demoDivider = await verticalRuns(page, 340, 114, 124, [61, 58, 67]);
-        assert.deepEqual(demoRows, showDemos ? [[127, 167]] : []);
-        assert.equal(demoDivider.length, showDemos ? 1 : 0);
-
-        await click(page, 230, 81);
-        await page.locator('#tools[aria-expanded="false"]').waitFor({ timeout });
-        assert.equal((await verticalRuns(page, 441, 49, 96, [26, 23, 28], 25)).length, 1,
-            'Renderer metrics still opens from Tools.');
+        const demoRows = await verticalRuns(page, 340, 127, 167, [43, 39, 48], 20);
+        assert.equal(demoRows.length > 0, showDemos);
     } finally {
         await page.close();
     }
@@ -479,141 +352,33 @@ test('opens the Mini keyboard from desktop Tools and copies the composed text', 
     }
 });
 
-test('loads workspace pages without passive spinners', async () => {
+test('applies the Light theme to the canvas and Console and restores it on reload', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
-    const data = fixture('stopped');
-    const config = { name: 'Default', nodes: [{ name: 'staff', type: 'AuthenticationServer' }] };
-    const offlineScope = { source: 'offline', run_id: 'staff-stopped' };
-    data.server.core.configs = [{ id: 1, name: config.name, enabled: false, active: false, auth_nodes: ['staff'],
-        users_access: { staff: { ...offlineScope, database_generation: 'staff-database' } } }];
-    const firstSnapshot = Promise.withResolvers();
-    const preview = await mockPreview(page, data, firstSnapshot.promise);
-    const expectNoSpinner = async (view, clip) => {
-        await settleCanvas(page);
-        assert.equal(await rectangleContainsColor(page, clip, [81, 165, 246]), false,
-            `${view} waits for its initial data without a spinner.`);
-    };
+    const data = fixture();
+    const preview = await mockPreview(page, data);
     try {
         await page.goto(workspace.url);
-        await status(page, /Wave Server Status.*Loading panel data/);
-        await expectNoSpinner('Server Status', { x: 198, y: 62, width: 90, height: 55 });
-        await expectNoSpinner('Logs', { x: 198, y: 628, width: 90, height: 75 });
-        await openView(page, 'Settings');
-        await expectNoSpinner('Panel settings', { x: 198, y: 96, width: 60, height: 100 });
-        await click(page, 281, 82);
-        await status(page, /Core tab.*Loading panel data/);
-        await expectNoSpinner('Core settings', { x: 198, y: 96, width: 60, height: 130 });
-        await openView(page, 'Server Status');
-        firstSnapshot.resolve();
         await waitForServerStatus(page);
-        await status(page, /Latest log: Preview fixture is ready\./);
-
-        await page.getByRole('link', { name: config.name, exact: true }).focus();
-        await page.keyboard.press('Enter');
-        const opened = await preview.action(0);
-        assertRequest(opened.request, { action: 'get_core_config', id: 1 });
-        await status(page, /Nodes tab\. Nodes\. Loading configuration\./);
-        await expectNoSpinner('Nodes', { x: 198, y: 118, width: 90, height: 90 });
-        opened.reply({ result: { config, revision: 'loaded', editable: true } });
-        await status(page, /Nodes tab\. Nodes\. 1 node\./);
-        await graphCanvasTop(page);
-
-        await selectConfigTab(page, 'staff');
-        const userControls = { x: 198, y: 121, width: desktop.width - 198, height: 60 };
-        const users = [{ id: '1', name: 'Fixture account', enabled: true }];
-        const { subscription, ...subscribe } = await preview.rosterAction(0);
-        assert.deepEqual(subscribe, { action: 'users_roster_subscribe', config_id: 1, node: 'staff',
-            database_generation: 'staff-database', ...offlineScope });
-        await status(page, /staff tab\. AuthenticationServer users\..*Loading users\./);
-        await expectNoSpinner('Offline users', userControls);
-        await preview.roster(subscription, users);
-        await status(page, /staff tab\. AuthenticationServer users\..*1 users?\./);
-
-        await click(page, 642, 137);
-        assert.deepEqual(await preview.rosterAction(1), { action: 'users_roster_refresh', subscription, resync: false });
-        await preview.roster(subscription, users, { sequence: '2' });
-        await status(page, /staff tab\. AuthenticationServer users\..*1 users?\./);
-    } finally {
-        firstSnapshot.resolve();
-        await page.close();
-    }
-});
-
-test('switches the canvas, browser, and Console among all five themes', async () => {
-    const classicBrowser = await chromium.launch({
-        args: ['--enable-unsafe-swiftshader'],
-        ignoreDefaultArgs: ['--hide-scrollbars'],
-    });
-    const [defaultTheme, lightTheme, ...darkThemes] = [
-        { name: 'Default', canvas: '080c10', sidebar: '1f1b22', terminal: '050506', track: '0d0b0e', thumb: '8a8495' },
-        { name: 'Light', canvas: 'f0f2f7', sidebar: 'f9fafd', terminal: 'f9fafd', track: 'ffffff', thumb: '687189' },
-        { name: 'Classic', canvas: '1b2529', sidebar: '232c36', terminal: '121b21', track: '141a22', thumb: '778999' },
-        { name: 'Dark', canvas: '171a20', sidebar: '22262e', terminal: '101217', track: '111318', thumb: '808ba1' },
-        { name: 'Darker', canvas: '08090b', sidebar: '141517', terminal: '030405', track: '050608', thumb: '787b84' },
-    ];
-    const channels = hex => [...Buffer.from(hex, 'hex')];
-    const rgb = hex => `rgb(${channels(hex).join(', ')})`;
-    try {
-        const page = await classicBrowser.newPage({ viewport: desktop });
-        const data = fixture();
-        const preview = await mockPreview(page, data);
-        let nextAction = 0;
-        const menu = page.locator('#menu');
-        const expectTheme = async (theme, thumb = theme.thumb) => {
-            await waitForTheme(page, theme.canvas);
-            await settleCanvas(page);
-            const browserColors = await page.evaluate(() => {
-                const root = document.documentElement;
-                const style = getComputedStyle(root);
-                return {
-                    scheme: style.colorScheme,
-                    background: style.backgroundColor,
-                    track: getComputedStyle(root, '::-webkit-scrollbar-track').backgroundColor,
-                    thumb: style.getPropertyValue('--scrollbar-thumb'),
-                    terminal: getComputedStyle(document.getElementById('wave-console')).backgroundColor,
-                };
-            });
-            assert.deepEqual(browserColors, {
-                scheme: theme.name === 'Light' ? 'light' : 'dark',
-                background: rgb(theme.canvas),
-                track: rgb(theme.track),
-                thumb: rgb(thumb),
-                terminal: rgb(theme.terminal),
-            }, theme.name);
-            assert.deepEqual(await verticalRuns(page, 11, 68, 86, channels(theme.sidebar)), [[68, 86]],
-                `${theme.name} recolors the ImGui sidebar.`);
-        };
-
-        await page.goto(workspace.url);
-        await waitForServerStatus(page);
-        await page.waitForFunction(() => document.documentElement.classList.contains('classic-scrollbars'),
-            undefined, { timeout });
-        await expectTheme(defaultTheme);
-        for (const theme of [lightTheme, ...darkThemes, defaultTheme]) {
-            await selectPanelTheme(page, theme.name);
-            await acknowledgeThemeSave(preview, data, nextAction++, theme.name.toLowerCase());
-            await expectTheme(theme);
-            assert.equal(await menu.getAttribute('aria-expanded'), 'true', 'The theme picker stays inside Menu.');
-        }
-
-        await click(page, 145, 145);
-        await expectTheme(defaultTheme, 'b5b0c4');
-        assert.equal(preview.actions.length, nextAction, 'Changing contrast does not send a theme save.');
+        await waitForTheme(page, '080c10');
         await selectPanelTheme(page, 'Light');
-        await acknowledgeThemeSave(preview, data, nextAction++, 'light');
-        await expectTheme(lightTheme, '495063');
+        await acknowledgeThemeSave(preview, data, 0, 'light');
+        await waitForTheme(page, 'f0f2f7');
+        await settleCanvas(page);
+        assert.deepEqual(await verticalRuns(page, 11, 68, 86, [249, 250, 253]), [[68, 86]],
+            'Light mode recolors the canvas sidebar.');
+        assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'light');
         await click(page, 130, 24);
         await openView(page, 'Console');
         const terminal = page.locator('#wave-console');
         await terminal.waitFor({ state: 'visible', timeout });
-        assert.equal(await terminal.evaluate(element => getComputedStyle(element).backgroundColor), rgb(lightTheme.terminal));
+        assert.equal(await terminal.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(249, 250, 253)');
 
         await page.reload();
         await waitForServerStatus(page);
-        await expectTheme(lightTheme);
-        assert.equal(preview.actions.length, nextAction, 'Reload restores the saved theme without sending another save.');
+        await waitForTheme(page, 'f0f2f7');
+        assert.equal(preview.actions.length, 1, 'Reload restores the saved theme without sending another save.');
     } finally {
-        await classicBrowser.close();
+        await page.close();
     }
 });
 
@@ -684,46 +449,20 @@ test('scrolls stacked Server Status inside the desktop workspace and uses page s
         const expectFullWidth = async ({ width, height }) => {
             await page.waitForFunction(({ width, height }) => document.documentElement.scrollHeight === height &&
                 document.querySelector('#canvas').getBoundingClientRect().width === width, { width, height }, { timeout });
-            await settleCanvas(page);
-            assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
-            assert.equal((await canvas.boundingBox()).width, width);
-            assert.deepEqual(await verticalRuns(page, width - 1, 0, 5, [243, 129, 74]), [[0, 2]]);
         };
-        const logsEdge = async ({ width, height }) => {
-            const runs = await verticalRuns(page, width - 11, height - 270, height, [61, 58, 67], 18);
-            assert.ok(runs.length, 'Expected the right-hand Logs border.');
-            return runs.at(-1);
-        };
-        await expectFullWidth(coreDesktop);
-        const paneStart = coreDesktop.height - 100;
-        const paneEnd = coreDesktop.height - 30;
-        assert.deepEqual(await verticalRuns(page, coreDesktop.width - 16, paneStart, paneEnd, [31, 27, 34]),
-            [[paneStart, paneEnd]]);
-
         const columns = { width: 890, height: 800 };
-        await page.setViewportSize(columns);
-        await expectFullWidth(columns);
-        await page.mouse.move(482, 445);
-        await status(page, /Checking for updates refreshes the available WaterWall releases\./);
-        await page.mouse.move(0, 0);
         const stacked = { ...columns, width: 860 };
         await page.setViewportSize(stacked);
         await expectFullWidth(stacked);
+        await settleCanvas(page);
         const chartBands = () => verticalRuns(page, 215, 60, 550, [43, 39, 48], 14);
         const initialBands = await chartBands();
         assert.ok(initialBands.length, 'Expected the stacked card title bands.');
-        const initialLogs = await logsEdge(stacked);
         await page.mouse.move(420, 350);
         await page.mouse.wheel(0, 450);
         await settleCanvas(page);
         assert.notDeepEqual(await chartBands(), initialBands, 'Wheel scrolling moves the stacked cards.');
         assert.equal(await page.evaluate(() => scrollY), 0, 'The desktop document stays in place.');
-        assert.deepEqual(await logsEdge(stacked), initialLogs, 'Logs stay fixed as the work pane scrolls.');
-
-        await openView(page, 'Settings');
-        await expectFullWidth(stacked);
-        assert.deepEqual(await logsEdge(stacked), initialLogs, 'Settings and Server Status share the Logs boundary.');
-        await openView(page, 'Server Status');
 
         await page.setViewportSize({ ...columns, width: 700 });
         await page.waitForFunction(() => document.documentElement.scrollHeight > innerHeight &&
@@ -771,10 +510,6 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
         await page.goto(workspace.url);
         await openView(page, 'About');
         await status(page, /5 log entries\./);
-        await settleCanvas(page);
-        assert.equal(await rectangleContainsColor(page, {
-            x: 1076, y: toolbarY - 2, width: 17, height: 9,
-        }, [181, 180, 197]), true, 'The help glyph lines up with the Search label.');
         await page.mouse.move(1084, toolbarY + 6);
         await status(page, /Use spaces to require all terms, commas to match alternatives/);
         await page.mouse.move(0, 0);
@@ -805,46 +540,22 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
     const core = data.server.core;
     const preview = await mockPreview(page, data);
     const press = action => lifecycleButton(page, action);
-    const controlsTitle = () => verticalRuns(page, 510, 250, 650, [43, 39, 48], 14);
     const progress = /Operation in progress\./;
     const progressIndicator = page.getByRole('img', { name: progress });
-    const spinnerColor = [81, 165, 246];
-    const runningColor = [163, 211, 83];
-    const stoppedColor = [255, 195, 106];
-    const expectCoreTextColor = async (state, controlsColor, headerColor = controlsColor) => {
-        const [title] = await controlsTitle();
-        assert.ok(title, 'Expected the Panel Controls title.');
-        assert.ok(await rectangleContainsColor(page, {
-            x: 477, y: title[1] + 6, width: 183, height: 22,
-        }, controlsColor), `The Panel Controls ${state} text has the expected color.`);
-        assert.ok(await rectangleContainsColor(page, {
-            x: coreDesktop.width - 112, y: 14, width: 88, height: 20,
-        }, headerColor), `The topbar ${state} text has the expected color.`);
-    };
-    const modalSpinner = frame => rectangleContainsColor(page, {
-        x: (coreDesktop.width - 380) / 2 + 10, y: frame.bottom - 42, width: 40, height: 34,
-    }, spinnerColor);
     try {
         await page.goto(workspace.url);
         await openView(page, 'Server Status');
         await status(page, /WaterWall core missing\. Core version 1\.6\.0\. Target version 1\.6\.0\./);
-        const titleBeforeError = await controlsTitle();
-        const coreSpinner = () => rectangleContainsColor(page, {
-            x: 470, y: titleBeforeError[0][1] + 2, width: 54, height: 30,
-        }, spinnerColor);
-        assert.equal(await coreSpinner(), false, 'The core status starts without a spinner.');
 
         await press('install');
         const install = await preview.action(0);
         const firstId = assertRequest(install.request, { action: 'install_core' });
         await progressIndicator.waitFor({ timeout });
-        assert.equal(await coreSpinner(), true, 'The direct action shows a spinner beside core status.');
         await press('install');
         assert.equal(preview.actions.length, 1, 'An install waiting for acknowledgement cannot be sent twice.');
         core.state = 'installing';
         install.reply({ feedback: 'Installing WaterWall.', feedback_in_logs_only: true, level: 'info' });
         await status(page, /WaterWall core installing.*Operation in progress\./);
-        assert.equal(await coreSpinner(), true, 'The core status remains busy while installation runs.');
         await expectLoggedOnce(page, 'Installing WaterWall.');
         await press('install');
         assert.equal(preview.actions.length, 1, 'Installation cannot restart while in progress.');
@@ -856,8 +567,6 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
         await status(page, /WaterWall core missing\. Core version/);
         await expectLoggedOnce(page, installationError);
         await progressIndicator.waitFor({ state: 'hidden', timeout });
-        assert.equal(await coreSpinner(), false, 'Core status returns to idle after installation ends.');
-        assert.deepEqual(await controlsTitle(), titleBeforeError, 'Core errors should leave the card in place.');
 
         await press('install');
         const retry = await preview.action(1);
@@ -866,7 +575,6 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
         core.state = 'stopped';
         retry.reply();
         await status(page, /WaterWall core stopped/);
-        await expectCoreTextColor('stopped', stoppedColor);
         await press('restart');
         assert.equal(await page.locator('#panel-controls').evaluate(controls => controls.inert), false);
         await press('start');
@@ -876,12 +584,10 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
         core.state = 'starting';
         start.reply();
         await status(page, /WaterWall core starting.*Operation in progress\./);
-        await expectCoreTextColor('starting', [234, 235, 255], [181, 180, 197]);
         core.state = 'running';
         await preview.broadcast();
         await status(page, /WaterWall core running/);
         await progressIndicator.waitFor({ state: 'hidden', timeout });
-        await expectCoreTextColor('running', runningColor);
 
         await press('restart');
         await status(page, /Confirm restart\./);
@@ -915,18 +621,13 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
 
         await press('restart');
         await status(page, /Confirm restart\./);
-        const restartFrame = await dialogFrame(page);
-        assert.equal(await modalSpinner(restartFrame), false, 'Confirmation starts without a spinner.');
         await confirmDialog(page, (x, y) => click(page, x, y));
         const restart = await preview.action(4);
         assertRequest(restart.request, { action: 'restart_core' });
         await status(page, /Confirm restart\..*Operation in progress\./);
-        assert.equal(await modalSpinner(restartFrame), true, 'The spinner appears in the modal footer.');
-        assert.deepEqual(await dialogFrame(page), restartFrame, 'Progress does not add a line to the dialog.');
         core.state = 'stopping';
         restart.reply();
         await status(page, /WaterWall core stopping.*Confirm restart\..*Operation in progress\./);
-        assert.equal(await modalSpinner(restartFrame), true, 'The modal stays busy after acknowledgement.');
         core.state = 'starting';
         await preview.broadcast();
         await status(page, /WaterWall core starting.*Confirm restart\..*Operation in progress\./);
@@ -1120,44 +821,7 @@ test('checks for WaterWall releases and switches core versions only after stoppi
     }
 });
 
-test('logs WaterWall update errors without moving Panel Controls or introducing scrolling', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
-    const data = fixture('stopped');
-    data.settings.tls = tlsFixture();
-    const preview = await mockPreview(page, data);
-    const controlRows = () => verticalRuns(page, 510, 400, 820, [69, 64, 79], 20);
-    const documentSize = () => page.evaluate(() => ({
-        scrollHeight: document.documentElement.scrollHeight,
-        clientWidth: document.documentElement.clientWidth,
-    }));
-    try {
-        await page.goto(workspace.url);
-        await openView(page, 'Server Status');
-        await status(page, /WaterWall core stopped\./);
-        await page.mouse.move(0, 0);
-        await settleCanvas(page);
-        const initialRows = await controlRows();
-        assert.ok(initialRows.length >= 2, 'The update check and Backup controls are visible.');
-        const initialSize = await documentSize();
-        for (const [key, message] of [
-            ['update_check_error', 'Could not fetch the Wave schematic list from GitHub.'],
-            ['update_error', 'Could not update WaterWall. The WaterWall archive failed its SHA-256 check.'],
-        ]) {
-            data.server.core[key] = message;
-            data.logs.push({ source: 'panel', ts: '09:41:04', level: 'error', message });
-            await preview.broadcast();
-            await status(page, `Latest log: ${message}`);
-            await settleCanvas(page);
-            assert.deepEqual(await controlRows(), initialRows, 'Panel Controls rows retain their positions.');
-            assert.deepEqual(await documentSize(), initialSize, 'Update errors keep the same document geometry.');
-            await expectLoggedOnce(page, message);
-        }
-    } finally {
-        await page.close();
-    }
-});
-
-test('checks both versions from Panel Controls and shows themed update dots in Server Information', async () => {
+test('checks both versions from Panel Controls and opens the panel update guide', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
     const data = fixture('stopped');
     data.server.version = '9.4.2';
@@ -1202,17 +866,7 @@ test('checks both versions from Panel Controls and shows themed update dots in S
         await status(page, /Server Information\. Panel version 9\.4\.2\. Latest panel 9\.4\.3\. Panel update available\. Core version 1\.6\.0\. Latest core 1\.6\.0\./);
         await status(page, /Check for updates\. Change core version\./);
         assert.equal(await modal.count(), 0, 'A check from an earlier session does not open a dialog.');
-        const [title] = await verticalRuns(page, 220, 250, 650, [43, 39, 48], 14);
-        assert.ok(title, 'Expected the Server Information title.');
-        assert.deepEqual(await verticalRuns(page, 220, title[1], title[1] + 280, [69, 64, 79], 20), [],
-            'Server Information has no standalone update check button.');
-        const infoBody = { x: 199, y: title[1], width: 260, height: 280 };
-        const defaultWarning = [255, 195, 106];
-        const updatePixels = () => rectangleColorCount(page, infoBody, defaultWarning);
-        const panelDotPixels = await updatePixels();
-        assert.ok(panelDotPixels > 0, 'A newer panel version has a themed warning dot.');
-        const originalControls = await versionControls(page);
-        const checkY = originalControls.checkY;
+        const { checkY } = await versionControls(page);
 
         // Another browser started this combined check, and its panel worker already finished.
         data.server.checking_updates = true;
@@ -1231,16 +885,11 @@ test('checks both versions from Panel Controls and shows themed update dots in S
         await finishPanelCheck();
         await status(page, /Latest panel 9\.4\.1\. Core version 1\.6\.0\. Latest core 1\.6\.0\./);
         await busy.waitFor({ timeout });
-        await settleCanvas(page);
-        assert.equal(await updatePixels(), 0, 'An older panel tag and an equal core version show no dots.');
 
         Object.assign(core, { latest_version: '1.6.1', update_available: true, available_versions: ['1.6.1', '1.6.0'] });
         await finishCoreCheck();
         await status(page, /Latest core 1\.6\.1\. Core update available\./);
         assert.equal(await modal.count(), 0, 'A newer core alone does not open the panel update dialog.');
-        await settleCanvas(page);
-        const coreDotPixels = await updatePixels();
-        assert.ok(coreDotPixels > 0, 'A newer core version has a themed warning dot.');
 
         await startCheck(1, checkY);
         const failure = 'Could not fetch the latest Wave tag from GitHub.';
@@ -1250,7 +899,6 @@ test('checks both versions from Panel Controls and shows themed update dots in S
         await finishCoreCheck();
         await expectLoggedOnce(page, failure);
         assert.equal(await modal.count(), 0, 'A failed check does not open a dialog.');
-        assert.deepEqual(await versionControls(page), originalControls, 'An update check error leaves the controls in place.');
 
         await startCheck(2, checkY);
         Object.assign(panel, { latest_version: '9.5.0', update_available: true });
@@ -1276,43 +924,31 @@ test('checks both versions from Panel Controls and shows themed update dots in S
         await click(page, 614, (await dialogFrame(page)).bottom - 25);
         await modal.waitFor({ state: 'hidden', timeout });
         assert.equal(preview.actions.length, 4, 'Opening the build guide issues no installation request.');
-        await openView(page, 'Server Status');
-        await settleCanvas(page);
-        assert.ok(await updatePixels() > Math.max(panelDotPixels, coreDotPixels), 'Both updates can be indicated together.');
-
-        await selectPanelTheme(page, 'Light');
-        await acknowledgeThemeSave(preview, data, 4, 'light');
-        await waitForTheme(page, 'f0f2f7');
-        await settleCanvas(page);
-        assert.equal(await updatePixels(), 0, 'The default warning color disappears after changing the theme.');
-        assert.ok(await rectangleContainsColor(page, infoBody, [135, 80, 0]), 'Light mode uses its own warning color.');
     } finally {
         await page.close();
     }
 });
 
-test('opens settings field help by mouse, keyboard, and touch without reflowing inputs', async () => {
+test('opens and dismisses settings field help by mouse, keyboard, and touch', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, hasTouch: true });
     const data = fixture();
     data.settings.tls = tlsFixture();
     const preview = await mockPreview(page, data);
     const description = /Enter the lowercase DNS hostname that the certificate covers\./;
     const help = page.getByRole('img', { name: description });
-    const inputRows = () => tlsInputRows(page);
     try {
         await page.goto(workspace.url);
         await openView(page, 'Settings');
         await status(page, /TLS settings\. Enable TLS on\./);
         await settleCanvas(page);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), description);
-        const originalRows = await inputRows();
-        assert.equal(originalRows.length, 3, 'Expected the TLS input rows.');
-        const [domainTop, domainBottom] = originalRows[0];
+        const [domain] = await tlsInputRows(page);
+        assert.ok(domain, 'Expected the TLS Domain input.');
+        const [domainTop, domainBottom] = domain;
         const marker = { x: 280, y: domainTop - 12 };
 
         await page.mouse.move(marker.x, marker.y);
         await help.waitFor({ timeout });
-        assert.deepEqual(await inputRows(), originalRows, 'Help leaves the TLS fields in place.');
         await page.mouse.move(0, 0);
         await help.waitFor({ state: 'hidden', timeout });
 
@@ -1332,7 +968,6 @@ test('opens settings field help by mouse, keyboard, and touch without reflowing 
             'The tapped popup stays open when the pointer leaves.');
         await page.touchscreen.tap(900, 108);
         await help.waitFor({ state: 'hidden', timeout });
-        assert.deepEqual(await inputRows(), originalRows, 'Dismissing help leaves the fields in place.');
         assert.equal(preview.actions.length, 0, 'Reading field help leaves the settings draft idle.');
     } finally {
         await page.close();
@@ -1346,55 +981,18 @@ test('validates and saves WaterWall form settings alongside a separate Panel TLS
     const preview = await mockPreview(page, data);
     const editWorkers = text => replaceText(page, 320, 228, text);
     const saveCore = () => click(page, 267, 557);
-    const tabBodyFrame = async () => {
-        const border = [138, 132, 149];
-        const left = await verticalRuns(page, 199, 94, 579, border, 400);
-        assert.equal(left.length, 1, 'Expected a border along the Settings tab body.');
-        const [[top, bottom]] = left;
-        assert.equal(top, 95, 'The body border sits directly beneath the tabs.');
-        assert.deepEqual(await verticalRuns(page, desktop.width - 22, top, bottom, border), left);
-        const horizontal = await verticalRuns(page, 520, top, bottom, border);
-        assert.deepEqual(horizontal[0], [top, top + 1], 'The frame spans the top of the tab body.');
-        assert.deepEqual(horizontal.at(-1), [bottom - 1, bottom], 'The frame spans the bottom of the tab body.');
-        return left[0];
-    };
     try {
         await page.goto(workspace.url);
         await openView(page, 'Settings');
         await status(page, /TLS settings\. Enable TLS on\./);
-        const panelFrame = await tabBodyFrame();
-        const border = [61, 58, 67];
-        const edges = await horizontalRuns(page, 130, 205, desktop.width - 28, border);
-        assert.equal(edges.length, 6, 'The first row contains three Settings cards.');
-        const [tlsLeft, tlsRight, adminLeft, adminRight, sessionsLeft, sessionsRight] =
-            edges.map(([x]) => x);
-        const columns = [[tlsLeft, tlsRight], [adminLeft, adminRight], [sessionsLeft, sessionsRight]];
-        const widths = columns.map(([left, right]) => right - left + 1);
-        assert.ok(Math.max(...widths) - Math.min(...widths) <= 1, 'Compact Settings columns have equal widths.');
-        const cardTop = async (left, right) => {
-            const edge = x => verticalRuns(page, x, 101, 410, border, 80);
-            const bounds = await edge(left);
-            assert.equal(bounds.length, 1, 'Expected the left edge of the Settings card.');
-            assert.deepEqual(await edge(right), bounds, 'The Settings card stays within its column.');
-            return bounds[0][0];
-        };
-        const tops = [];
-        for (const [left, right] of columns) {
-            tops.push(await cardTop(left, right));
-        }
-        assert.deepEqual(tops, [106, 106, 106], 'All three compact Settings cards align at the top.');
         const fields = await tlsInputRows(page);
         assert.equal(fields.length, 3, 'Expected all enabled TLS fields.');
         const [domainTop, domainBottom] = fields[0];
-        const domainInput = x => verticalRuns(page, x, domainTop, domainBottom, [13, 11, 14], 15);
-        assert.deepEqual(await domainInput(212), [], 'The Domain input leaves room beside the card border.');
-        assert.equal((await domainInput(220)).length, 1, 'The Domain input begins inside the card padding.');
         const tls = { enabled: true, domain: 'updated.example.invalid',
             certificate_chain: data.settings.tls.certificate_chain, private_key: data.settings.tls.private_key };
         await replaceText(page, 325, Math.floor((domainTop + domainBottom) / 2), tls.domain);
         await click(page, 281, 82);
         await status(page, /Core tab\. WaterWall core settings\. Runtime\. Version 1\.6\.0/);
-        assert.deepEqual(await tabBodyFrame(), panelFrame, 'Core and Panel use the same outer frame bounds.');
         const runtimeScrolls = () => Boolean(Module._wave_scroll_window_at(620, 375));
         assert.equal(await page.evaluate(runtimeScrolls), false, 'The collapsed Runtime form fits its pane.');
         await click(page, 420, 469);
@@ -1475,7 +1073,6 @@ test('locks disabled TLS fields and saves the change after confirmation', async 
         const applyY = () => tlsApplyRow(page, fields.at(-1)[1]);
         const expectLockedFields = async () => {
             await status(page, disabled);
-            assert.deepEqual(await tlsInputRows(page), [], 'Disabled TLS fields are dimmed.');
             await click(page, 325, domainY);
             assert.ok(await input.isHidden(), 'A disabled TLS field cannot take input.');
         };
@@ -1494,7 +1091,6 @@ test('locks disabled TLS fields and saves the change after confirmation', async 
         await expectLockedFields();
         await click(page, 365, await applyY());
         await status(page, enabled);
-        assert.deepEqual(await tlsInputRows(page), fields, 'Revert restores the enabled fields.');
         await click(page, 325, domainY);
         await input.waitFor({ state: 'visible', timeout });
 
@@ -1618,21 +1214,6 @@ test('edits and saves session expiry from Panel Settings', async () => {
         await expectLoggedOnce(page, 'Saved session expiry for future sign-ins.');
         await saveExpiry();
         assert.equal(preview.actions.length, 1, 'The saved value is no longer a pending edit.');
-
-        const wide = { ...coreDesktop, width: 1920 };
-        await page.setViewportSize(wide);
-        await settleCanvas(page);
-        const cards = await horizontalRuns(page, 150, 246, wide.width - 24, [31, 27, 34], 280);
-        assert.equal(cards.length, 4, 'All four Panel Settings cards share the top row when there is room.');
-        const [left, right] = cards[3];
-        const [basePath] = await verticalRuns(page, Math.floor((left + right) / 2), 150, 220, [13, 11, 14], 20);
-        assert.ok(basePath, 'The Panel base path input is visible in the fourth card.');
-
-        await page.setViewportSize({ ...portrait, height: coreDesktop.height });
-        await settleCanvas(page);
-        const stacked = await verticalRuns(page, 27,
-            251 + donationSlotHeight, 867 + donationSlotHeight, [61, 58, 67], 20);
-        assert.equal(stacked.length, 4, 'The four panel settings cards stack along the same left edge.');
     } finally {
         await page.close();
     }

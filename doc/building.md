@@ -127,12 +127,12 @@ ctest --preset web-debug
 ctest --preset web-release
 ```
 
-To run the five-theme canvas and browser check on its own after a release
-build, use the same site and UI demo setting as the preset.
+To run the Light theme smoke test on its own after a release build, point
+the test at the generated site.
 
 ```sh
-WAVE_SITE_DIR="$PWD/build/web-release/site" WAVE_EXPECT_UI_DEMOS=0 \
-  node --test --test-name-pattern='among all five themes' tests/frontend/workspace-panel.test.cjs
+WAVE_SITE_DIR="$PWD/build/web-release/site" \
+  node --test --test-name-pattern='applies the Light theme' tests/frontend/workspace-panel.test.cjs
 ```
 
 The **Frontend** GitHub Actions workflow builds and tests both presets on

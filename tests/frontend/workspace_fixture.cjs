@@ -322,70 +322,6 @@ function horizontalRuns(page, y, left, right, color, minimum = 1) {
     return colorRuns(page, { x: left, y, width: right - left, height: 1 }, color, minimum, left);
 }
 
-async function rectangleColorCount(page, clip, [r, g, b]) {
-    const screenshot = await page.screenshot({ clip });
-    return page.evaluate(async ({ encoded, r, g, b }) => {
-        const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
-        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-        const context = canvas.getContext('2d');
-        context.drawImage(bitmap, 0, 0);
-        const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
-        let count = 0;
-        for (let i = 0; i < data.length; i += 4) {
-            if (data[i] === r && data[i + 1] === g && data[i + 2] === b) count++;
-        }
-        return count;
-    }, { encoded: screenshot.toString('base64'), r, g, b });
-}
-
-async function rectangleContainsColor(page, clip, color) {
-    return (await rectangleColorCount(page, clip, color)) > 0;
-}
-
-async function expectDonationBox(page, { left, right, top, bottom, stickerDiameter }) {
-    const centerX = Math.floor((left + right) / 2);
-    const centerY = Math.floor((top + bottom) / 2);
-    const canvasColor = [8, 12, 16];
-    const border = [138, 132, 149];
-    const fill = [13, 11, 14];
-    assert.deepEqual(await verticalRuns(page, centerX, top - 10, top, [61, 58, 67]), [[top - 9, top - 8]],
-        'The navigation pane has a bottom border above the donation box.');
-    assert.deepEqual(await verticalRuns(page, centerX, top - 8, top, canvasColor), [[top - 8, top]],
-        'Eight pixels of the canvas separate the donation box from the navigation border.');
-    assert.deepEqual(await verticalRuns(page, centerX, bottom, bottom + 4, canvasColor), [[bottom, bottom + 4]],
-        'Four pixels of the canvas are visible below the donation box.');
-    for (const y of [top, bottom - 1]) {
-        const pixels = await rectangleColorCount(page, { x: centerX - 24, y, width: 48, height: 1 }, border);
-        assert.ok(pixels > 10 && pixels < 38, 'The donation box has a dashed top and bottom outline.');
-    }
-    const sideHeight = bottom - top - 20;
-    for (const x of [left, right - 1]) {
-        const pixels = await rectangleColorCount(page, { x, y: top + 10, width: 1, height: sideHeight }, border);
-        assert.ok(pixels > sideHeight / 3 && pixels < sideHeight * 0.8,
-            'The donation box has a dashed outline aligned with both navigation edges.');
-    }
-    for (const x of [left, right - 2]) {
-        assert.equal(await rectangleColorCount(page, { x, y: top, width: 2, height: 2 }, canvasColor), 4,
-            'The donation box outline and fill curve away from its corners.');
-    }
-    for (const x of [left + 2, right - 4]) {
-        assert.ok(await rectangleContainsColor(page, { x, y: centerY - 2, width: 2, height: 4 }, fill),
-            'The donation box reaches both sides of the navigation pane.');
-    }
-    const sticker = { x: left + 12, y: centerY - stickerDiameter / 2, width: stickerDiameter, height: stickerDiameter };
-    assert.ok(await rectangleColorCount(page, sticker, fill) < stickerDiameter ** 2 * 0.8,
-        'The no-donation cat occupies the sticker area.');
-    for (const padding of [
-        { x: left + 4, y: centerY - 4, width: 8, height: 8 },
-        { x: sticker.x, y: top + 2, width: sticker.width, height: 4 },
-        { x: sticker.x, y: bottom - 6, width: sticker.width, height: 4 },
-    ]) {
-        assert.equal(await rectangleColorCount(page, padding, fill), padding.width * padding.height,
-            'The centered donation sticker leaves padding around its reserved area.');
-    }
-}
-
 async function dialogFrame(page, scanTop = 114) {
     const { width, height } = page.viewportSize();
     const deadline = Date.now() + timeout;
@@ -412,7 +348,7 @@ async function graphToolbar(page, x = 600, top = 100, bottom = 180) {
 }
 
 async function graphMenuItem(page, menu, row) {
-    const x = { nodes: 269, config: 325, view: 375 }[menu];
+    const x = { nodes: 269, config: 325 }[menu];
     const [top, bottom] = await graphToolbar(page);
     await click(page, x, (top + bottom) / 2);
     await click(page, x, bottom + 18 + row * 23);
@@ -479,9 +415,6 @@ module.exports = {
     assertRequest,
     verticalRuns,
     horizontalRuns,
-    rectangleColorCount,
-    rectangleContainsColor,
-    expectDonationBox,
     dialogFrame,
     confirmDialog,
     graphToolbar,

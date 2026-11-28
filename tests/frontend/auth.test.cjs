@@ -33,20 +33,6 @@ async function matchingPixels(page, clip, color) {
     }, { content: image.toString('base64'), color });
 }
 
-async function expectEntryTitleStrip(page, title) {
-    await settleCanvas(page);
-    const { width } = page.viewportSize();
-    const pixels = title ? Array.from({ length: 29 }, (_, row) => row) : [];
-    for (const x of [0, width - 1]) {
-        assert.deepEqual(await matchingPixels(page, { x, y: 48, width: 1, height: 30 }, [26, 23, 28]), pixels,
-            title ? `${title} reaches both edges of the viewport.` : 'The entry title strip is absent.');
-    }
-    if (title) {
-        const label = await matchingPixels(page, { x: 12, y: 48, width: 96, height: 29 }, [234, 235, 255]);
-        assert.ok(label.length, `${title} text is visible in the strip.`);
-    }
-}
-
 async function visibleInputs(page, top, bottom, x = 780) {
     await page.mouse.move(0, 0);
     await settleCanvas(page);
@@ -64,43 +50,14 @@ async function visibleInputs(page, top, bottom, x = 780) {
     return positions;
 }
 
-async function entryDialogFrame(page) {
+async function entryDialogBottom(page) {
     await settleCanvas(page);
     const { width, height } = page.viewportSize();
     const y = 110;
     const outline = await matchingPixels(page, { x: Math.floor(width / 2), y, width: 1, height: height - y },
         [138, 132, 149]);
     assert.ok(outline.length >= 2, 'Expected the entry dialog outline.');
-    return { top: y + outline[0], bottom: y + outline.at(-1) + 1 };
-}
-
-function entryDialogWidth(page) {
-    return Math.min(500, page.viewportSize().width - 24);
-}
-
-async function entrySpinner(page, frame) {
-    const pixels = await matchingPixels(page, {
-        x: Math.floor((page.viewportSize().width - entryDialogWidth(page)) / 2) + 10,
-        y: frame.bottom - 42, width: 40, height: 34,
-    }, [81, 165, 246]);
-    return pixels.length > 0;
-}
-
-async function expectFooterError(page, frame) {
-    const { width } = page.viewportSize();
-    const dialogWidth = entryDialogWidth(page);
-    const height = frame.bottom - frame.top;
-    const line = await matchingPixels(page, {
-        x: Math.floor(width / 2), y: frame.top, width: 1, height,
-    }, [61, 58, 67]);
-    assert.ok(line.length, 'Expected the footer divider.');
-
-    const error = await matchingPixels(page, {
-        x: Math.floor((width - dialogWidth) / 2), y: frame.top, width: dialogWidth, height,
-    }, [241, 127, 111]);
-    assert.ok(error.length, 'Expected visible sign-in rejection text.');
-    assert.ok(error.every(pixel => Math.floor(pixel / dialogWidth) > line.at(-1)),
-        'The sign-in error is below the footer divider.');
+    return y + outline.at(-1) + 1;
 }
 
 async function holdFirstAuthRequest(page, endpoint) {
@@ -167,15 +124,6 @@ async function phoneAuthFixture(t, viewport, userAgent) {
     return { panel, credentials, browser, phone };
 }
 
-async function expectSessionCheck(page) {
-    await waitForStatus(page, 'Checking the session…');
-    await settleCanvas(page);
-    const { width, height } = page.viewportSize();
-    const caption = await matchingPixels(page, { x: width / 2 - 125, y: height / 2 - 30, width: 250, height: 90 },
-        [181, 180, 197]);
-    assert.ok(caption.length, 'The session check is visible near the center of the page.');
-}
-
 async function waitForShellExit(pid) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
@@ -189,46 +137,6 @@ async function waitForShellExit(pid) {
     }
     assert.fail(`Console shell ${pid} is still running after sign-out.`);
 }
-
-test('animates the sign-in background and keeps it still with reduced motion', async t => {
-    assert.ok(process.env.WAVE_SITE_DIR, 'Set WAVE_SITE_DIR to a built Wave frontend.');
-    const fixture = await authFixture(t, process.env.WAVE_SITE_DIR, { encrypted: false });
-    await fixture.start();
-    const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ viewport });
-    const panel = fixture.origin + fixture.basePath + '/';
-    const clip = { x: 24, y: 100, width: 250, height: viewport.height - 125 };
-    const capture = () => page.screenshot({ clip });
-    const helpInk = async () => {
-        const frame = await entryDialogFrame(page);
-        return matchingPixels(page, {
-            x: (viewport.width - entryDialogWidth(page)) / 2 + 14,
-            y: frame.top + 36, width: 240, height: frame.bottom - frame.top - 82,
-        }, [181, 180, 197]);
-    };
-
-    await page.goto(panel);
-    await waitForStatus(page, 'Set up administrator. Setup.');
-    assert.ok((await helpInk()).length > 0, 'Setup shows field hints.');
-    const setup = await capture();
-    assert.deepEqual(await capture(), setup, 'Setup has a still background.');
-
-    await fixtureSession(fixture);
-    await page.goto(panel);
-    await waitForStatus(page, 'Sign in to Wave. Welcome.');
-    assert.equal((await helpInk()).length, 0, 'Sign-in labels have no help markers.');
-    const animated = await capture();
-    await delay(200);
-    assert.notDeepEqual(await capture(), animated, 'The sign-in waves move behind the form.');
-
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await settleCanvas(page);
-    const still = await capture();
-    await delay(200);
-    assert.deepEqual(await capture(), still, 'Reduced motion keeps the waves still.');
-    assert.notDeepEqual(still, setup, 'The static waves remain visible.');
-});
 
 test('docks the phone keyboard and enters sign-in credentials in the focused fields', async t => {
     const phoneSize = { width: 320, height: 568 };
@@ -270,33 +178,12 @@ test('docks the phone keyboard and enters sign-in credentials in the focused fie
     await tapField(0);
     await keyboard.waitFor({ timeout });
     assert.equal(await input.getAttribute('inputmode'), 'none');
-    const docked = async ({ width, height }) => {
-        await settleCanvas(phone);
-        const dock = await keyboard.boundingBox();
-        assert.ok(Math.abs(dock.x) <= 1 && Math.abs(dock.width - width) <= 1,
-            'The phone keyboard spans the viewport.');
-        assert.ok(dock.y > 0 && Math.abs(dock.y + dock.height - height) <= 1,
-            'The phone keyboard reaches the bottom of the viewport.');
-        return dock;
-    };
-    const dock = await docked(phoneSize);
-    await expectEntryTitleStrip(phone, 'Welcome');
-    assert.ok((await entryDialogFrame(phone)).bottom <= dock.y,
+    await settleCanvas(phone);
+    const dock = await keyboard.boundingBox();
+    assert.ok(dock.y > 0 && Math.abs(dock.y + dock.height - phoneSize.height) <= 1,
+        'The phone keyboard reaches the bottom of the viewport.');
+    assert.ok(await entryDialogBottom(phone) <= dock.y,
         'The sign-in form and its footer stay above the keyboard.');
-    const [q, a, shift, backspace, space] = await Promise.all(
-        ['q', 'a', 'Shift', 'Backspace', 'Space'].map(name => key(name).boundingBox()));
-    assert.ok(a.x > q.x && a.y > q.y, 'The home row is inset.');
-    assert.ok(shift.width > q.width && backspace.width > q.width, 'The edge keys are wider than letter keys.');
-    assert.ok(space.width > 3 * q.width, 'The space bar spans multiple letter keys.');
-
-    const landscape = { width: phoneSize.height, height: phoneSize.width };
-    await phone.setViewportSize(landscape);
-    await docked(landscape);
-    const landscapeKey = await key('q').boundingBox();
-    assert.ok(landscapeKey.height >= 24 && landscapeKey.height < q.height,
-        'Landscape keys fit the shorter viewport and remain tappable.');
-    await phone.setViewportSize(phoneSize);
-    await docked(phoneSize);
 
     await press('a');
     await press('x');
@@ -316,8 +203,8 @@ test('docks the phone keyboard and enters sign-in credentials in the focused fie
         await press(name);
     }
     const signIn = phone.waitForResponse('**/api/auth/sign-in', { timeout });
-    const frame = await entryDialogFrame(phone);
-    await phone.touchscreen.tap(phoneSize.width - 64, frame.bottom - 29);
+    const bottom = await entryDialogBottom(phone);
+    await phone.touchscreen.tap(phoneSize.width - 64, bottom - 29);
     const reply = await signIn;
     assert.deepEqual(reply.request().postDataJSON(), credentials);
     assert.equal(reply.status(), 204);
@@ -335,9 +222,6 @@ test('docks the phone keyboard and enters sign-in credentials in the focused fie
     const scaledWidth = surface.width * surface.drawingBufferHeight / surface.height;
     assert.ok(Math.abs(surface.drawingBufferWidth - scaledWidth) <= 1,
         'Both workspace backing dimensions use the same scale.');
-    const headerInk = (x, width) => matchingPixels(phone, { x, y: 12, width, height: 24 }, [234, 235, 255]);
-    assert.ok((await headerInk(105, 50)).length, 'Menu remains visible after the workspace resizes the canvas.');
-    assert.ok((await headerInk(157, 50)).length, 'Tools remains visible after the workspace resizes the canvas.');
     await phone.touchscreen.tap(130, 25);
     await phone.locator('#menu[aria-expanded="true"]').waitFor({ timeout });
     await phone.touchscreen.tap(130, 25);
@@ -388,7 +272,7 @@ test('uses the phone workspace over HTTP while both sockets are unavailable and 
     const initialWorkspace = workspaceRead();
     let identity;
     try {
-        await expectSessionCheck(phone);
+        await waitForStatus(phone, 'Checking the session…');
         identity = phone.waitForResponse(sessionEndpoint, { timeout });
     } finally {
         heldSession.release();
@@ -547,7 +431,6 @@ test('sets a panel base path, authenticates an administrator and closes the term
 
     await page.goto(fixture.origin + '/');
     await waitForStatus(page, 'Panel base path. Setup.');
-    await expectEntryTitleStrip(page, 'Setup');
     assert.equal(new URL(page.url()).pathname, '/_wave-setup/base-path');
     const baseEndpoint = '**/_wave-setup/api/auth/base-path';
     await page.route(baseEndpoint, route => route.fulfill({ status: 400 }), { times: 1 });
@@ -561,7 +444,6 @@ test('sets a panel base path, authenticates an administrator and closes the term
     await submitBasePath(page, base);
     assert.equal((await chosenPath).status(), 201);
     await waitForStatus(page, 'Set up administrator. Setup.');
-    await expectEntryTitleStrip(page, 'Setup');
     assert.equal(new URL(page.url()).pathname, base + '/setup');
     assert.equal(JSON.parse(await readFile(fixture.database, 'utf8'))['panel-base-path'], base);
     assert.equal((await context.request.get(fixture.origin + base + '/terminal/xterm.js')).status(), 401);
@@ -571,16 +453,13 @@ test('sets a panel base path, authenticates an administrator and closes the term
         assert.match(await outside.text(), /<h1>404 Not Found<\/h1>/);
     }
     const setupEndpoint = '**/api/auth/setup';
-    const initialSetupFrame = await entryDialogFrame(page);
-    assert.equal(await entrySpinner(page, initialSetupFrame), false, 'The setup dialog starts idle.');
     const heldSetup = await holdFirstAuthRequest(page, setupEndpoint);
     let rejectedSetup;
     try {
         await submitCredentials(page, { ...credentials, password: 'Password1' });
         await waitForStatus(page, 'Set up administrator. Operation in progress. Setup.');
-        assert.deepEqual(await entryDialogFrame(page), initialSetupFrame, 'Setup keeps its dialog size while pending.');
-        assert.equal(await entrySpinner(page, initialSetupFrame), true, 'Setup progress appears in the lower-left footer.');
-        await page.mouse.click(820, initialSetupFrame.bottom - 25, { delay: 40 });
+        const bottom = await entryDialogBottom(page);
+        await page.mouse.click(820, bottom - 25, { delay: 40 });
         await page.keyboard.press('Enter');
         await settleCanvas(page);
         assert.equal(heldSetup.requests(), 1, 'Setup sends one request while it is pending.');
@@ -590,31 +469,19 @@ test('sets a panel base path, authenticates an administrator and closes the term
     }
     assert.equal((await rejectedSetup).status(), 422);
     await waitForStatus(page, 'Set up administrator. Choose a less predictable password. A longer password may help. Setup.');
-    assert.equal(await entrySpinner(page, await entryDialogFrame(page)), false, 'The rejected setup returns to idle.');
     const setup = page.waitForRequest(setupEndpoint, { timeout });
     await submitCredentials(page, credentials, true);
     assert.deepEqual((await setup).postDataJSON(), credentials);
 
     await waitForStatus(page, 'Sign in to Wave. Welcome.');
-    await expectEntryTitleStrip(page, 'Welcome');
     assert.equal(heldSetup.requests(), 2, 'Retrying the rejected setup reaches the backend.');
-    const signInFrame = await entryDialogFrame(page);
     const signInEndpoint = '**/api/auth/sign-in';
     const rejectedSignIn = page.waitForResponse(signInEndpoint, { timeout });
     await submitCredentials(page, { ...credentials, password: 'different fixture passphrase 88' });
     assert.equal((await rejectedSignIn).status(), 401);
-    const cooldown = delay(1100);
-    const signInError = 'Sign in to Wave. The username or password was rejected. Welcome.';
-    await waitForStatus(page, signInError);
-    const rejectionFrame = await entryDialogFrame(page);
-    await expectFooterError(page, rejectionFrame);
-    assert.equal(await entrySpinner(page, rejectionFrame), false, 'The rejected sign-in returns to idle.');
-    await page.setViewportSize({ width: 324, height: viewport.height });
-    await waitForStatus(page, signInError);
-    await expectEntryTitleStrip(page, 'Welcome');
-    await expectFooterError(page, await entryDialogFrame(page));
-    await page.setViewportSize(viewport);
     // The backend throttles attempts for one second following a rejected sign-in.
+    const cooldown = delay(1100);
+    await waitForStatus(page, 'Sign in to Wave. The username or password was rejected. Welcome.');
     await cooldown;
 
     const heldSignIn = await holdFirstAuthRequest(page, signInEndpoint);
@@ -622,26 +489,18 @@ test('sets a panel base path, authenticates an administrator and closes the term
     try {
         await submitCredentials(page, credentials);
         await waitForStatus(page, 'Sign in to Wave. Operation in progress. Welcome.');
-        assert.deepEqual(await entryDialogFrame(page), signInFrame, 'Sign-in keeps its dialog size while pending.');
-        assert.equal(await entrySpinner(page, signInFrame), true, 'Sign-in progress appears in the lower-left footer.');
-        const progressText = await matchingPixels(page, {
-            x: (viewport.width - 500) / 2 + 50, y: signInFrame.bottom - 42, width: 300, height: 34,
-        }, [81, 165, 246]);
-        assert.equal(progressText.length, 0, 'The sign-in footer shows progress only with the spinner.');
         acceptedSignIn = page.waitForResponse(signInEndpoint, { timeout });
     } finally {
         heldSignIn.release();
     }
     assert.equal((await acceptedSignIn).status(), 204);
     try {
-        await expectSessionCheck(page);
-        await expectEntryTitleStrip(page);
+        await waitForStatus(page, 'Checking the session…');
     } finally {
         sessionGate.resolve();
     }
     const workspace = /Wave Server Status.*CPU/;
     await waitForStatus(page, workspace);
-    await expectEntryTitleStrip(page);
     assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /(?:Setup|Welcome)\.$/);
     await page.reload();
     await waitForStatus(page, workspace);

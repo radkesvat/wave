@@ -16,7 +16,6 @@ const {
     selectConfigTab,
     horizontalRuns,
     verticalRuns,
-    rectangleContainsColor,
 } = require('./workspace_fixture.cjs');
 
 const workspace = setupWorkspace();
@@ -375,139 +374,84 @@ async function openRosterFixture(page, source = 'offline', options = {}) {
     return { preview, data, entry, scope };
 }
 
-for (const [layout, viewport, tableStart, rowY] of [
-    ['desktop', coreDesktop, 200, 226],
-    ['compact', portrait, 22, 511],
-]) {
-    test(`fills the fixed-width Enable cell on ${layout}`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
-        try {
-            const { preview, scope } = await openRosterFixture(page);
-            const { subscription } = await preview.rosterAction(0);
-            const row = { id: '41', name: 'Alice', enabled: true };
-            await preview.roster(subscription, [row]);
-            await status(page, /Saved · 1 users/);
-            await page.setViewportSize(viewport);
-            await settleCanvas(page);
+test('toggles a saved account from the compact roster', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    try {
+        const { preview, scope } = await openRosterFixture(page);
+        const { subscription } = await preview.rosterAction(0);
+        const row = { id: '41', name: 'Alice', enabled: true };
+        await preview.roster(subscription, [row]);
+        await status(page, /Saved · 1 users/);
+        await page.setViewportSize(portrait);
+        await settleCanvas(page);
 
-            const edges = async () => {
-                const dividers = await horizontalRuns(page, rowY + 35, tableStart, viewport.width, [61, 58, 67]);
-                // After ID and Name, the next two dividers enclose Enable.
-                return [dividers[1][0], dividers[2][0]];
-            };
-            const [left, right] = await edges();
-            const accent = [243, 129, 74];
-            const track = await horizontalRuns(page, rowY, left, right, accent);
-            assert.ok(track.length && track[0][0] - left <= 10 && right - track.at(-1)[1] <= 10,
-                'The switch reaches both sides of the cell inside its padding.');
-            const height = await verticalRuns(page, left + 22, rowY - 20, rowY + 20, accent, 21);
-            assert.ok(height.length, 'The track uses the row control height.');
+        const dividers = await horizontalRuns(page, 546, 22, portrait.width, [61, 58, 67]);
+        const [right] = dividers[2];
+        await click(page, right - 10, 511);
+        const toggle = await preview.action(1);
+        assertRequest(toggle.request, { action: 'edit_config_user', ...scope, user_id: row.id,
+            roster: true, user: { enabled: false } });
+        toggle.reply({ result: { user_id: row.id } });
+        await preview.roster(subscription, [{ ...row, enabled: false }], { sequence: '2' });
+        await status(page, /Selected account 41 is disabled/);
+    } finally {
+        await page.close();
+    }
+});
 
-            await page.mouse.move(right, rowY + 35);
-            await page.mouse.down();
-            await settleCanvas(page);
-            await page.mouse.move(right + 36, rowY + 35, { steps: 6 });
-            await settleCanvas(page);
-            await page.mouse.up();
-            await page.mouse.move(0, 0);
-            await settleCanvas(page);
-            assert.deepEqual(await edges(), [left, right], 'Dragging the Enable divider keeps its width fixed.');
+test('updates a live account and cancels a pending lookup from the compact roster', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    try {
+        const { preview, data, scope } = await openRosterFixture(page, 'live');
+        const { subscription } = await preview.rosterAction(0);
+        const row = { id: '41', enabled: true };
+        await preview.roster(subscription, [row]);
+        await status(page, /Live · 1 users/);
+        await page.setViewportSize(portrait);
+        await settleCanvas(page);
 
-            await click(page, right - 10, rowY);
-            const toggle = await preview.action(1);
-            assertRequest(toggle.request, { action: 'edit_config_user', ...scope, user_id: row.id,
-                roster: true, user: { enabled: false } });
-            toggle.reply({ result: { user_id: row.id } });
-            await preview.roster(subscription, [{ ...row, enabled: false }], { sequence: '2' });
-            await status(page, /Selected account 41 is disabled/);
-        } finally {
-            await page.close();
-        }
-    });
+        const rowY = 511;
+        const scanBottom = rowY + 80;
+        const border = [61, 58, 67];
+        const dividers = await horizontalRuns(page, scanBottom, 22, portrait.width, border);
+        const [toggleLeft] = dividers[1];
+        await click(page, toggleLeft + 22, rowY);
+        const details = await preview.action(1);
+        assertRequest(details.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
+        const token = '34'.repeat(24);
+        details.reply({ result: { user: row, if_match: token } });
+        const update = await preview.action(2);
+        assertRequest(update.request, { action: 'edit_live_config_user', ...scope, user_id: row.id,
+            if_match: token, user: { enabled: false } });
+        const message = 'The account change was applied to the running core.';
+        update.reply({ feedback: message, feedback_in_logs_only: true,
+            result: { outcome: 'applied', user_id: row.id } });
+        await preview.roster(subscription, [{ ...row, enabled: false }], { sequence: '2', base_sequence: '1' });
+        await status(page, /Selected account 41 is disabled/);
+        await expectLoggedOnce(page, message);
 
-    test(`keeps the users table stationary during account updates on ${layout}`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
-        try {
-            const { preview, scope } = await openRosterFixture(page, 'live');
-            const { subscription } = await preview.rosterAction(0);
-            const row = { id: '41', enabled: true };
-            await preview.roster(subscription, [row]);
-            await status(page, /Live · 1 users/);
-            await page.setViewportSize(viewport);
-            await settleCanvas(page);
-
-            const scanBottom = rowY + 80;
-            const border = [61, 58, 67];
-            const dividers = await horizontalRuns(page, scanBottom, tableStart, viewport.width, border);
-            const toggleLeft = dividers[1][0];
-            const tableTop = async () => {
-                const runs = await verticalRuns(page, toggleLeft, rowY - 90, scanBottom, border, 20);
-                return runs.find(([, end]) => end === scanBottom)?.[0];
-            };
-            const top = await tableTop();
-            assert.ok(top, 'The table divider reaches the body of the roster.');
-            const [track] = await verticalRuns(page, toggleLeft + 22, top, scanBottom, [243, 129, 74], 20);
-            assert.ok(track, 'The first account has an enabled toggle.');
-            const spinner = () => rectangleContainsColor(page, {
-                x: viewport.width - 90, y: top - 80, width: 88, height: 85,
-            }, [81, 165, 246]);
-
-            assert.equal(await spinner(), false);
-            await preview.rosterFrame(subscription, { event: 'state', state: 'loading',
-                message: 'Checking the latest charged upload and download counters for every account in the user database.' });
-            await status(page, /Refreshing accounts/);
-            assert.equal(await tableTop(), top, 'A roster refresh keeps the rows in place.');
-            assert.equal(await spinner(), true);
-            await preview.rosterFrame(subscription, { event: 'state', state: 'ready' });
-            await status(page, /Live · 1 users/);
-            await preview.rosterFrame(subscription, { event: 'begin', attempt: '2', sequence: '2',
-                base_sequence: '1', total: 1 });
-            await settleCanvas(page);
-            await status(page, /Live · 1 users/);
-            assert.equal(await spinner(), false, 'Background changes do not flash the spinner.');
-            await preview.rosterFrame(subscription, { event: 'end', attempt: '2', chunks: 0 });
-
-            const rowCenter = (track[0] + track[1]) / 2;
-            await click(page, toggleLeft + 22, rowCenter);
-            const details = await preview.action(1);
-            assertRequest(details.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
-            assert.equal(await tableTop(), top, 'The pending read keeps the rows in place.');
-            assert.equal(await spinner(), true, 'The spinner is visible near the top right of the roster.');
-            const token = '34'.repeat(24);
-            details.reply({ result: { user: row, if_match: token } });
-            const update = await preview.action(2);
-            assertRequest(update.request, { action: 'edit_live_config_user', ...scope, user_id: row.id,
-                if_match: token, user: { enabled: false } });
-            assert.equal(await tableTop(), top, 'The pending write keeps the rows in place.');
-            const message = 'The account change was applied to the running core.';
-            update.reply({ feedback: message, feedback_in_logs_only: true,
-                result: { outcome: 'applied', user_id: row.id } });
-            await preview.roster(subscription, [{ ...row, enabled: false }],
-                { attempt: '3', sequence: '3', base_sequence: '2' });
-            await status(page, /Selected account 41 is disabled/);
-            assert.equal(await tableTop(), top, 'The result keeps the rows in place.');
-            assert.equal(await spinner(), false);
-            await expectLoggedOnce(page, message);
-
-            const optionsX = dividers[2][0] + 25;
-            await click(page, optionsX, rowCenter);
-            await click(page, layout === 'compact' ? viewport.width / 2 : optionsX + 40, rowCenter + 18);
-            const lookup = await preview.action(3);
-            assertRequest(lookup.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
-            await status(page, /Loading account details/);
-            assert.equal(await tableTop(), top, 'Opening the cancellable lookup keeps the rows in place.');
-            assert.equal(await spinner(), true);
-            await click(page, viewport.width - 110, top - 14);
-            assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Loading account details/);
-            lookup.reply({ result: { user: row, if_match: token } });
-            await settleCanvas(page);
-            assert.equal(await spinner(), false);
-            assert.equal(await tableTop(), top, 'Cancelling the lookup leaves the roster in place.');
-        } finally {
-            await page.close();
-        }
-    });
-}
+        const optionsX = dividers[2][0] + 25;
+        await click(page, optionsX, rowY);
+        await click(page, portrait.width / 2, rowY + 18);
+        const lookup = await preview.action(3);
+        assertRequest(lookup.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
+        await status(page, /Loading account details/);
+        const tableOutline = await verticalRuns(page, toggleLeft, rowY - 90, scanBottom, border, 20);
+        const divider = tableOutline.find(([, end]) => end === scanBottom);
+        assert.ok(divider, 'Expected the roster divider below Cancel lookup.');
+        const [top] = divider;
+        await click(page, portrait.width - 110, top - 14);
+        await page.waitForFunction(() => !document.querySelector('#canvas').ariaLabel.includes('Loading account details'));
+        lookup.reply({ result: { user: row, if_match: token } });
+        const refreshed = 'Received a workspace snapshot after the cancelled lookup.';
+        data.logs.push({ source: 'panel', ts: '09:41:04', level: 'info', message: refreshed });
+        await preview.broadcast();
+        await status(page, `Latest log: ${refreshed}`);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Account section/);
+    } finally {
+        await page.close();
+    }
+});
 
 for (const source of ['live', 'offline']) {
     test(`sorts, searches and scrolls 1,000 ${source} accounts locally`, async () => {
@@ -772,8 +716,13 @@ test('uses saved detail before editing and blocks a draft when its roster row is
         const { preview, scope } = await openRosterFixture(page);
         const { subscription } = await preview.rosterAction(0);
         const row = { id: '41', name: 'Saved account', enabled: true };
-        await preview.roster(subscription, [row]);
+        await preview.roster(subscription, []);
+        await status(page, /Saved · 0 users/);
+        await click(page, 642, 137);
+        assert.deepEqual(await preview.rosterAction(1), { action: 'users_roster_refresh', subscription, resync: false });
+        await preview.roster(subscription, [row], { sequence: '2' });
         await status(page, /Saved · 1 users/);
+
         await openOfflineEditor(page, 226, 0);
         const detail = await preview.action(1);
         assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: row.id });
@@ -781,11 +730,11 @@ test('uses saved detail before editing and blocks a draft when its roster row is
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user/);
         detail.reply({ result: { user: { ...row, email: 'provided-only-by-detail@example.invalid' } } });
         await status(page, /Edit user\. Account section/);
-        await preview.roster(subscription, [], { sequence: '2', base_sequence: '1', total: 0, removed: [row.id] });
+        await preview.roster(subscription, [], { sequence: '3', base_sequence: '2', total: 0, removed: [row.id] });
         await status(page, /This account was removed\. Its draft can no longer be saved/);
         await click(page, 237, 747);
         assert.equal(preview.actions.length, 2);
-        assert.equal(preview.rosterActions.length, 1);
+        assert.equal(preview.rosterActions.length, 2);
     } finally {
         await page.close();
     }

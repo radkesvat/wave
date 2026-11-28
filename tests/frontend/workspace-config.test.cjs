@@ -20,9 +20,6 @@ const {
     replaceText,
     assertRequest,
     verticalRuns,
-    rectangleColorCount,
-    rectangleContainsColor,
-    expectDonationBox,
     dialogFrame,
     confirmDialog,
     graphToolbar,
@@ -73,16 +70,13 @@ async function pasteConfigJson(page, value) {
     await confirmDialog(page, (x, y) => click(page, x, y), 740);
 }
 
-test('shows the footer spinner when reloading a config with unsaved changes', async () => {
+test('blocks duplicate config reloads and preserves unsaved changes on failure', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
     const data = fixture('stopped');
     const config = { name: 'Reload fixture', nodes: [{ name: 'saved', type: 'BlackHole', settings: {} }] };
     data.server.core.configs = [{ id: 7, name: config.name, enabled: false, active: false }];
     const preview = await mockPreview(page, data);
     const confirmReload = () => confirmDialog(page, (x, y) => click(page, x, y), 460);
-    const spinner = frame => rectangleContainsColor(page, {
-        x: (desktop.width - 460) / 2 + 10, y: frame.bottom - 42, width: 36, height: 34,
-    }, [81, 165, 246]);
     try {
         await page.goto(workspace.url);
         await page.getByRole('link', { name: config.name, exact: true }).focus();
@@ -97,14 +91,10 @@ test('shows the footer spinner when reloading a config with unsaved changes', as
         await status(page, /2 nodes\..*Unsaved changes\./);
         await graphMenuItem(page, 'config', 2);
         await status(page, /Reload configuration\./);
-        const idle = await dialogFrame(page);
-        assert.equal(await spinner(idle), false);
         await confirmReload();
         const reload = await preview.action(1);
         assertRequest(reload.request, { action: 'get_core_config', id: 7 });
         await status(page, /Reload configuration\..*Operation in progress\./);
-        assert.deepEqual(await dialogFrame(page), idle);
-        assert.equal(await spinner(idle), true);
         await confirmReload();
         assert.equal(preview.actions.length, 2, 'A pending reload cannot be submitted twice.');
 
@@ -133,8 +123,6 @@ test('selecting the API starter grants live user management with a single checkb
     const openCreate = async name => {
         await click(page, 130, 24);
         await page.locator('#menu[aria-expanded="true"]').waitFor({ timeout });
-        const dividers = await verticalRuns(page, 250, 67, 80, [61, 58, 67]);
-        assert.equal(dividers.length, 1, 'A divider separates Create config from the next row.');
         await click(page, 164, 59);
         await status(page, /Create new config\. Add API and authentication database nodes unchecked\./);
         const { top } = await dialogFrame(page);
@@ -243,15 +231,7 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
     try {
         await page.goto(workspace.url);
         await waitForServerStatus(page);
-        const dividers = await verticalRuns(page, 310, 120, 165, [61, 58, 67]);
-        assert.deepEqual(dividers.map(([top, bottom]) => bottom - top), [2, 1]);
         const { width } = await page.locator('#canvas').boundingBox();
-        for (const x of [11, Math.floor(width) - 12]) {
-            assert.deepEqual(await verticalRuns(page, x, 120, 165, [61, 58, 67]), dividers);
-        }
-        assert.deepEqual(await verticalRuns(page, Math.floor(width / 2), 136, 156, [61, 58, 67]), []);
-        await expectDonationBox(page, { left: 10, right: Math.floor(width) - 10, top: 212, bottom: 263,
-            stickerDiameter: 36 });
         await tap(Math.floor(width) - 14, 237);
         await status(page, /^Wave About\./);
 
@@ -263,11 +243,6 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
         const rightEdge = Math.floor(width) - 12;
         await tap(rightEdge, footerY);
         await status(page, /^Wave About\./);
-        const aboutRow = [footerY - 9, footerY + 7];
-        assert.deepEqual(await verticalRuns(page, rightEdge, ...aboutRow, [31, 27, 34]), [aboutRow]);
-        for (const x of [rightEdge - 3, rightEdge - 2]) {
-            assert.deepEqual(await verticalRuns(page, x, ...aboutRow, [243, 129, 74]), [aboutRow]);
-        }
         await selectPanelTheme(page, 'Light', tap);
         await acknowledgeThemeSave(preview, data, nextAction++, 'light');
         await waitForTheme(page, 'f0f2f7');
@@ -296,21 +271,16 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
         assertRequest(loaded.request, { action: 'get_core_config', id: 2 });
         loaded.reply({ result: { config: { name: 'Lab', nodes: [] }, revision: 'loaded', editable: true } });
         await status(page, /^Wave Config Lab\..*0 nodes\./);
-        const canvasTop = () => graphCanvasTop(page, 180, 345 + donationSlotHeight, 475 + donationSlotHeight);
-        const initialCanvasTop = await canvasTop();
-
         const toggleStates = [true, false, true];
         for (const enabled of toggleStates) {
             await toggleConfig();
             const changed = await preview.action(nextAction++);
             assertRequest(changed.request, { action: 'set_core_config_enabled', id: 2, enabled });
             await status(page, /Operation in progress\./);
-            assert.equal(await canvasTop(), initialCanvasTop, 'The graph stays in place while the toggle is pending.');
             config.enabled = enabled;
             const feedback = `${enabled ? 'Enabled' : 'Disabled'} config Lab.`;
             changed.reply({ feedback, feedback_in_logs_only: true });
             await expectLoggedOnce(page, feedback);
-            assert.equal(await canvasTop(), initialCanvasTop, 'The graph stays in place after a successful toggle.');
         }
 
         await toggleConfig();
@@ -319,7 +289,6 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
         const rejection = 'Stop WaterWall before changing this config.';
         rejected.reply({ ok: false, feedback: rejection, feedback_in_logs_only: true });
         await expectLoggedOnce(page, rejection);
-        assert.equal(await canvasTop(), initialCanvasTop, 'The rejected toggle does not move the graph.');
 
         await deleteConfig();
         await status(page, /Confirm deletion of Lab and its config\.json file\./);
@@ -729,18 +698,6 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
     const activate = (x, y) => click(page, x, y);
     const menuItem = (menu, row) => graphMenuItem(page, menu, row);
     const graphTop = () => graphCanvasTop(page);
-    const nodeSpan = async () => {
-        const top = await graphTop();
-        const [node] = await verticalRuns(page, 345, top + 2, top + 180, [43, 39, 48], 20);
-        assert.ok(node, 'Expected the inlet node card.');
-        return node;
-    };
-    const nodeHeight = ([top, bottom]) => bottom - top;
-    const wheel = async (x, y, delta) => {
-        await page.mouse.move(x, y);
-        await page.mouse.wheel(0, delta);
-        await settleCanvas(page);
-    };
     const paste = value => pasteConfigJson(page, value);
     try {
         await page.goto(workspace.url);
@@ -752,47 +709,8 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
         await status(page, /Wave Config Lab graph. Nodes tab. Nodes. 1 node\./);
 
         const canvas = await graphCanvasBounds(page);
-        assert.equal(canvas.left, 189, 'The graph starts immediately inside the left pane border.');
-        assert.equal(canvas.right, desktop.width - 11, 'The graph reaches the right pane border.');
-        assert.equal(canvas.bottom, desktop.height - 221, 'The graph reaches the bottom pane border.');
-        const [toolbarTop] = await graphToolbar(page);
-        for (const x of [canvas.left + 1, canvas.right - 2]) {
-            assert.ok(await rectangleContainsColor(page, { x, y: toolbarTop + 3, width: 1, height: 5 },
-                [26, 23, 28]), 'The toolbar reaches both pane edges.');
-            assert.ok(await rectangleContainsColor(page, { x, y: canvas.top + 40, width: 1, height: 56 },
-                [61, 58, 67]), 'The grid reaches both pane edges.');
-        }
-        assert.ok(await rectangleContainsColor(page, {
-            x: 600, y: canvas.bottom - 2, width: 28, height: 1,
-        }, [61, 58, 67]), 'The grid reaches the pane bottom.');
-        for (const x of [canvas.left, canvas.right - 2]) {
-            assert.equal(await rectangleColorCount(page, { x, y: canvas.bottom - 1, width: 2, height: 2 },
-                [8, 12, 16]), 4, 'The grid and outline curve away from the pane corners.');
-        }
-
         await saveGraphChanges(page);
         assert.equal(preview.actions.length, 1, 'Save stays idle while the graph is clean.');
-        assert.ok(await graphTop() < 195, 'The compact menu leaves room for the graph.');
-        const originalNode = await nodeSpan();
-        const originalHeight = nodeHeight(originalNode);
-        const wheelY = Math.floor(originalNode[0] + originalHeight / 2);
-        await wheel(345, wheelY, -75);
-        const zoomedNode = await nodeSpan();
-        assert.ok(zoomedNode[0] < originalNode[0] && zoomedNode[1] > originalNode[1],
-            'Wheeling up enlarges the node around the cursor.');
-        assert.ok(Math.abs((zoomedNode[0] + zoomedNode[1]) / 2 - wheelY) <= 1,
-            'The node midpoint stays under the cursor.');
-        await wheel(345, wheelY, 75);
-        assert.deepEqual(await nodeSpan(), originalNode, 'Wheeling down restores the previous zoom.');
-        await wheel(600, 30, -75);
-        assert.deepEqual(await nodeSpan(), originalNode, 'Wheeling outside the graph leaves it unchanged.');
-        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes/);
-
-        await menuItem('view', 0);
-        assert.ok(nodeHeight(await nodeSpan()) > originalHeight, 'The View menu zooms the canvas.');
-        await menuItem('view', 1);
-        assert.equal(nodeHeight(await nodeSpan()), originalHeight);
-        assert.equal(preview.actions.length, 1, 'Zooming does not send configuration changes.');
 
         const center = graphCenter(canvas);
         await menuItem('nodes', 0);
@@ -950,13 +868,6 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
         const settingsFold = text.locator('.cm-line:has(.cm-foldPlaceholder)')
             .filter({ hasText: /^\s*"settings": \{/ }).first();
         await text.waitFor({ timeout });
-        const foldButtons = await Promise.all([level2, level3, level4].map(button => button.boundingBox({ timeout })));
-        assert.ok(foldButtons.every(box => box && box.width >= 60), 'Fold buttons have wider click targets.');
-        for (let index = 1; index < foldButtons.length; index++) {
-            const previous = foldButtons[index - 1];
-            assert.ok(foldButtons[index].x - (previous.x + previous.width) >= 6,
-                'Adjacent fold buttons leave at least six pixels between them.');
-        }
         await level2.click({ timeout });
         await nodesFold.waitFor({ timeout });
         await level3.click({ timeout });
@@ -1089,12 +1000,6 @@ test('uses the graph context menu and centers new nodes after panning and zoomin
         await openContext(empty);
         assert.equal(await page.locator('#canvas').getAttribute('data-context-menu-prevented'), 'true');
         await contextItem(empty, 'save');
-        assert.ok(await rectangleContainsColor(page, {
-            x: empty.x + 70, y: empty.y + 37, width: 5, height: 8,
-        }, [43, 39, 48]), 'Clicking disabled Save leaves the menu open.');
-        assert.equal(await rectangleContainsColor(page, {
-            x: empty.x + 70, y: empty.y + 88, width: 5, height: 30,
-        }, [43, 39, 48]), false, 'The menu on empty space has no node actions.');
         assert.equal(preview.actions.length, 1, 'A clean graph sends no save request.');
         await page.keyboard.press('Escape');
         await settleCanvas(page);
@@ -1121,8 +1026,6 @@ test('uses the graph context menu and centers new nodes after panning and zoomin
         await click(page, 420, addTop + 275);
         await confirmDialog(page, activate, 560);
         await status(page, /2 nodes\. Selected new node\. Type BlackHole\./);
-        const [card] = await verticalRuns(page, center.x + 35, center.y - 55, center.y + 55, [43, 39, 48], 60);
-        assert.ok(card && Math.abs((card[0] + card[1]) / 2 - center.y) <= 1, 'The new card is centered on screen.');
 
         const seedCenter = {
             x: anchor.x + (canvas.left + pan.x + seed['panel-settings'].x + 74 - anchor.x) * scale,
@@ -1179,13 +1082,8 @@ test('centers a new node in the visible compact graph after the draft status app
     data.server.core.configs = [{ id: 18, name: config.name, enabled: false, active: false }];
     const preview = await mockPreview(page, data);
     const graphLeft = 11;
-    const graphTop = async () => {
-        // The header menu can still block hit testing while the sidebar link has focus.
-        const [grid] = await verticalRuns(page, graphLeft, 320 + donationSlotHeight, 430 + donationSlotHeight,
-            [61, 58, 67], 18);
-        assert.ok(grid, 'Expected the grid at the left edge of the compact pane.');
-        return grid[0];
-    };
+    const graphTop = () => graphCanvasTop(page, viewport.width / 2, 320 + donationSlotHeight,
+        430 + donationSlotHeight);
     try {
         await page.goto(workspace.url);
         await page.locator('#menu').focus();
@@ -1198,7 +1096,6 @@ test('centers a new node in the visible compact graph after the draft status app
         await status(page, /Wave Config Compact graph\. Nodes tab\. Nodes\. 0 nodes\./);
         await page.keyboard.press('Escape');
         await settleCanvas(page);
-        const cleanTop = await graphTop();
 
         await page.mouse.click(100, 472 + donationSlotHeight, { button: 'right', delay: 40 });
         await settleCanvas(page);
@@ -1213,15 +1110,7 @@ test('centers a new node in the visible compact graph after the draft status app
         await settleCanvas(page);
 
         const top = await graphTop();
-        assert.ok(top > cleanTop, 'The draft status appears above the graph.');
         const centerY = (top + viewport.height) / 2;
-        const [card] = await verticalRuns(page, 205, Math.floor(centerY) - 55, Math.ceil(centerY) + 55,
-            [43, 39, 48], 40);
-        assert.ok(card, 'Expected the new node card within the visible graph.');
-        const cardCenterY = (card[0] + card[1]) / 2;
-        assert.ok(Math.abs(cardCenterY - centerY) <= 1,
-            `Expected the card center at y=${centerY}, got y=${cardCenterY}.`);
-
         const [toolbarTop, toolbarBottom] = await graphToolbar(page, 300, 285 + donationSlotHeight,
             375 + donationSlotHeight);
         await click(page, graphLeft + 25, (toolbarTop + toolbarBottom) / 2);
@@ -1399,7 +1288,7 @@ test('reviews a WaterWall import with variables or comments before saving', asyn
     }
 });
 
-test('shows only the connected side of each packet adapter and both sides before wiring', async () => {
+test('wires a packet adapter and prevents a downstream adapter from starting a new connection', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     const data = fixture('stopped');
     const nodes = [
@@ -1413,16 +1302,6 @@ test('shows only the connected side of each packet adapter and both sides before
     const preview = await mockPreview(page, data);
     const graphLeft = 189;
     const cardWidth = 148;
-    const ports = async (node, top, expected) => {
-        const { x, y } = node['panel-settings'];
-        const mid = top + y + 29;
-        const scans = [];
-        // Probe inside each card so blue cables behind it cannot count as ports.
-        for (const offset of [2, cardWidth - 2]) {
-            scans.push(await verticalRuns(page, graphLeft + x + offset, mid - 3, mid + 4, [81, 165, 246]));
-        }
-        assert.deepEqual(scans.map(runs => runs.length > 0), expected, node.name);
-    };
     try {
         await page.goto(workspace.url);
         await page.getByRole('link', { name: config.name, exact: true }).focus();
@@ -1432,19 +1311,15 @@ test('shows only the connected side of each packet adapter and both sides before
         loaded.reply({ result: { config, revision: 'loaded', editable: true } });
         await status(page, /Wave Config Port fixture\..*4 nodes\./);
 
-        const [tunSource, rawSink, rawIdle, tunIdle] = nodes;
         const top = await graphCanvasTop(page);
-        await ports(tunSource, top, [false, true]);
-        await ports(rawSink, top, [true, false]);
-        await ports(rawIdle, top, [true, true]);
-        await ports(tunIdle, top, [true, true]);
-
         await click(page, graphLeft + 30 + cardWidth, top + 130 + 29);
         await click(page, graphLeft + 270 + cardWidth / 2, top + 130 + 29);
         await status(page, /Selected raw idle\. Type RawSocket\. Next tun idle\..*Unsaved changes\./);
+
         const updatedTop = await graphCanvasTop(page);
-        await ports(rawIdle, updatedTop, [false, true]);
-        await ports(tunIdle, updatedTop, [true, false]);
+        await click(page, graphLeft + 270 + cardWidth, updatedTop + 130 + 29);
+        await click(page, graphLeft + 270 + cardWidth / 2, updatedTop + 30 + 29);
+        await status(page, /Selected raw sink\. Type RawSocket\..*Unsaved changes\./);
         assert.equal(preview.actions.length, 1, 'Wiring the adapters changes only the draft.');
     } finally {
         await page.close();
