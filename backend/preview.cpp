@@ -71,7 +71,7 @@ constexpr std::size_t max_live_user_request_bytes = 32 * 1024 + 2048;
 
 bool send_workspace_snapshot(httplib::ws::WebSocket& socket, const std::string& payload, bool accepts_brotli)
 {
-    constexpr std::size_t min_compressed_snapshot_bytes = 16 * 1024;
+    constexpr std::size_t min_compressed_snapshot_bytes = 1024;
     if (!accepts_brotli || payload.size() < min_compressed_snapshot_bytes || payload.size() > max_snapshot_bytes) {
         return socket.send(payload);
     }

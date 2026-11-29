@@ -319,7 +319,7 @@ AuthenticationServer user lists are sent in the `result` of the requesting
 browser's reply.
 
 Wave's WebAssembly client opts into Brotli with `?snapshot_encoding=br`.
-Initial and background snapshots at least 16 KiB can use a binary message
+Initial and background snapshots at least 1 KiB can use a binary message
 if compression saves bytes. The first four bytes are the uncompressed
 length in network byte order, followed by the Brotli data. The decoder in
 WebAssembly checks the output length against the 16 MiB snapshot limit

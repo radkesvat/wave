@@ -910,12 +910,12 @@ test('sends the selected schematic only in the first authenticated workspace sna
     assert.deepEqual((await connectPreview(t, fixture.origin, session)).schematic, bundled);
 });
 
-test('compresses large workspace snapshots for clients that opt into Brotli', async t => {
+test('compresses initial and recurring workspace snapshots for clients that opt into Brotli', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     await fixture.start();
     const route = '/ws/workspace';
     const optIn = '?snapshot_encoding=br';
-    const compressionThreshold = 16 * 1024;
+    const compressionThreshold = 1024;
     assert.equal(await websocketStatus(fixture.origin, fixture.basePath + route + optIn), 401);
     const session = await fixtureSession(fixture);
     const nextSnapshot = async (socket, matches = () => true) => {
@@ -948,12 +948,12 @@ test('compresses large workspace snapshots for clients that opt into Brotli', as
     assert.equal(snapshot.users_roster, true);
     assert.deepEqual(snapshot.schematic, plain.frame.schematic);
 
-    const small = await nextSnapshot(socket);
-    assert.equal(typeof small.data, 'string');
-    assert.ok(small.bytes < compressionThreshold);
-    assert.equal(small.frame.schematic, undefined);
+    const recurring = await nextSnapshot(socket);
+    assert.ok(recurring.data instanceof ArrayBuffer);
+    assert.ok(recurring.bytes >= compressionThreshold && recurring.bytes < 16 * 1024);
+    assert.equal(recurring.frame.schematic, undefined);
 
-    // Fill the settings budget so future snapshots exceed the compression threshold without the schematic.
+    // Exercise background updates and action replies with a large settings payload.
     const domains = Array.from({ length: 510 }, (_, i) => `node-${String(i).padStart(3, '0')}.snapshot.example.com`);
     const settings = { dns: { domains } };
     const [update] = await Promise.all([
@@ -962,7 +962,7 @@ test('compresses large workspace snapshots for clients that opt into Brotli', as
             .then(reply => assert.equal(reply.ok, true, reply.feedback)),
     ]);
     assert.ok(update.data instanceof ArrayBuffer);
-    assert.ok(update.bytes >= compressionThreshold);
+    assert.ok(update.bytes >= 16 * 1024);
     assert.equal(update.frame.schematic, undefined);
     assert.equal(update.frame.request_id, undefined);
     assert.deepEqual(update.frame.data.core_settings, settings);
@@ -972,7 +972,7 @@ test('compresses large workspace snapshots for clients that opt into Brotli', as
     socket.send(JSON.stringify({ action: 'refresh', request_id: requestId }));
     const reply = await actionReply;
     assert.equal(typeof reply.data, 'string');
-    assert.ok(reply.bytes >= compressionThreshold);
+    assert.ok(reply.bytes >= 16 * 1024);
     assert.equal(reply.frame.action, 'refresh');
     assert.equal(reply.frame.ok, true);
 });
