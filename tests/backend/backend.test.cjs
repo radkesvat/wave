@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { execFile, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { on, once } = require('node:events');
-const { appendFile, chmod, chown, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } =
+const { appendFile, chmod, chown, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, unlink, writeFile } =
     require('node:fs/promises');
 const { request: httpRequest } = require('node:http');
 const { createServer } = require('node:net');
@@ -368,7 +368,7 @@ test('serves uncached entry assets and protects HTTP data with an administrator 
     assert.deepEqual(await persistentFiles(cwd), files);
 });
 
-test('prefers Brotli for panel WebAssembly with gzip and identity fallbacks', async () => {
+test('prefers Brotli for panel WebAssembly with gzip and identity fallbacks', async t => {
     const wasm = assets['index.wasm'];
     const web = panelClient(url.origin);
     const request = (encoding, options = {}) => web.request(`${panelBasePath}/index.wasm`, {
@@ -394,17 +394,27 @@ test('prefers Brotli for panel WebAssembly with gzip and identity fallbacks', as
         assert.deepEqual(Buffer.from(await response.arrayBuffer()), wasm);
     }
 
-    const head = await request('br', { method: 'HEAD' });
-    assert.equal(head.status, 200);
-    assert.equal(head.headers.get('content-encoding'), 'br');
-    assert.ok(Number(head.headers.get('content-length')) < wasm.length);
-    assert.equal((await head.arrayBuffer()).byteLength, 0);
-
     const range = await request('br', { headers: { Range: 'bytes=0-7' } });
     assert.equal(range.status, 206);
     assert.equal(range.headers.get('content-encoding'), null);
     assert.equal(range.headers.get('content-range'), `bytes 0-7/${wasm.length}`);
     assert.deepEqual(Buffer.from(await range.arrayBuffer()), wasm.subarray(0, 8));
+
+    const file = join(cwd, siteDir, 'index.wasm');
+    const limit = 64 * 1024 * 1024;
+    t.after(() => truncate(file, wasm.length));
+    await truncate(file, limit);
+    const head = await request('br', { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-encoding'), 'br');
+    assert.ok(Number(head.headers.get('content-length')) < limit);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+
+    await truncate(file, limit + 1);
+    const aboveLimit = await request('br', { method: 'HEAD' });
+    assert.equal(aboveLimit.status, 200);
+    assert.equal(aboveLimit.headers.get('content-encoding'), null);
+    assert.equal(Number(aboveLimit.headers.get('content-length')), limit + 1);
 });
 
 function connectSocket(path, base = url, sessionCookie = cookie, basePath = panelBasePath) {

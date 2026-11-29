@@ -303,10 +303,10 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
                                 {"X-Content-Type-Options", "nosniff"},
                                 {"Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'"}});
     server.set_payload_max_length(max_backup_archive_bytes);
-    // Compress panel files. The release WebAssembly exceeds cpp-httplib's 4 MiB default.
+    // Allow compression for the larger debug WebAssembly build.
     server.set_compress(false);
     server.set_static_file_compression(true);
-    server.set_static_file_compression_max_length(16 * 1024 * 1024);
+    server.set_static_file_compression_max_length(64 * 1024 * 1024);
 
     // The pre-routing hook checks the configured prefix before HTTP dispatch and WebSocket upgrades.
     server.set_pre_routing_handler([store, database, secure, authority](const Request& req, Response& res) {

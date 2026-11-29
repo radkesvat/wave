@@ -172,7 +172,7 @@ that is still reading terminal input. Linux builds include HTTPS support by
 default. Use `-DWAVE_ENABLE_AUTH=OFF` to build without HTTPS support.
 HTTP still requires administrator sign-in.
 
-Wave compresses panel files from 1,400 bytes through 16 MiB, including
+Wave compresses panel files from 1,400 bytes through 64 MiB, including
 WebAssembly, over HTTP and HTTPS. It prefers Brotli when the client accepts it,
 with gzip and the original file as fallbacks. Byte-range requests use the
 original file. The backend links Brotli and zlib statically.
