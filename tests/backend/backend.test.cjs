@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFile, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { once } = require('node:events');
+const { on, once } = require('node:events');
 const { appendFile, chmod, chown, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } =
     require('node:fs/promises');
 const { request: httpRequest } = require('node:http');
@@ -12,6 +12,7 @@ const { createInterface } = require('node:readline');
 const { after, before, test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isDeepStrictEqual, promisify } = require('node:util');
+const { brotliDecompressSync } = require('node:zlib');
 const { authFixture, emptyCatalogPath, fixtureSession, nextPreviewSnapshot, openPreview, panelBasePath,
     requestPreview, rotatingLogPath, seedCore } = require('./auth_fixture.cjs');
 const { bundledSchematicFile, copyBackend, coreReleaseDir, schematicFile } = require('./tls_fixture.cjs');
@@ -897,6 +898,73 @@ test('sends the selected schematic only in the first authenticated workspace sna
     assert.equal((await requestPreview(socket, 'refresh')).schematic, undefined);
     assert.equal((await nextPreviewSnapshot(socket)).schematic, undefined);
     assert.deepEqual((await connectPreview(t, fixture.origin, session)).schematic, bundled);
+});
+
+test('compresses large workspace snapshots for clients that opt into Brotli', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const route = '/ws/workspace';
+    const optIn = '?snapshot_encoding=br';
+    const compressionThreshold = 16 * 1024;
+    assert.equal(await websocketStatus(fixture.origin, fixture.basePath + route + optIn), 401);
+    const session = await fixtureSession(fixture);
+    const nextSnapshot = async (socket, matches = () => true) => {
+        const signal = AbortSignal.timeout(timeout);
+        for await (const [{ data }] of on(socket, 'message', { signal })) {
+            let json = data;
+            if (data instanceof ArrayBuffer) {
+                const wire = Buffer.from(data);
+                json = brotliDecompressSync(wire.subarray(4));
+                assert.equal(json.length, wire.readUInt32BE());
+                assert.ok(wire.length < json.length);
+            }
+            const frame = JSON.parse(json);
+            assert.equal(frame.type, 'snapshot');
+            if (matches(frame)) return { data, frame, bytes: Buffer.byteLength(json) };
+        }
+    };
+    const open = async query => {
+        const socket = connectSocket(route + query, fixture.origin, session, fixture.basePath);
+        socket.binaryType = 'arraybuffer';
+        t.after(() => socket.close());
+        return { socket, ...await nextSnapshot(socket) };
+    };
+
+    const plain = await open('');
+    assert.equal(typeof plain.data, 'string');
+    assert.equal(typeof (await open(optIn + '&snapshot_encoding=other')).data, 'string');
+    const { socket, data, frame: snapshot } = await open(optIn);
+    assert.ok(data instanceof ArrayBuffer);
+    assert.equal(snapshot.users_roster, true);
+    assert.deepEqual(snapshot.schematic, plain.frame.schematic);
+
+    const small = await nextSnapshot(socket);
+    assert.equal(typeof small.data, 'string');
+    assert.ok(small.bytes < compressionThreshold);
+    assert.equal(small.frame.schematic, undefined);
+
+    // Fill the settings budget so future snapshots exceed the compression threshold without the schematic.
+    const domains = Array.from({ length: 510 }, (_, i) => `node-${String(i).padStart(3, '0')}.snapshot.example.com`);
+    const settings = { dns: { domains } };
+    const [update] = await Promise.all([
+        nextSnapshot(socket, frame => frame.data.core_settings.dns?.domains?.length === domains.length),
+        requestPreview(plain.socket, 'apply_core_settings', { settings, schematic_revision: snapshot.schematic_revision })
+            .then(reply => assert.equal(reply.ok, true, reply.feedback)),
+    ]);
+    assert.ok(update.data instanceof ArrayBuffer);
+    assert.ok(update.bytes >= compressionThreshold);
+    assert.equal(update.frame.schematic, undefined);
+    assert.equal(update.frame.request_id, undefined);
+    assert.deepEqual(update.frame.data.core_settings, settings);
+
+    const requestId = 1;
+    const actionReply = nextSnapshot(socket, frame => frame.request_id === requestId);
+    socket.send(JSON.stringify({ action: 'refresh', request_id: requestId }));
+    const reply = await actionReply;
+    assert.equal(typeof reply.data, 'string');
+    assert.ok(reply.bytes >= compressionThreshold);
+    assert.equal(reply.frame.action, 'refresh');
+    assert.equal(reply.frame.ok, true);
 });
 
 test('serves authenticated workspace snapshots and actions over HTTP with session and workspace checks', async t => {

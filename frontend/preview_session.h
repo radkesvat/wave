@@ -100,6 +100,7 @@ class PreviewSession {
     void start_http_fallback();
     void update_http(double now);
     void discard_queued_http(std::string_view message);
+    bool receive_websocket(const EmscriptenWebSocketMessageEvent& event);
     bool receive(std::string_view payload);
     bool send_users_roster(nlohmann::json request);
     bool send_roster_unsubscribe(std::uint64_t subscription);

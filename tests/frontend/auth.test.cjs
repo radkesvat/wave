@@ -246,7 +246,7 @@ test('uses the phone workspace over HTTP while both sockets are unavailable and 
         'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/145.0.0.0 Mobile/15E148 Safari/604.1');
     let monitorAttempts = 0;
     await phone.routeWebSocket('**/ws/panel', () => { ++monitorAttempts; });
-    await phone.routeWebSocket('**/ws/workspace', socket => socket.close({ code: 1011 }));
+    await phone.routeWebSocket(/\/ws\/workspace(?:\?|$)/, socket => socket.close({ code: 1011 }));
     const sessionEndpoint = panel + 'api/session';
     const workspaceEndpoint = panel + 'api/workspace';
     const workspaceRequest = (request, method) =>

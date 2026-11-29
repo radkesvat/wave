@@ -1,32 +1,21 @@
 include(FetchContent)
 
-FetchContent_Declare(brotli
-    URL https://codeload.github.com/google/brotli/tar.gz/refs/tags/v1.2.1
-    URL_HASH SHA256=98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f
-    OVERRIDE_FIND_PACKAGE
-)
 FetchContent_Declare(zlib
     URL https://codeload.github.com/madler/zlib/tar.gz/refs/tags/v1.4
     URL_HASH SHA256=4331355048e286908260fdbeaa0b8cf75ceaf2907c75855a093a6487c7032aaa
     OVERRIDE_FIND_PACKAGE
 )
 
-function(wave_fetch_http_compression)
-    # Keep Brotli's static build and tool options scoped to these dependencies.
-    set(BUILD_SHARED_LIBS OFF)
+function(wave_fetch_zlib)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-    set(CMAKE_POLICY_DEFAULT_CMP0126 NEW)
-    set(BROTLI_BUILD_TOOLS OFF)
-    set(BROTLI_BUILD_FOR_PACKAGE OFF)
     set(ZLIB_BUILD_SHARED OFF)
     set(ZLIB_BUILD_STATIC ON)
     set(ZLIB_BUILD_TESTING OFF)
     set(ZLIB_INSTALL OFF)
-    FetchContent_MakeAvailable(brotli zlib)
-    configure_file("${brotli_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/brotli.txt" COPYONLY)
+    FetchContent_MakeAvailable(zlib)
     configure_file("${zlib_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/zlib.txt" COPYONLY)
 endfunction()
-wave_fetch_http_compression()
+wave_fetch_zlib()
 
 # cpp-httplib uses these names for the compression targets.
 add_library(Brotli::common ALIAS brotlicommon)
@@ -135,7 +124,7 @@ set_target_properties(wave-backend PROPERTIES
 target_include_directories(wave-backend PRIVATE "${PROJECT_SOURCE_DIR}/common" "${PROJECT_BINARY_DIR}/generated")
 target_link_libraries(wave-backend PRIVATE
     httplib::httplib nlohmann_json::nlohmann_json OpenSSL::Crypto Threads::Threads wave-argon2 wave-zxcvbn wave-utf8proc
-    wave-backup-archive
+    wave-backup-archive Brotli::encoder
 )
 if(WIN32)
     target_link_libraries(wave-backend PRIVATE advapi32)
@@ -157,6 +146,7 @@ string(REGEX REPLACE "(..)" "\\\\x\\1" schematic_bytes "${schematic_hex}")
 configure_file(bundled_waterwall_schematic.h.in
     "${PROJECT_BINARY_DIR}/generated/bundled_waterwall_schematic.h" @ONLY)
 configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/licenses/utf8proc.txt" COPYONLY)
+configure_file("${brotli_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/brotli.txt" COPYONLY)
 configure_file("${miniz_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/miniz.txt" COPYONLY)
 configure_file("${httplib_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/cpp-httplib.txt" COPYONLY)
 configure_file("${argon2_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/argon2.txt" COPYONLY)

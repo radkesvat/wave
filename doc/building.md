@@ -13,7 +13,7 @@ For a prebuilt Linux package, see [Install and manage a Wave release](installing
 - Git and Python 3 for the Emscripten SDK setup
 - Emscripten SDK 7.0.1
 - Network access on the first build to fetch Dear ImGui v1.93.0, ImPlot v1.1,
-  nlohmann/json v3.12.0, utf8proc v2.12.0,
+  nlohmann/json v3.12.0, utf8proc v2.12.0, Brotli v1.2.1,
   xterm.js 6.0.0, its Fit Addon 0.11.0, vanilla-jsoneditor 3.13.1,
   lossless-json 4.3.4, and the SDK's SDL2 port.
   [ImPlot release](https://github.com/epezent/implot/releases/tag/v1.1) [xterm.js](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) [Fit Addon](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0)
@@ -317,6 +317,16 @@ and settings in `data`. Requests specify an `action` and its fields. The
 server replies with a snapshot and action feedback. Config contents and
 AuthenticationServer user lists are sent in the `result` of the requesting
 browser's reply.
+
+Wave's WebAssembly client opts into Brotli with `?snapshot_encoding=br`.
+Initial and background snapshots at least 16 KiB can use a binary message
+if compression saves bytes. The first four bytes are the uncompressed
+length in network byte order, followed by the Brotli data. The decoder in
+WebAssembly checks the output length against the 16 MiB snapshot limit
+and passes the decoded JSON to the same parser. Text JSON remains the
+default when the client omits the opt-in and is also used for action
+replies and account roster messages.
+
 Forms that wait for confirmation send a unique numeric `request_id`. The
 server echoes it to the requesting browser, and the form completes only
 from the reply carrying its ID. Browsers still apply valid snapshot data

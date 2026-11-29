@@ -62,7 +62,7 @@ function setupWorkspace() {
         const host = `127.0.0.1:${server.address().port}`;
         url = `http://${host}${basePath}/`;
         sessionUrl = `ws://${host}${basePath}/ws/panel`;
-        previewUrl = `ws://${host}${basePath}/ws/workspace`;
+        previewUrl = `ws://${host}${basePath}/ws/workspace?snapshot_encoding=br`;
         consoleUrl = `ws://${host}${basePath}/ws/console`;
         browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
     });
@@ -124,6 +124,10 @@ function setupWorkspace() {
             connected.resolve();
         });
         return {
+            async sendBinary(payload) {
+                await connected.promise;
+                previewSocket.send(payload);
+            },
             async broadcast(fields) {
                 await connected.promise;
                 sendSnapshot(fields);

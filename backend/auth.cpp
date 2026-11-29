@@ -57,6 +57,7 @@ constexpr SiteAsset site_assets[] = {
     {"/licenses/nlohmann-json.txt", "text/plain; charset=utf-8"},
     {"/licenses/nlohmann-json-third-party.txt", "text/plain; charset=utf-8"},
     {"/licenses/utf8proc.txt", "text/plain; charset=utf-8"},
+    {"/licenses/brotli.txt", "text/plain; charset=utf-8"},
     {"/licenses/implot.txt", "text/plain; charset=utf-8"},
     {"/licenses/xterm.txt", "text/plain; charset=utf-8"},
     {"/licenses/xterm-addon-fit.txt", "text/plain; charset=utf-8"},

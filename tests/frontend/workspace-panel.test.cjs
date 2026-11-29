@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter, once } = require('node:events');
 const { test } = require('node:test');
+const { brotliCompressSync } = require('node:zlib');
 const { chromium } = require('playwright-core');
 const {
     setupWorkspace,
@@ -138,6 +139,44 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         await page.close();
     }
 });
+
+for (const [reason, corrupt] of [
+    ['the declared length exceeds the limit', frame => {
+        frame.writeUInt32BE(16 * 1024 * 1024 + 1);
+        return frame;
+    }],
+    ['the compressed stream is truncated', frame => frame.subarray(0, -1)],
+]) {
+    test(`decodes Brotli workspace snapshots and falls back to HTTP when ${reason}`, async () => {
+        const page = await workspace.browser.newPage({ viewport: desktop });
+        const data = fixture();
+        const preview = await mockPreview(page, data);
+        const snapshot = cpu => ({ type: 'snapshot', data: { ...data, server: { ...data.server, cpu_percent: cpu } } });
+        let httpPolls = 0;
+        await page.route(url => url.pathname.endsWith('/api/workspace'), route => {
+            ++httpPolls;
+            return route.fulfill({ json: { ...snapshot(42), workspace_id: 'fallback-workspace', users_roster: false } });
+        });
+        try {
+            await page.goto(workspace.url);
+            await waitForServerStatus(page);
+
+            const json = Buffer.from(JSON.stringify(snapshot(75)));
+            const length = Buffer.alloc(4);
+            length.writeUInt32BE(json.length);
+            const frame = Buffer.concat([length, brotliCompressSync(json)]);
+            await preview.sendBinary(frame);
+            await status(page, /Wave Server Status.*CPU 75\.0%/);
+            assert.equal(httpPolls, 0);
+
+            await preview.sendBinary(corrupt(frame));
+            await status(page, /Wave Server Status.*CPU 42\.0%/);
+            assert.ok(httpPolls > 0);
+        } finally {
+            await page.close();
+        }
+    });
+}
 
 test('saves donation choices by mouse and touch and shows the 30-day reminder', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, hasTouch: true });

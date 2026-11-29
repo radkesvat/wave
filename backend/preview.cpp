@@ -23,7 +23,9 @@
 #include "waterwall_users.h"
 #include "wave_version.h"
 #include "workspace_backup.h"
+#include "workspace_snapshot.h"
 
+#include <brotli/encode.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <openssl/rand.h>
@@ -66,6 +68,30 @@ constexpr auto donation_reminder_interval = std::chrono::days{30};
 constexpr std::size_t max_request_bytes = 8192;
 constexpr std::size_t max_user_request_bytes = 32 * 1024;
 constexpr std::size_t max_live_user_request_bytes = 32 * 1024 + 2048;
+
+bool send_workspace_snapshot(httplib::ws::WebSocket& socket, const std::string& payload, bool accepts_brotli)
+{
+    constexpr std::size_t min_compressed_snapshot_bytes = 16 * 1024;
+    if (!accepts_brotli || payload.size() < min_compressed_snapshot_bytes || payload.size() > max_snapshot_bytes) {
+        return socket.send(payload);
+    }
+
+    // Leave room for the length prefix and use binary only when it saves bytes.
+    std::vector<std::uint8_t> encoded(payload.size() - 1);
+    auto encoded_size = encoded.size() - snapshot_length_bytes;
+    if (!BrotliEncoderCompress(5, BROTLI_DEFAULT_WINDOW, BROTLI_MODE_TEXT, payload.size(),
+                               reinterpret_cast<const std::uint8_t*>(payload.data()), &encoded_size,
+                               encoded.data() + snapshot_length_bytes)) {
+        return socket.send(payload);
+    }
+
+    auto length = static_cast<std::uint32_t>(payload.size());
+    for (auto i = snapshot_length_bytes; i > 0; --i) {
+        encoded[i - 1] = static_cast<std::uint8_t>(length);
+        length >>= 8;
+    }
+    return socket.send(reinterpret_cast<const char*>(encoded.data()), snapshot_length_bytes + encoded_size);
+}
 
 class WorkspaceBackupBusy : public std::runtime_error {
   public:
@@ -782,7 +808,7 @@ class Preview {
     }
 
     void serve(httplib::ws::WebSocket& socket, const std::function<bool()>& session,
-               const RestartPanel& restart_panel)
+               const RestartPanel& restart_panel, bool accepts_brotli)
     {
         // Only this handler writes to its socket. A short read timeout lets it
         // publish shared state changes while the current browser is idle.
@@ -795,7 +821,8 @@ class Preview {
         const std::unique_ptr<UsersRosterSubscription, decltype(release)> lease(&roster, release);
         std::uint64_t sent_revision = 0;
         std::uint64_t sent_schematic = 0;
-        if (!session() || !socket.send(changed_snapshot(sent_revision, sent_schematic))) {
+        if (!session() ||
+            !send_workspace_snapshot(socket, changed_snapshot(sent_revision, sent_schematic), accepts_brotli)) {
             return;
         }
         std::string message;
@@ -804,7 +831,8 @@ class Preview {
                 socket.close(httplib::ws::CloseStatus::PolicyViolation, "Session ended.");
                 return;
             }
-            auto frame = result == httplib::ws::Timeout
+            const bool publishing_snapshot = result == httplib::ws::Timeout;
+            auto frame = publishing_snapshot
                              ? WorkspaceReply{changed_snapshot(sent_revision, sent_schematic), {}}
                              : handle_message(result == httplib::ws::Text ? std::string_view(message)
                                                                          : std::string_view{},
@@ -822,7 +850,7 @@ class Preview {
                     socket.close(httplib::ws::CloseStatus::PolicyViolation, "Session ended.");
                     return;
                 }
-                if (!socket.send(frame.payload)) {
+                if (!send_workspace_snapshot(socket, frame.payload, accepts_brotli && publishing_snapshot)) {
                     return;
                 }
             }
@@ -3314,7 +3342,10 @@ PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_
             server.WebSocket(panel_route("/ws/workspace"),
                              [preview, store, database, restart_panel](const httplib::Request& req,
                                                                      httplib::ws::WebSocket& socket) {
-                                 preview->serve(socket, websocket_session(store, database, req), restart_panel);
+                                 const bool accepts_brotli = req.get_param_value_count("snapshot_encoding") == 1 &&
+                                                             req.get_param_value("snapshot_encoding") == "br";
+                                 preview->serve(socket, websocket_session(store, database, req), restart_panel,
+                                                accepts_brotli);
                              });
         },
         [preview](bool applied) { preview->finish_listener_restart(applied); },

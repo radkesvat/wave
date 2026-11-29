@@ -127,7 +127,7 @@ target_include_directories(wave PRIVATE
     "${imgui_SOURCE_DIR}/backends"
     "${implot_SOURCE_DIR}"
 )
-target_link_libraries(wave PRIVATE nlohmann_json::nlohmann_json wave-utf8proc)
+target_link_libraries(wave PRIVATE nlohmann_json::nlohmann_json wave-utf8proc brotlidec)
 # The WebGL renderer needs 32-bit indices for large meshes in the ImPlot demo.
 target_compile_definitions(wave PRIVATE IMGUI_IMPL_OPENGL_ES3 IMGUI_USE_WCHAR32 "ImDrawIdx=unsigned int")
 target_compile_options(wave PRIVATE
@@ -178,3 +178,4 @@ configure_file("${nlohmann_json_SOURCE_DIR}/LICENSE.MIT" "${CMAKE_BINARY_DIR}/si
 configure_file("${PROJECT_SOURCE_DIR}/doc/licenses/nlohmann-json-third-party.txt"
     "${CMAKE_BINARY_DIR}/site/licenses/nlohmann-json-third-party.txt" COPYONLY)
 configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/site/licenses/utf8proc.txt" COPYONLY)
+configure_file("${brotli_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/site/licenses/brotli.txt" COPYONLY)

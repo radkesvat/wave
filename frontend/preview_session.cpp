@@ -1,7 +1,9 @@
 #include "preview_session.h"
 
 #include "waterwall_schematic.h"
+#include "workspace_snapshot.h"
 
+#include <brotli/decode.h>
 #include <emscripten.h>
 
 #include <algorithm>
@@ -18,15 +20,13 @@ using Json = nlohmann::json;
 constexpr double connect_timeout_ms = 5000;
 constexpr double http_poll_interval_ms = 1000;
 constexpr double roster_chunk_timeout_ms = 10000;
-// Match the backend WebSocket frame limit for large config registries.
-constexpr std::size_t max_snapshot_bytes = 16 * 1024 * 1024;
 constexpr std::string_view workspace_changed = "The workspace changed. Review its current state before retrying.";
 
 // clang-format off
 EM_JS_DEPS(preview_url, "$stringToNewUTF8");
 EM_JS(char*, preview_url, (), {
     const protocol = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    return stringToNewUTF8(protocol + location.host + Module['basePath'] + '/ws/workspace');
+    return stringToNewUTF8(protocol + location.host + Module['basePath'] + '/ws/workspace?snapshot_encoding=br');
 });
 
 EM_JS_DEPS(request_workspace_http, "malloc,free");
@@ -138,9 +138,7 @@ void PreviewSession::start(bool keep_snapshot)
         if (event->socket != session.socket_) {
             return true;
         }
-        // Emscripten includes a terminating NUL in the length of text messages.
-        if (!event->isText || event->numBytes <= 1 || event->numBytes - 1 > max_snapshot_bytes ||
-            !session.receive({reinterpret_cast<const char*>(event->data), event->numBytes - 1})) {
+        if (!session.receive_websocket(*event)) {
             session.start_http_fallback();
         }
         return true;
@@ -494,6 +492,35 @@ void PreviewSession::receive_http(int status, std::string_view payload)
         pending.reply = PreviewReply{PreviewReply::Status::disconnected, {}};
         log_transport_failure(pending.action, "Wave did not confirm the request. Check the current state before retrying.");
     }
+}
+
+bool PreviewSession::receive_websocket(const EmscriptenWebSocketMessageEvent& event)
+{
+    // Emscripten includes a terminating NUL in the length of text messages.
+    const auto terminator = event.isText ? 1u : 0u;
+    if (event.numBytes <= terminator || event.numBytes - terminator > max_snapshot_bytes) {
+        return false;
+    }
+    if (event.isText) {
+        return receive({reinterpret_cast<const char*>(event.data), event.numBytes - terminator});
+    }
+    if (event.numBytes <= snapshot_length_bytes) {
+        return false;
+    }
+
+    std::uint32_t length = 0;
+    for (std::size_t i = 0; i < snapshot_length_bytes; ++i) {
+        length = (length << 8) | event.data[i];
+    }
+    if (length == 0 || length > max_snapshot_bytes) {
+        return false;
+    }
+    std::string json(length, '\0');
+    auto decoded_size = json.size();
+    const auto result =
+        BrotliDecoderDecompress(event.numBytes - snapshot_length_bytes, event.data + snapshot_length_bytes,
+                                &decoded_size, reinterpret_cast<std::uint8_t*>(json.data()));
+    return result == BROTLI_DECODER_RESULT_SUCCESS && decoded_size == json.size() && receive(json);
 }
 
 bool PreviewSession::receive(std::string_view payload)
