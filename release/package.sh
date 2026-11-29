@@ -49,7 +49,7 @@ install -m 0700 -- "$repo_dir/scripts/install.sh" "$staging/wave-release-prepare
 install -m 0700 -- "$repo_dir/scripts/update.sh" "$staging/wave-updater"
 install -m 0700 -- "$repo_dir/scripts/update_archive.py" "$staging/wave-update-archive"
 install -m 0644 -- "$repo_dir/LICENSE" "$staging/LICENSE"
-for notice in argon2 cpp-httplib miniz utf8proc zxcvbn-c; do
+for notice in argon2 brotli cpp-httplib miniz utf8proc zlib zxcvbn-c; do
     install -m 0644 -- "$backend_dir/licenses/$notice.txt" "$staging/licenses/$notice.txt"
 done
 cp -R -- "$site_dir/." "$staging/site/"

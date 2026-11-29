@@ -1,4 +1,39 @@
 include(FetchContent)
+
+FetchContent_Declare(brotli
+    URL https://codeload.github.com/google/brotli/tar.gz/refs/tags/v1.2.1
+    URL_HASH SHA256=98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f
+    OVERRIDE_FIND_PACKAGE
+)
+FetchContent_Declare(zlib
+    URL https://codeload.github.com/madler/zlib/tar.gz/refs/tags/v1.4
+    URL_HASH SHA256=4331355048e286908260fdbeaa0b8cf75ceaf2907c75855a093a6487c7032aaa
+    OVERRIDE_FIND_PACKAGE
+)
+
+function(wave_fetch_http_compression)
+    # Keep Brotli's static build and tool options scoped to these dependencies.
+    set(BUILD_SHARED_LIBS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_POLICY_DEFAULT_CMP0126 NEW)
+    set(BROTLI_BUILD_TOOLS OFF)
+    set(BROTLI_BUILD_FOR_PACKAGE OFF)
+    set(ZLIB_BUILD_SHARED OFF)
+    set(ZLIB_BUILD_STATIC ON)
+    set(ZLIB_BUILD_TESTING OFF)
+    set(ZLIB_INSTALL OFF)
+    FetchContent_MakeAvailable(brotli zlib)
+    configure_file("${brotli_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/brotli.txt" COPYONLY)
+    configure_file("${zlib_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/zlib.txt" COPYONLY)
+endfunction()
+wave_fetch_http_compression()
+
+# cpp-httplib uses these names for the compression targets.
+add_library(Brotli::common ALIAS brotlicommon)
+add_library(Brotli::encoder ALIAS brotlienc)
+add_library(Brotli::decoder ALIAS brotlidec)
+add_library(ZLIB::ZLIB ALIAS zlibstatic)
+
 set(wave_auth_default OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(wave_auth_default ON)
@@ -8,8 +43,8 @@ option(WAVE_ENABLE_AUTH "Enable native HTTPS support" ${wave_auth_default})
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF)
 set(HTTPLIB_REQUIRE_OPENSSL ${WAVE_ENABLE_AUTH})
-set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF)
-set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF)
+set(HTTPLIB_REQUIRE_ZLIB ON)
+set(HTTPLIB_REQUIRE_BROTLI ON)
 set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF)
 set(HTTPLIB_INSTALL OFF)
 FetchContent_Declare(httplib
@@ -17,9 +52,7 @@ FetchContent_Declare(httplib
     URL_HASH SHA256=be711ddaf7a3655d8f23aa5655709250b24d247aedd4b2629989d18b6164e5be
 )
 FetchContent_MakeAvailable(httplib)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    include(httplib_websocket_close.cmake)
-endif()
+include(httplib_patches.cmake)
 
 # Argon2 reference implementation, release 20190702.
 FetchContent_Declare(argon2

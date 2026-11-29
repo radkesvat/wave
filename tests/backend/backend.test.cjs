@@ -31,7 +31,11 @@ const siteDir = 'fixture site';
 const assets = {
     'index.html': Buffer.from('<!doctype html><title>Wave fixture</title>'),
     'index.js': Buffer.from('const waveFixture = true;\n'),
-    'index.wasm': Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+    // An empty module with a 4 MiB custom section brings the file above cpp-httplib's default limit.
+    'index.wasm': Buffer.concat([
+        Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x81, 0x80, 0x80, 0x02, 0x00]),
+        Buffer.alloc(4 * 1024 * 1024),
+    ]),
 };
 let cwd;
 let backend;
@@ -361,6 +365,45 @@ test('serves uncached entry assets and protects HTTP data with an administrator 
     assert.ok(!contents.includes(credentials.password));
     assert.equal(auth.sessions.length, 1);
     assert.deepEqual(await persistentFiles(cwd), files);
+});
+
+test('prefers Brotli for panel WebAssembly with gzip and identity fallbacks', async () => {
+    const wasm = assets['index.wasm'];
+    const web = panelClient(url.origin);
+    const request = (encoding, options = {}) => web.request(`${panelBasePath}/index.wasm`, {
+        ...options, headers: { 'Accept-Encoding': encoding, ...options.headers },
+    });
+    for (const [offered, expected] of [
+        ['br', 'br'],
+        ['gzip, br', 'br'],
+        ['gzip, br;q=0.5', 'br'],
+        ['gzip', 'gzip'],
+        ['gzip, br;q=0', 'gzip'],
+        ['br;q=0, gzip;q=0', null],
+        ['identity', null],
+    ]) {
+        const response = await request(offered);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('content-type'), 'application/wasm');
+        assert.equal(response.headers.get('content-encoding'), expected, offered);
+        if (expected) {
+            assert.equal(response.headers.get('vary'), 'Accept-Encoding');
+            assert.ok(Number(response.headers.get('content-length')) < wasm.length);
+        }
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), wasm);
+    }
+
+    const head = await request('br', { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-encoding'), 'br');
+    assert.ok(Number(head.headers.get('content-length')) < wasm.length);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+
+    const range = await request('br', { headers: { Range: 'bytes=0-7' } });
+    assert.equal(range.status, 206);
+    assert.equal(range.headers.get('content-encoding'), null);
+    assert.equal(range.headers.get('content-range'), `bytes 0-7/${wasm.length}`);
+    assert.deepEqual(Buffer.from(await range.arrayBuffer()), wasm.subarray(0, 8));
 });
 
 function connectSocket(path, base = url, sessionCookie = cookie, basePath = panelBasePath) {

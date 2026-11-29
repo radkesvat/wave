@@ -31,6 +31,26 @@ The panel supports both Http or enabling Tls to use Https. using Https is recomm
 - [Installation and management](doc/installing.md)
 - [Build from source](doc/building.md)
 
+### Updating Wave
+
+To update Wave to the latest version, run the following command:
+
+```bash
+sudo wave update
+```
+
+This command automatically creates a backup before updating. However, it is strongly recommended to get your own backup as an additional precaution.
+
+> **Note:** If anything goes wrong during the update, you can easily revert the update using the `sudo wave revert` command.
+
+This is the recommended method for updating Wave. Alternatively, you can uninstall Wave, install the newer version, and restore your backup, but this involves unnecessary extra steps.
+
+The Waterwall core version is managed directly through the panel's UI. Waterwall versions and updates are independent of Wave versions and updates, meaning you can select a newer version of Waterwall regardless of your installed Wave version.
+
+Keeping Wave up to date is highly recommended, as the panel is under active development and frequently receives new features, improvements, and bug fixes.
+
+
+
 ## Useful stuff to know
 
 - **Managing Wave.** Type `sudo wave` in your terminal to open the management menu, or just `wave` if you’re already root. You can also go straight to a command. For example, `sudo wave status` shows whether the panel is running and the URL to open.
