@@ -158,8 +158,10 @@ void render_status_plot(const StatusTicks& ticks, float left_gutter, StatusScale
     }
 
     auto& draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled(corner, end, packed(Color::inset));
-    draw.AddRect(corner, end, packed(Color::divider), theme::square_radius, theme::border_width);
+    draw.AddRectFilled(corner, end, packed(Color::inset), theme::pane_radius,
+                       ImDrawFlags_RoundCornersBottom);
+    draw.AddRect(corner, end, packed(Color::divider), theme::pane_radius, theme::border_width,
+                 ImDrawFlags_RoundCornersBottom);
 
     const float left = corner.x + left_gutter;
     const float right = end.x - edge_padding;

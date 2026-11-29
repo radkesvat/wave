@@ -19,6 +19,7 @@ using theme::packed;
 
 constexpr float gutter = 12;
 constexpr ImVec2 card_padding{10, 8};
+constexpr ImVec2 chart_padding{5, 4};
 constexpr float minimum_plot_height = 134;
 constexpr char unavailable[] = "Unavailable";
 constexpr float update_dot_radius = 4.0f;
@@ -220,10 +221,11 @@ float title_band_height()
     return ImGui::GetFontSize() + 10;
 }
 
-bool begin_card(const char* title, ImVec2 pos, ImVec2 size, std::string_view help = {})
+bool begin_card(const char* title, ImVec2 pos, ImVec2 size, std::string_view help = {},
+                ImVec2 padding = card_padding)
 {
     ImGui::SetCursorScreenPos(pos);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, card_padding);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(Color::pane));
     ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
@@ -250,7 +252,7 @@ bool begin_card(const char* title, ImVec2 pos, ImVec2 size, std::string_view hel
             ImGui::SetCursorScreenPos({label_x + label_width + gap, child.y + 5});
             view::help_marker(help, false);
         }
-        ImGui::SetCursorScreenPos({child.x + card_padding.x, child.y + band + card_padding.y});
+        ImGui::SetCursorScreenPos({child.x + padding.x, child.y + band + padding.y});
     }
     return visible;
 }
@@ -258,7 +260,7 @@ bool begin_card(const char* title, ImVec2 pos, ImVec2 size, std::string_view hel
 void chart_card(const char* title, ImVec2 pos, ImVec2 size, const StatusTicks& ticks, float left_gutter,
                 StatusScale scale, std::initializer_list<StatusSeries> series, std::string_view help = {})
 {
-    if (begin_card(title, pos, size, help)) {
+    if (begin_card(title, pos, size, help, chart_padding)) {
         render_status_plot(ticks, left_gutter, scale,
                            std::max(minimum_plot_height, ImGui::GetContentRegionAvail().y), series);
     }
@@ -298,7 +300,7 @@ float render_server_status(const Json& server, PanelControlsState& controls, Pre
     const auto info = server_information(server, samples);
     const InformationLayout information(info, information_body);
     const float card_frame_height = title_band_height() + 2 * card_padding.y;
-    const float chart_minimum_height = card_frame_height + minimum_plot_height;
+    const float chart_minimum_height = title_band_height() + 2 * chart_padding.y + minimum_plot_height;
     float cpu_height = chart_minimum_height;
     float memory_height = chart_minimum_height;
     float traffic_height = chart_minimum_height;
