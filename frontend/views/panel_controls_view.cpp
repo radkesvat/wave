@@ -72,6 +72,19 @@ bool can_edit_configs(const Json& core)
     return supports(core, "configs") && field(core, "configs").is_array();
 }
 
+bool draft_operation_pending(const Json& core)
+{
+    return field(core, "draft_apply").is_object();
+}
+
+bool draft_operation_includes(const Json& core, int config_id)
+{
+    const auto& apply = field(core, "draft_apply");
+    const auto& configs = array_field(apply, "config_ids");
+    return field(apply, "id") == config_id ||
+           std::ranges::any_of(configs, [config_id](const Json& id) { return id == config_id; });
+}
+
 const char* backup_unavailable(const PreviewSession& session)
 {
     if (!session.ready()) {
@@ -80,6 +93,9 @@ const char* backup_unavailable(const PreviewSession& session)
     const auto& core = field(server_snapshot(session), "core");
     if (!can_edit_configs(core)) {
         return "Workspace backup and restore are unavailable.";
+    }
+    if (draft_operation_pending(core)) {
+        return "Finish the configuration apply or recovery before using backup or restore.";
     }
     const auto state = string_field(core, "state");
     if (state == "running") {
@@ -93,7 +109,8 @@ const char* backup_unavailable(const PreviewSession& session)
 
 bool can_stop(const Json& core)
 {
-    return supports(core, "lifecycle") && string_field(core, "state") == "running";
+    return supports(core, "lifecycle") && string_field(core, "state") == "running" &&
+           !draft_operation_pending(core);
 }
 
 bool has_core_version(const Json& core, std::string_view version)
@@ -114,6 +131,9 @@ const char* start_unavailable(const PanelControlsState& state, const PreviewSess
     if (!session.ready()) {
         return "The workspace connection is unavailable.";
     }
+    if (draft_operation_pending(core)) {
+        return "Finish the configuration apply or recovery before starting WaterWall.";
+    }
     if (state.request_id || backup_request_pending() || !supports(core, "lifecycle") ||
         core_update_pending(core) || string_field(core, "state") != "stopped") {
         return "Start is unavailable in the current core state.";
@@ -124,6 +144,9 @@ const char* start_unavailable(const PanelControlsState& state, const PreviewSess
 std::string_view core_update_unavailable(const Json& core)
 {
     const auto current = string_field(core, "state");
+    if (draft_operation_pending(core)) {
+        return "Finish the configuration apply or recovery before changing the core version.";
+    }
     if (current == "running") {
         return stop_before_update;
     }
@@ -374,14 +397,14 @@ void draw_core_versions(PanelControlsState& state, PreviewSession& session, cons
     }
 }
 
-bool config_enabled_switch(ImVec2 hit_size, ImVec2 track_size, bool enabled, bool active)
+bool config_enabled_switch(ImVec2 hit_size, ImVec2 track_size, bool enabled, const char* unavailable)
 {
     const bool pressed = toggle_switch("##config-enabled", hit_size, track_size, enabled);
     if (ImGui::IsItemVisible() &&
         (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled) ||
          (ImGui::GetIO().NavVisible && ImGui::IsItemFocused()))) {
-        ImGui::SetTooltip("%s%s", enabled ? "Config enabled" : "Config disabled",
-                          active ? "\nStop WaterWall before changing this config." : "");
+        ImGui::SetTooltip("%s%s%s", enabled ? "Config enabled" : "Config disabled", unavailable ? "\n" : "",
+                          unavailable ? unavailable : "");
     }
     return pressed;
 }
@@ -488,7 +511,7 @@ void render_start_confirmation(PanelControlsState& state, PreviewSession& sessio
         auto& nodes = workspace->second.nodes;
         update_config_nodes(nodes, session);
         pending |= nodes.request.has_value();
-        it = nodes.dirty ? std::next(it) : start.drafts.erase(it);
+        it = nodes.dirty && !nodes.has_persistent_draft() ? std::next(it) : start.drafts.erase(it);
     }
 
     const auto* unavailable = start_unavailable(state, session, core);
@@ -554,8 +577,12 @@ void render_confirmation(PanelControlsState& state, PreviewSession& session, con
         const auto* config = find_config(core, state.remove_id);
         if (!can_edit_configs(core) || !config) {
             unavailable = "That config is unavailable.";
+        } else if (draft_operation_includes(core, state.remove_id)) {
+            unavailable = "Finish the configuration apply or recovery before deleting this config.";
         } else if (bool_field(*config, "active")) {
             unavailable = "Stop WaterWall before deleting an active config.";
+        } else if (bool_field(*config, "has_draft")) {
+            question += " This also deletes its saved draft.";
         }
         request = {{"action", "remove_core_config"}, {"id", state.remove_id}};
     } else if (state.dialog == ControlsDialog::update) {
@@ -794,10 +821,15 @@ void render_config_header(PanelControlsState& state, PreviewSession& session, co
 
     const auto& core = field(server_snapshot(session), "core");
     const bool active = bool_field(config, "active");
-    const bool available = session.ready() && can_edit_configs(core) && !active && !state.request_id;
+    const bool in_draft_operation = draft_operation_includes(core, config_id);
+    const char* unavailable = in_draft_operation
+                                  ? "Finish the configuration apply or recovery before changing this config."
+                              : active ? "Stop WaterWall before changing this config."
+                                       : nullptr;
+    const bool available = session.ready() && can_edit_configs(core) && !unavailable && !state.request_id;
     const bool enabled = bool_field(config, "enabled");
     ImGui::BeginDisabled(!available);
-    if (config_enabled_switch(switch_hit, switch_track, enabled, active)) {
+    if (config_enabled_switch(switch_hit, switch_track, enabled, unavailable)) {
         submit(state, session,
                {{"action", "set_core_config_enabled"}, {"id", config_id}, {"enabled", !enabled}});
         state.action_config_id = config_id;
@@ -813,8 +845,12 @@ void render_config_header(PanelControlsState& state, PreviewSession& session, co
         state.remove_has_unsaved_changes = dirty;
         open_dialog(state, ControlsDialog::remove);
     }
-    if (active && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("Stop WaterWall before deleting this config.");
+    if (unavailable &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s",
+                          in_draft_operation
+                              ? "Finish the configuration apply or recovery before deleting this config."
+                              : "Stop WaterWall before deleting this config.");
     }
     ImGui::EndDisabled();
 }
@@ -934,11 +970,12 @@ void render_panel_control_dialog(PanelControlsState& state, PreviewSession& sess
         if (state.dialog == ControlsDialog::start) {
             for (auto& [id, workspace] : workspaces) {
                 auto& nodes = workspace.nodes;
-                if (!nodes.dirty) {
+                if (!nodes.dirty || nodes.has_persistent_draft()) {
                     continue;
                 }
                 update_config_nodes(nodes, session);
-                if (const auto* config = find_config(core, id); nodes.dirty && config) {
+                if (const auto* config = find_config(core, id);
+                    nodes.dirty && !nodes.has_persistent_draft() && config) {
                     state.start.drafts.emplace(id, string_field(*config, "name"));
                 }
             }

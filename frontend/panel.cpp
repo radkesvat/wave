@@ -339,6 +339,32 @@ const view::Json& config_registry(const PreviewSession& session)
     return view::array_field(view::field(server, "core"), "configs");
 }
 
+const view::Json* draft_recovery_config(const PreviewSession& session)
+{
+    const auto& core = view::field(view::field(session.data(), "server"), "core");
+    const auto& apply = view::field(core, "draft_apply");
+    if (view::string_field(apply, "state") != "recovery_available") {
+        return nullptr;
+    }
+    const auto& id = view::field(apply, "id");
+    if (!id.is_number_integer()) {
+        return nullptr;
+    }
+    const auto value = id.get<std::uint64_t>();
+    if (value == 0 || value > std::numeric_limits<int>::max()) {
+        return nullptr;
+    }
+    const auto& configs = config_registry(session);
+    const auto config =
+        std::ranges::find_if(configs, [&](const view::Json& row) { return view::field(row, "id") == id; });
+    return config != configs.end() ? &*config : nullptr;
+}
+
+std::string draft_recovery_message(const view::Json& config)
+{
+    return std::format("Configuration recovery available for {}.", view::string_field(config, "name"));
+}
+
 void sync_configs(PanelState& state, PreviewSession& session)
 {
     std::vector<PanelConfigItem> items;
@@ -837,6 +863,17 @@ void render_view(PanelState& state, PreviewSession& session, bool narrow, bool s
         if (server.is_null()) {
             break;
         }
+        if (const auto* recovery = draft_recovery_config(session)) {
+            view::wrapped(draft_recovery_message(*recovery), Color::warning);
+            ImGui::BeginDisabled(!session.ready());
+            if (theme::button("Open failed draft")) {
+                const auto id = view::field(*recovery, "id").get<int>();
+                select_page(state, -id);
+                state.workspaces[id].requested = ConfigWorkspaceTab{};
+            }
+            ImGui::EndDisabled();
+            ImGui::Spacing();
+        }
         const float banner_height = ImGui::GetCursorScreenPos().y - start;
         const float height = render_server_status(server, state.panel_controls, session, stacked_status);
         if (narrow && stacked_status) {
@@ -1025,7 +1062,11 @@ std::string describe_workspace_page(const PanelState& state, const PreviewSessio
         return "Wave Console. WaterWall terminal.";
     }
     auto description = std::format("Wave {}.", panel_page_name(state.page));
-    if (state.page == PanelPage::settings) {
+    if (state.page == PanelPage::server) {
+        if (const auto* recovery = draft_recovery_config(session)) {
+            description += ' ' + draft_recovery_message(*recovery) + " Open failed draft.";
+        }
+    } else if (state.page == PanelPage::settings) {
         description += ' ' + describe_settings(state.settings, state.auth);
     } else if (state.page == PanelPage::about) {
         description += ' ' + describe_about(state.about, session);

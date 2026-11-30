@@ -1056,10 +1056,10 @@ std::optional<std::uint16_t> available_waterwall_api_port(std::span<const Json> 
     return selected;
 }
 
-std::vector<WaterWallUsersListener> waterwall_users_listeners(const std::map<int, Json>& launched, int id)
+std::vector<WaterWallUsersListener> waterwall_users_listeners(const CoreConfigDocuments& launched, int id)
 {
     std::vector<WaterWallUsersListener> listeners;
-    for_each_api(launched.at(id), [&](const Json& listener, const Json& api) {
+    for_each_api(launched.at(id).config, [&](const Json& listener, const Json& api) {
         auto address = local_address(listener);
         const auto& range = field(listener, "port-range");
         if (address.empty() || (range.is_array() && range.size() == 2 && range.front() != range.back() &&
@@ -1067,8 +1067,8 @@ std::vector<WaterWallUsersListener> waterwall_users_listeners(const std::map<int
             return false;
         }
         std::vector<bool> occupied(65536);
-        for (const auto& [_, config] : launched) {
-            mark_bound_tcp_ports(config, address, &listener, occupied);
+        for (const auto& [_, document] : launched) {
+            mark_bound_tcp_ports(document.config, address, &listener, occupied);
         }
         // Share this bounded port list across all grants on this listener.
         auto ports = std::make_shared<std::vector<std::uint16_t>>();

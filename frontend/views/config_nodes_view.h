@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config_graph_changes.h"
 #include "preview_session.h"
 
 #include <imgui.h>
@@ -29,8 +30,14 @@ struct ConfigNodesState {
 
     enum class Request {
         load,
+        refresh,
         save,
-        save_import
+        save_import,
+        create_draft,
+        discard_draft,
+        preflight,
+        apply,
+        recover
     };
     enum class Dialog {
         none,
@@ -40,13 +47,19 @@ struct ConfigNodesState {
         json,
         edit_json,
         confirm_import,
-        reload
+        reload,
+        discard_draft,
+        review_draft,
+        recover_draft
     };
 
     int config_id = 0;
     nlohmann::json saved;
     nlohmann::json draft;
     nlohmann::json revision;
+    nlohmann::json base;
+    nlohmann::json base_revision;
+    nlohmann::json draft_base_revision;
     std::optional<std::uint64_t> request;
     Request operation = Request::load;
     bool load_requested = false;
@@ -54,6 +67,23 @@ struct ConfigNodesState {
     bool graph_editable = false;
     bool schematic_unavailable = false;
     std::optional<PreviewReply> reply;
+
+    bool versioned = false;
+    bool active = false;
+    bool registry_has_draft = false;
+    bool base_editable = false;
+    bool restart_affected = false;
+    bool show_draft = false;
+    bool refresh_needed = false;
+    bool dismiss_dialog = false;
+    bool layout_expanded = false;
+    std::uint64_t run_revision = 0;
+    std::string apply_stage;
+    std::string startup_error;
+    std::string applied_feedback;
+    std::string draft_error;
+    nlohmann::json preflight;
+    ConfigGraphChanges changes;
 
     Dialog dialog = Dialog::none;
     ImVec2 add_position;
@@ -85,9 +115,19 @@ struct ConfigNodesState {
     bool zoom_at(float x, float y, float steps);
     bool begin_touch(float x, float y);
     void drag_touch(float dx, float dy);
+    void end_touch()
+    {
+        touch_node.reset();
+    }
+    bool has_persistent_draft() const
+    {
+        return !draft_base_revision.is_null();
+    }
+    bool has_unsaved_persistent_draft() const;
 };
 
 void update_config_nodes(ConfigNodesState& state, PreviewSession& session);
+void sync_hidden_config_nodes(ConfigNodesState& state, PreviewSession& session);
 void save_config_nodes(ConfigNodesState& state, PreviewSession& session);
 void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int config_id, bool narrow);
 std::string describe_config_nodes(const ConfigNodesState& state);

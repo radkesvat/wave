@@ -17,6 +17,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <set>
 #include <utility>
 #include <vector>
@@ -41,11 +42,28 @@ constexpr float zoom_max = 2.f;
 constexpr float zoom_step = 1.25f;
 constexpr float world_limit = 100000.f;
 constexpr double request_timeout = 5000;
+constexpr double lifecycle_request_timeout = 30000;
 constexpr char schematic_unavailable[] = "The WaterWall schematic is unavailable.";
+
+bool showing_base(const State& state)
+{
+    return !state.show_draft && (state.active || state.has_persistent_draft() || state.restart_affected);
+}
+
+bool can_edit_graph(const State& state, const PreviewSession& session)
+{
+    if (showing_base(state) || state.request || !session.ready()) {
+        return false;
+    }
+    if (state.show_draft) {
+        return state.apply_stage.empty() && state.base_revision == state.draft_base_revision;
+    }
+    return !state.versioned || state.base_editable;
+}
 
 const Json& nodes(const State& state)
 {
-    return array_field(state.draft, "nodes");
+    return array_field(showing_base(state) ? state.base : state.draft, "nodes");
 }
 
 std::string_view name_of(const Json& node)
@@ -280,20 +298,51 @@ void connect(State& state, std::size_t source, std::size_t target)
 
 void submit(State& state, PreviewSession& session, State::Request operation)
 {
+    using enum State::Request;
     state.operation = operation;
     state.load_requested = true;
     state.reply.reset();
     state.error.clear();
     Json request = {{"id", state.config_id}};
-    if (operation != State::Request::load) {
-        request["action"] = "save_core_config";
-        request["config"] = operation == State::Request::save_import ? state.import_config : state.draft;
-        request["revision"] = state.revision;
-    } else {
+    switch (operation) {
+    case load:
+    case refresh:
         request["action"] = "get_core_config";
+        break;
+    case save:
+    case save_import:
+    case create_draft:
+        request["config"] = operation == save_import ? state.import_config : state.draft;
+        if (operation == create_draft || state.has_persistent_draft()) {
+            request["action"] = "save_core_config_draft";
+            request["base_revision"] =
+                operation == create_draft ? state.base_revision : state.draft_base_revision;
+            request["revision"] = operation == create_draft ? Json{} : state.revision;
+        } else {
+            request["action"] = "save_core_config";
+            request["revision"] = state.revision;
+        }
+        break;
+    case discard_draft:
+        request["action"] = "discard_core_config_draft";
+        request["revision"] = state.revision;
+        break;
+    case preflight:
+        request["action"] = "preflight_core_config_draft";
+        request["revision"] = state.revision;
+        break;
+    case apply:
+        request["action"] = "apply_core_config_draft";
+        request["token"] = field(state.preflight, "token");
+        break;
+    case recover:
+        request["action"] = "recover_core_config_draft";
+        break;
     }
-    state.request = session.submit(std::move(request), request_timeout);
-    if (!state.request && operation == State::Request::load) {
+    const auto timeout =
+        operation == apply || operation == recover ? lifecycle_request_timeout : request_timeout;
+    state.request = session.submit(std::move(request), timeout);
+    if (!state.request) {
         state.error = "The configuration connection is unavailable.";
     }
 }
@@ -314,12 +363,57 @@ void reset_graph_view(State& state)
     state.zoom = 1;
 }
 
-bool config_active(const PreviewSession& session, int id)
+const Json& core_status(const PreviewSession& session)
 {
-    const auto& configs = array_field(field(field(session.data(), "server"), "core"), "configs");
-    return std::ranges::any_of(configs, [id](const Json& config) {
-        return field(config, "id") == id && bool_field(config, "active");
-    });
+    return field(field(session.data(), "server"), "core");
+}
+
+void sync_draft_status(State& state, const PreviewSession& session)
+{
+    const auto& core = core_status(session);
+    const auto& configs = array_field(core, "configs");
+    const auto row = std::ranges::find_if(
+        configs, [&](const Json& config) { return field(config, "id") == state.config_id; });
+    if (row == configs.end()) {
+        return;
+    }
+    const auto& apply = field(core, "draft_apply");
+    const bool applying_here = field(apply, "id") == state.config_id;
+    const auto& affected_configs = array_field(apply, "config_ids");
+    const bool restart_affected = applying_here || std::ranges::any_of(affected_configs, [&](const Json& id) {
+                                      return id == state.config_id;
+                                  });
+    const auto stage = applying_here ? string_field(apply, "state") : std::string_view{};
+    const bool active = bool_field(*row, "active");
+    const bool has_draft = bool_field(*row, "has_draft");
+    const auto& revision = field(core, "run_revision");
+    const auto run_revision = revision.is_number_unsigned() ? revision.get<std::uint64_t>() : 0;
+    const auto previous_stage = std::string_view(state.apply_stage);
+    if (state.versioned &&
+        (active != state.active || has_draft != state.registry_has_draft ||
+         (active && run_revision != state.run_revision) || restart_affected != state.restart_affected ||
+         (stage != previous_stage && (stage.empty() || stage == "recovery_available")))) {
+        state.refresh_needed = true;
+    }
+    if (stage != previous_stage) {
+        state.applied_feedback.clear();
+        if (stage.empty() && active) {
+            if (previous_stage == "recovering") {
+                state.applied_feedback = "WaterWall restarted with the previous configuration.";
+            } else if ((previous_stage == "checking_startup" || previous_stage == "restarting") &&
+                       !has_draft) {
+                state.applied_feedback = "Draft applied. WaterWall stayed running after restart.";
+            }
+        }
+    } else if (!active) {
+        state.applied_feedback.clear();
+    }
+    state.active = active;
+    state.registry_has_draft = has_draft;
+    state.restart_affected = restart_affected;
+    state.run_revision = run_revision;
+    state.apply_stage = stage;
+    state.startup_error = applying_here ? string_field(apply, "error") : std::string_view{};
 }
 
 void add_text(ImDrawList& draw, ImVec2 where, ImU32 color, std::string_view value, float size,
@@ -543,6 +637,10 @@ constexpr char json_title[] = "Saved configuration JSON";
 constexpr char edit_json_title[] = "Edit configuration JSON";
 constexpr char import_title[] = "Resolve and save configuration";
 constexpr char reload_title[] = "Reload configuration";
+constexpr char discard_draft_title[] = "Discard draft";
+constexpr char discard_draft_question[] = "Delete this draft and all of its changes?";
+constexpr char review_draft_title[] = "Review draft";
+constexpr char recover_draft_title[] = "Return to previous configuration";
 
 const Json& import_schematic()
 {
@@ -571,6 +669,12 @@ const char* title(State::Dialog dialog)
         return import_title;
     case State::Dialog::reload:
         return reload_title;
+    case State::Dialog::discard_draft:
+        return discard_draft_title;
+    case State::Dialog::review_draft:
+        return review_draft_title;
+    case State::Dialog::recover_draft:
+        return recover_draft_title;
     case State::Dialog::none:
         return "";
     }
@@ -581,6 +685,7 @@ void open_dialog(State& state, State::Dialog dialog)
 {
     state.dialog = dialog;
     state.error.clear();
+    state.dismiss_dialog = false;
     state.link_from.reset();
     state.last_clicked_node.reset();
     if (dialog == State::Dialog::add) {
@@ -600,7 +705,7 @@ void open_dialog(State& state, State::Dialog dialog)
         state.settings_text = settings.is_null() ? "{}" : settings.dump(2);
         state.invalid_setting_inputs.clear();
     } else if (dialog == State::Dialog::json) {
-        state.json_text = state.saved.dump(2);
+        state.json_text = (showing_base(state) ? state.base : state.saved).dump(2);
     } else if (dialog == State::Dialog::edit_json) {
         state.json_text = state.draft.dump(2);
         state.import_config = {};
@@ -619,6 +724,7 @@ void close_dialog(State& state, bool preserve_error = false)
         state.import_config = {};
     }
     state.dialog = State::Dialog::none;
+    state.dismiss_dialog = false;
     if (!preserve_error) {
         state.error.clear();
     }
@@ -1351,9 +1457,164 @@ void draw_config_json_editor(const std::string& initial_text, bool read_only)
                             {left, top, std::max(0.0f, right - left), std::max(0.0f, bottom - top)});
 }
 
+std::vector<std::string> preflight_details(const State& state)
+{
+    std::vector<std::string> details;
+    for (const auto& check : array_field(state.preflight, "checks")) {
+        const auto status = string_field(check, "status");
+        const auto label = string_field(check, "label");
+        const auto message = string_field(check, "message");
+        if (label.empty()) {
+            continue;
+        }
+        const auto prefix = status == "passed" ? "Passed" : status == "failed" ? "Failed" : "Pending";
+        auto line = std::format("{} · {}", prefix, label);
+        if (!message.empty()) {
+            line += std::format(". {}", message);
+        }
+        details.push_back(std::move(line));
+    }
+    return details;
+}
+
+void start_preflight(State& state, PreviewSession& session)
+{
+    state.preflight = {};
+    submit(state, session, State::Request::preflight);
+}
+
+bool can_discard_draft(const State& state, const PreviewSession& session)
+{
+    return state.has_persistent_draft() && !state.request && state.apply_stage.empty() && session.ready();
+}
+
+void render_draft_dialog(State& state, PreviewSession& session)
+{
+    const bool pending = state.request.has_value();
+    const bool can_submit = !pending && session.ready();
+    if (state.dialog == State::Dialog::review_draft) {
+        const bool current = can_submit && !state.refresh_needed;
+        const bool can_apply =
+            current && state.active && field(core_status(session), "draft_apply").is_null() &&
+            field(state.preflight, "token").is_string() &&
+            !array_field(state.preflight, "affected_configs").empty() && state.base != state.saved;
+        Dialog popup(review_draft_title, 640,
+                     {{"Cancel", pending && state.operation == State::Request::apply},
+                      {"Run checks again", !current},
+                      {"Apply and restart", !can_apply}},
+                     {.busy = pending});
+        if (!popup) {
+            return;
+        }
+        if (state.dismiss_dialog) {
+            close_dialog(state);
+            return;
+        }
+        wrapped(state.active ? "Compare Running and Draft" : "Compare Saved and Draft");
+        ImGui::Spacing();
+        if (state.changes.runtime.empty()) {
+            wrapped("No traffic-affecting changes.", Color::secondary_text);
+        } else {
+            for (const auto& line : state.changes.runtime) {
+                wrapped(line);
+            }
+        }
+        if (!state.changes.layout.empty()) {
+            ImGui::SetNextItemOpen(state.layout_expanded, ImGuiCond_Always);
+            state.layout_expanded = ImGui::TreeNode("Layout changes");
+            if (state.changes.moved) {
+                wrapped(describe_node_moves(state.changes.moved), Color::secondary_text);
+            }
+            if (state.layout_expanded) {
+                for (const auto& line : state.changes.layout) {
+                    wrapped(line);
+                }
+                ImGui::TreePop();
+            }
+        }
+        const auto& affected = array_field(state.preflight, "affected_configs");
+        if (!affected.empty()) {
+            ImGui::Separator();
+            wrapped("Applying this draft restarts the shared WaterWall process and interrupts these "
+                    "configurations.",
+                    Color::warning);
+            for (const auto& config : affected) {
+                ImGui::Bullet();
+                ImGui::SameLine();
+                wrapped(string_value(config));
+            }
+        }
+        const auto checks = preflight_details(state);
+        if (!checks.empty()) {
+            ImGui::Separator();
+            wrapped("Validation");
+            for (const auto& check : checks) {
+                wrapped(check, Color::secondary_text);
+            }
+        }
+        if (state.base == state.saved) {
+            wrapped("This draft matches the base graph.", Color::secondary_text);
+        }
+        if (!state.error.empty()) {
+            wrapped(state.error, Color::error);
+        }
+        if (state.refresh_needed) {
+            wrapped("The configuration changed. Close and reopen this review to check the current versions.",
+                    Color::warning);
+        }
+        const auto action = popup.footer();
+        if (action == 0 || (!(pending && state.operation == State::Request::apply) &&
+                            ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+            if (state.operation == State::Request::preflight) {
+                session.abandon(state.request);
+            }
+            close_dialog(state);
+        } else if (action == 1) {
+            start_preflight(state, session);
+        } else if (action == 2) {
+            submit(state, session, State::Request::apply);
+        }
+        return;
+    }
+
+    const bool recovering = state.dialog == State::Dialog::recover_draft;
+    const bool can_confirm = recovering ? can_submit && state.apply_stage == "recovery_available"
+                                        : can_discard_draft(state, session);
+    const auto* label = recovering ? recover_draft_title : discard_draft_title;
+    Dialog popup(label, recovering ? 610 : 470, {{"Cancel", pending}, {label, !can_confirm}},
+                 {.busy = pending});
+    if (!popup) {
+        return;
+    }
+    if (state.dismiss_dialog) {
+        close_dialog(state);
+        return;
+    }
+    if (recovering) {
+        wrapped("Restart WaterWall with the configuration from before this apply. Wave will keep the draft "
+                "and use the current account databases and traffic records.");
+    } else {
+        wrapped(discard_draft_question);
+    }
+    if (!state.error.empty()) {
+        wrapped(state.error, Color::error);
+    }
+    const auto action = popup.footer();
+    if (action == 0 || (!pending && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+        close_dialog(state);
+    } else if (action == 1) {
+        submit(state, session, recovering ? State::Request::recover : State::Request::discard_draft);
+    }
+}
+
 void render_dialog(State& state, PreviewSession& session, bool reload_finished)
 {
     if (state.dialog == State::Dialog::none) {
+        return;
+    }
+    if (state.dialog == State::Dialog::review_draft || state.dialog == State::Dialog::recover_draft ||
+        state.dialog == State::Dialog::discard_draft) {
+        render_draft_dialog(state, session);
         return;
     }
     if (!ImGui::IsPopupOpen(title(state.dialog))) {
@@ -1523,8 +1784,10 @@ struct GraphStatus {
 };
 
 constexpr char unsaved_status[] = "Unsaved changes";
+constexpr char creating_draft_status[] = "Creating draft";
+constexpr char draft_switch_locked[] = "Save or discard draft changes to switch versions.";
 
-GraphStatus graph_status(const State& state, bool active)
+GraphStatus graph_status(const State& state)
 {
     if (!state.error.empty() && state.dialog == State::Dialog::none) {
         return {state.error, Color::error};
@@ -1532,11 +1795,22 @@ GraphStatus graph_status(const State& state, bool active)
     if (state.reply && !state.reply->ok() && !state.reply->message.empty()) {
         return {state.reply->message, Color::error};
     }
-    if (active) {
+    if (state.active && !state.versioned) {
         return {"Stop the core to edit this configuration.", Color::warning};
     }
     if (state.link_from) {
         return {"Select the node to connect."};
+    }
+    if (state.request && state.operation == State::Request::create_draft) {
+        return {creating_draft_status};
+    }
+    if (state.has_persistent_draft() && state.show_draft) {
+        if (state.request &&
+            (state.operation == State::Request::save || state.operation == State::Request::save_import)) {
+            return {"Saving draft"};
+        }
+        return state.dirty ? GraphStatus{"Unsaved draft changes", Color::warning}
+                           : GraphStatus{"Draft saved", Color::success};
     }
     return {state.dirty ? unsaved_status : ""};
 }
@@ -1560,6 +1834,9 @@ std::optional<ImVec2> menu_status_position(std::string_view message)
 
 void save_menu_item(State& state, PreviewSession& session)
 {
+    if (state.versioned && (state.active || state.has_persistent_draft())) {
+        return;
+    }
     if (state.dirty) {
         ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::warning));
     }
@@ -1616,7 +1893,179 @@ State::Dialog graph_context_menu(State& state, PreviewSession& session, float wi
     return dialog;
 }
 
-void render_graph_pane(State& state, PreviewSession& session, bool active, bool narrow)
+void select_graph_version(State& state, bool draft)
+{
+    if (state.show_draft != draft) {
+        state.show_draft = draft;
+        state.selected.reset();
+        state.link_from.reset();
+        state.grabbed.reset();
+        state.last_clicked_node.reset();
+        state.touch_node.reset();
+        state.context_node.reset();
+    }
+}
+
+bool graph_version_switch(const char* baseline, bool show_draft, float height)
+{
+    constexpr char draft_label[] = "Draft";
+    const auto base_size = ImGui::CalcTextSize(baseline);
+    const auto draft_size = ImGui::CalcTextSize(draft_label);
+    const float half_width = std::max(base_size.x, draft_size.x) + 2.f * ImGui::GetStyle().FramePadding.x;
+    const float track_height = height > 0 ? height : ImGui::GetFrameHeight();
+    const bool pressed =
+        ImGui::InvisibleButton("Graph version", {2.f * half_width, track_height}, ImGuiButtonFlags_EnableNav);
+    const auto min = ImGui::GetItemRectMin();
+    const auto max = ImGui::GetItemRectMax();
+    const float middle = min.x + half_width;
+    if (!ImGui::IsItemVisible()) {
+        return show_draft;
+    }
+
+    const auto color = [](Color value) { return ImGui::GetColorU32(packed(value)); };
+    auto& draw = *ImGui::GetWindowDrawList();
+    const bool hovered = ImGui::IsItemHovered();
+    const float radius = track_height / 2.f;
+    draw.AddRectFilled(min, max, color(hovered ? Color::hover : Color::inset), radius);
+    draw.AddRect(min, max, color(Color::control_border), radius);
+    constexpr float inset = 2.f;
+    const ImVec2 selected_min{(show_draft ? middle : min.x) + inset, min.y + inset};
+    const ImVec2 selected_max{(show_draft ? max.x : middle) - inset, max.y - inset};
+    draw.AddRectFilled(selected_min, selected_max, color(Color::selected), radius - inset);
+    draw.AddRect(selected_min, selected_max, color(Color::accent), radius - inset);
+    const auto draw_label = [&](const char* label, ImVec2 size, float left, bool selected) {
+        draw.AddText({left + (half_width - size.x) / 2.f, min.y + (track_height - size.y) / 2.f},
+                     color(selected ? Color::primary_text : Color::secondary_text), label);
+    };
+    draw_label(baseline, base_size, min.x, !show_draft);
+    draw_label(draft_label, draft_size, middle, show_draft);
+    if (hovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    if (!pressed) {
+        return show_draft;
+    }
+    // The clicked label selects a side. Keyboard activation switches to the other version.
+    return ImGui::IsMouseReleased(ImGuiMouseButton_Left) ? ImGui::GetIO().MousePos.x >= middle : !show_draft;
+}
+
+const char* base_version_label(const State& state)
+{
+    if (state.apply_stage == "recovery_available" || state.apply_stage == "recovering") {
+        return "Previous";
+    }
+    return state.active ? "Running" : "Saved";
+}
+
+void render_version_bar(State& state, PreviewSession& session, bool narrow)
+{
+    constexpr char save_label[] = "Save draft";
+    constexpr char review_label[] = "Review and apply";
+    constexpr float vertical_gap = 6.f;
+    const bool has_draft = state.has_persistent_draft();
+    if (!has_draft && !state.draft_error.empty()) {
+        wrapped(state.draft_error, Color::error);
+    }
+    if (!has_draft && (!state.active || !state.versioned)) {
+        return;
+    }
+
+    const char* baseline = base_version_label(state);
+    const float height = narrow ? 44.f : 0.f;
+    const float inset = narrow ? 4.f : 10.f;
+    const bool idle = !state.request && session.ready();
+    const bool unsaved_draft = state.has_unsaved_persistent_draft();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + vertical_gap);
+    ImGui::Indent(inset);
+    const bool can_select =
+        idle && !unsaved_draft && (has_draft || (state.apply_stage.empty() && state.draft_error.empty()));
+    ImGui::BeginDisabled(!can_select);
+    const bool draft_selected = graph_version_switch(baseline, has_draft && state.show_draft, height);
+    ImGui::EndDisabled();
+    if (unsaved_draft &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", draft_switch_locked);
+    }
+    if (!has_draft) {
+        if (draft_selected) {
+            submit(state, session, State::Request::create_draft);
+        }
+        ImGui::Unindent(inset);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + vertical_gap);
+        return;
+    }
+
+    select_graph_version(state, draft_selected);
+
+    const auto& style = ImGui::GetStyle();
+    const auto button_space = [&](const char* label) { return button_width(label) + style.ItemSpacing.x; };
+    const float group_gap = style.ItemSpacing.x + (narrow ? 4.f : 8.f);
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - inset;
+    const float action_width =
+        group_gap + button_width(review_label) + (state.show_draft ? button_space(save_label) : 0.f);
+    if (right - ImGui::GetItemRectMax().x >= action_width) {
+        ImGui::SameLine(0.f, group_gap);
+    }
+    if (state.show_draft) {
+        ImGui::BeginDisabled(!state.graph_editable || !state.dirty);
+        if (theme::button(save_label, {0, height})) {
+            save_config_nodes(state, session);
+        }
+        ImGui::EndDisabled();
+        if (right - ImGui::GetItemRectMax().x >= button_space(review_label)) {
+            ImGui::SameLine();
+        }
+    }
+    ImGui::BeginDisabled(!idle || state.dirty || !field(core_status(session), "draft_apply").is_null());
+    if (theme::button(review_label, {0, height})) {
+        state.changes = describe_graph_changes(state.base, state.saved);
+        state.layout_expanded = false;
+        open_dialog(state, State::Dialog::review_draft);
+        start_preflight(state, session);
+    }
+    ImGui::EndDisabled();
+    if (right - ImGui::GetItemRectMax().x >= group_gap + button_width(discard_draft_title)) {
+        ImGui::SameLine(0.f, group_gap);
+    }
+    ImGui::BeginDisabled(!can_discard_draft(state, session));
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::error));
+    if (theme::button(discard_draft_title, {0, height})) {
+        open_dialog(state, State::Dialog::discard_draft);
+    }
+    ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+    if (state.apply_stage.empty() && state.base_revision != state.draft_base_revision) {
+        wrapped("The base configuration changed. You can review, copy, or discard this draft.",
+                Color::warning);
+    }
+    ImGui::Unindent(inset);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + vertical_gap);
+}
+
+void render_recovery_notice(State& state, PreviewSession& session, bool narrow)
+{
+    if (state.apply_stage == "recovery_available") {
+        wrapped(state.startup_error.empty() ? "WaterWall stopped during startup after applying the draft."
+                                            : std::string_view(state.startup_error),
+                Color::error);
+        ImGui::BeginDisabled(state.request.has_value() || !session.ready());
+        if (theme::button(recover_draft_title, {0, narrow ? 44.f : 0.f})) {
+            open_dialog(state, State::Dialog::recover_draft);
+        }
+        ImGui::EndDisabled();
+    } else if (!state.apply_stage.empty()) {
+        wrapped(state.apply_stage == "recovering" ? "Returning to the previous configuration…"
+                                                  : "Restarting WaterWall and checking startup…",
+                Color::warning);
+        if (!state.startup_error.empty()) {
+            wrapped(state.startup_error, Color::warning);
+        }
+    } else if (!state.applied_feedback.empty()) {
+        wrapped(state.applied_feedback, Color::success);
+    }
+}
+
+void render_graph_pane(State& state, PreviewSession& session, bool narrow)
 {
     auto& pane = *ImGui::GetCurrentWindow();
     const auto previous_content_max = pane.DC.CursorMaxPos;
@@ -1653,7 +2102,11 @@ void render_graph_pane(State& state, PreviewSession& session, bool active, bool 
                 if (ImGui::MenuItem("Edit JSON", nullptr, false, state.graph_editable)) {
                     dialog = State::Dialog::edit_json;
                 }
-                if (ImGui::MenuItem("View saved JSON")) {
+                const char* json_label = showing_base(state) && state.active && state.versioned
+                                             ? "View running JSON"
+                                         : state.show_draft ? "View saved draft JSON"
+                                                            : "View saved JSON";
+                if (ImGui::MenuItem(json_label)) {
                     dialog = State::Dialog::json;
                 }
                 if (ImGui::MenuItem("Reload", nullptr, false, !state.request && session.ready())) {
@@ -1662,6 +2115,10 @@ void render_graph_pane(State& state, PreviewSession& session, bool active, bool 
                     } else {
                         submit(state, session, State::Request::load);
                     }
+                }
+                if (state.has_persistent_draft() &&
+                    ImGui::MenuItem(discard_draft_title, nullptr, false, can_discard_draft(state, session))) {
+                    dialog = State::Dialog::discard_draft;
                 }
                 ImGui::EndMenu();
             }
@@ -1679,7 +2136,7 @@ void render_graph_pane(State& state, PreviewSession& session, bool active, bool 
                 state.dialog != State::Dialog::reload) {
                 draw_busy_spinner(ImGui::GetFrameHeight());
             }
-            status = graph_status(state, active);
+            status = graph_status(state);
             if (const auto position = menu_status_position(status.message)) {
                 ImGui::GetWindowDrawList()->AddText(*position, packed(status.color), status.message.data(),
                                                     status.message.data() + status.message.size());
@@ -1769,32 +2226,78 @@ void ConfigNodesState::drag_touch(float dx, float dy)
     }
 }
 
+bool ConfigNodesState::has_unsaved_persistent_draft() const
+{
+    if (has_persistent_draft()) {
+        return dirty || (request && operation == Request::save_import);
+    }
+    return dirty && request && operation == Request::create_draft;
+}
+
 void update_config_nodes(ConfigNodesState& state, PreviewSession& session)
 {
+    using enum State::Request;
     auto result = session.take_reply(state.request);
     if (!result) {
         return;
     }
-    const bool loading = state.operation == State::Request::load;
+    const auto operation = state.operation;
+    const bool loading = operation == load || operation == refresh;
+    const bool saving_draft = operation == create_draft || ((operation == save || operation == save_import) &&
+                                                            state.has_persistent_draft());
+    const bool workflow =
+        operation == preflight || operation == discard_draft || operation == apply || operation == recover;
+    if (operation == preflight && result->result.is_object()) {
+        state.preflight = result->result;
+    }
     if (result->ok()) {
+        if (workflow) {
+            if (operation == discard_draft) {
+                state.draft_base_revision = {};
+                select_graph_version(state, false);
+                state.saved = state.base;
+                state.draft = state.base;
+                state.revision = state.base_revision;
+                state.dirty = false;
+            }
+            state.dismiss_dialog = operation != preflight;
+            return;
+        }
         const auto& config = field(result->result, "config");
         const auto& revision = field(result->result, "revision");
-        if (!config.is_object() || !field(config, "nodes").is_array() || revision.is_null()) {
-            if (loading) {
-                state.error = "Wave did not return the configuration and its revision.";
-            } else {
-                session.add_local_log(
-                    "error",
-                    "Wave did not return the saved configuration and its revision. Reload before retrying.");
+        const auto& draft = field(result->result, "draft");
+        const auto& draft_config = field(draft, "config");
+        const auto& draft_revision = field(draft, "revision");
+        const auto& draft_base_revision = field(draft, "base_revision");
+        if (!config.is_object() || !field(config, "nodes").is_array() || revision.is_null() ||
+            ((saving_draft || !draft.is_null()) &&
+             (!draft_config.is_object() || !field(draft_config, "nodes").is_array() ||
+              draft_revision.is_null() || draft_base_revision.is_null()))) {
+            state.error = "Wave did not return the configuration and its revision. Reload before retrying.";
+            return;
+        }
+        state.versioned |= result->result.contains("draft");
+        state.base = config;
+        state.base_revision = revision;
+        state.base_editable = bool_field(result->result, "editable", !state.active);
+        state.draft_error = string_field(result->result, "draft_error");
+        state.refresh_needed = false;
+        if (operation == refresh && state.dirty) {
+            if (!state.has_persistent_draft() && draft.is_object()) {
+                state.error = "Another operator created a draft. Reload to open it.";
             }
             return;
         }
-        state.saved = config;
-        state.draft = config;
-        state.revision = revision;
+        state.draft_base_revision = draft_base_revision;
+        state.saved = draft.is_object() ? draft_config : config;
+        state.draft = state.saved;
+        state.revision = draft.is_object() ? draft_revision : revision;
         state.dirty = false;
+        if (operation == load || operation == create_draft || !state.has_persistent_draft()) {
+            select_graph_version(state, state.has_persistent_draft());
+        }
         state.context_node.reset();
-        if (state.operation == State::Request::save_import) {
+        if (operation == save_import) {
             reset_graph_view(state);
             state.reply = PreviewReply{PreviewReply::Status::accepted, {}};
         } else {
@@ -1806,13 +2309,26 @@ void update_config_nodes(ConfigNodesState& state, PreviewSession& session)
                 state.selected.reset();
             }
         }
-    } else if (loading) {
+    } else if (loading || saving_draft || workflow) {
         if (result->status == PreviewReply::Status::timed_out) {
             result->message = "Wave did not confirm the request. Reload to check the saved configuration.";
         } else if (result->status == PreviewReply::Status::disconnected) {
             result->message = "The configuration connection closed. Reconnect to continue.";
         }
-        state.reply = std::move(result);
+        if (workflow) {
+            state.error = std::move(result->message);
+            if (operation == apply) {
+                if (result->result.is_object()) {
+                    state.preflight = std::move(result->result);
+                }
+                state.preflight.erase("token");
+            }
+        } else {
+            state.reply = std::move(result);
+            if (operation == save_import) {
+                state.error = state.reply->message;
+            }
+        }
     }
 }
 
@@ -1823,6 +2339,30 @@ void save_config_nodes(ConfigNodesState& state, PreviewSession& session)
     }
 }
 
+static void refresh_or_autosave(State& state, PreviewSession& session)
+{
+    if (!state.load_requested || !session.ready() || state.request || state.dialog != State::Dialog::none) {
+        return;
+    }
+    if (state.refresh_needed) {
+        state.refresh_needed = false;
+        submit(state, session, State::Request::refresh);
+        return;
+    }
+    const bool dragging = state.grabbed && state.dragged && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    if (state.has_persistent_draft() && state.dirty && state.base_revision == state.draft_base_revision &&
+        state.apply_stage.empty() && !state.touch_node && !dragging && !state.reply && state.error.empty()) {
+        save_config_nodes(state, session);
+    }
+}
+
+void sync_hidden_config_nodes(ConfigNodesState& state, PreviewSession& session)
+{
+    sync_draft_status(state, session);
+    update_config_nodes(state, session);
+    refresh_or_autosave(state, session);
+}
+
 void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int config_id, bool narrow)
 {
     if (state.config_id != config_id) {
@@ -1831,6 +2371,7 @@ void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int c
         state.config_id = config_id;
     }
     state.viewport = {};
+    sync_draft_status(state, session);
     state.schematic_unavailable = session.ready() && waterwall_version().empty();
     if (state.schematic_unavailable) {
         state.graph_editable = false;
@@ -1842,10 +2383,13 @@ void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int c
     }
     const bool was_reloading = state.dialog == State::Dialog::reload && state.request.has_value();
     update_config_nodes(state, session);
+    refresh_or_autosave(state, session);
+    render_recovery_notice(state, session, narrow);
     if (session.status() == PreviewStatus::unavailable) {
         wrapped("The configuration connection is unavailable.", Color::warning);
         if (theme::button("Reconnect")) {
             state.load_requested = state.saved.is_object();
+            state.refresh_needed = state.versioned && state.load_requested;
             state.reply.reset();
             state.error.clear();
             session.start(true);
@@ -1867,12 +2411,14 @@ void render_config_nodes(ConfigNodesState& state, PreviewSession& session, int c
         if (!state.error.empty()) {
             wrapped(state.error, Color::error);
         }
+        render_dialog(state, session, false);
         return;
     }
 
-    const bool active = config_active(session, config_id);
-    state.graph_editable = !active && !state.request && session.ready();
-    render_graph_pane(state, session, active, narrow);
+    state.graph_editable = can_edit_graph(state, session);
+    render_version_bar(state, session, narrow);
+    state.graph_editable = can_edit_graph(state, session);
+    render_graph_pane(state, session, narrow);
     render_dialog(state, session, was_reloading && !state.request);
 }
 
@@ -1890,6 +2436,44 @@ std::string describe_config_nodes(const ConfigNodesState& state)
     const auto& list = nodes(state);
     const auto count = list.size();
     auto description = std::format("Nodes. {} {}.", count, count == 1 ? "node" : "nodes");
+    if (state.versioned && (state.active || state.has_persistent_draft())) {
+        description += std::format(" {} version.", state.show_draft ? "Draft" : base_version_label(state));
+        if (state.has_persistent_draft()) {
+            description += std::format(" Draft available. {} and Draft version switch. Review and apply. "
+                                       "Discard draft.",
+                                       base_version_label(state));
+            if (state.apply_stage.empty() && state.base_revision != state.draft_base_revision) {
+                description +=
+                    " The base configuration changed. You can review, copy, or discard this draft.";
+            }
+            if (state.dirty) {
+                description += state.request ? " Saving draft." : " Unsaved draft changes.";
+            } else {
+                description += " Draft saved.";
+            }
+            if (state.has_unsaved_persistent_draft()) {
+                description += std::format(" {}", draft_switch_locked);
+            }
+        } else if (state.active && state.draft_error.empty()) {
+            description += " Running and Draft version switch.";
+            if (state.request && state.operation == State::Request::create_draft) {
+                description += std::format(" {}.", creating_draft_status);
+            } else {
+                description += " Select Draft to create it.";
+            }
+        }
+    }
+    if (!state.draft_error.empty()) {
+        description += ' ' + state.draft_error;
+    }
+    if (state.apply_stage == "recovery_available") {
+        description += std::format(" {} {}.", state.startup_error, recover_draft_title);
+    } else if (!state.apply_stage.empty()) {
+        description += state.apply_stage == "recovering" ? " Returning to the previous configuration."
+                                                         : " Restarting WaterWall and checking startup.";
+    } else if (!state.applied_feedback.empty()) {
+        description += ' ' + state.applied_feedback;
+    }
     if (state.selected && *state.selected < count) {
         const auto& node = list[*state.selected];
         description += std::format(" Selected {}. Type {}.", name_of(node), string_field(node, "type"));
@@ -1908,13 +2492,54 @@ std::string describe_config_nodes(const ConfigNodesState& state)
         if (state.dialog == State::Dialog::confirm_import) {
             description += ' ';
             description += import_notice();
+        } else if (state.dialog == State::Dialog::discard_draft) {
+            description += ' ';
+            description += discard_draft_question;
+        }
+        if (state.dialog == State::Dialog::review_draft) {
+            const auto append_lines = [&](const auto& lines) {
+                constexpr std::size_t limit = 12;
+                for (const auto& line : lines | std::views::take(limit)) {
+                    description += ' ' + line;
+                }
+                if (lines.size() > limit) {
+                    description += std::format(" {} additional changes.", lines.size() - limit);
+                }
+            };
+            if (state.changes.runtime.empty()) {
+                description += " No traffic-affecting changes.";
+            }
+            append_lines(state.changes.runtime);
+            if (!state.changes.layout.empty()) {
+                description +=
+                    state.layout_expanded ? " Layout changes expanded." : " Layout changes collapsed.";
+                if (state.changes.moved) {
+                    description += ' ' + describe_node_moves(state.changes.moved);
+                }
+                if (state.layout_expanded) {
+                    append_lines(state.changes.layout);
+                }
+            }
+            const auto& affected = array_field(state.preflight, "affected_configs");
+            if (!affected.empty()) {
+                description += " Applying this draft restarts the shared WaterWall process and interrupts "
+                               "these configurations.";
+                for (const auto& config : affected) {
+                    description += std::format(" {}.", string_value(config));
+                }
+            }
+            append_lines(preflight_details(state));
+            if (state.refresh_needed) {
+                description +=
+                    " The configuration changed. Close and reopen this review to check the current versions.";
+            }
         }
         if ((state.dialog == State::Dialog::add || state.dialog == State::Dialog::edit) &&
             state.custom_json) {
             description += " Custom JSON enabled.";
         }
     }
-    if (state.dirty) {
+    if (state.dirty && !state.has_persistent_draft()) {
         description += " Unsaved changes.";
     }
     if (state.request) {

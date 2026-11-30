@@ -70,6 +70,290 @@ async function pasteConfigJson(page, value) {
     await confirmDialog(page, (x, y) => click(page, x, y), 740);
 }
 
+async function clickDraftControl(page, x) {
+    const [top] = await graphToolbar(page, 900, 120, 225);
+    await click(page, x, top - 26);
+}
+
+test('persists draft edits, reviews and confirms the shared restart, and offers recovery on reconnect',
+    async () => {
+        const data = fixture('running');
+        const name = 'Main gateway';
+        const otherNames = ['Internal guard', 'Backup ingress'];
+        data.server.core.configs = [name, ...otherNames, 'Disabled profile'].map((configName, index) => ({
+            id: index + 1, name: configName, enabled: index < 3, active: index < 3,
+        }));
+        const row = data.server.core.configs[0];
+        const running = {
+            name,
+            nodes: [
+                { name: 'listener', type: 'TcpListener', next: 'main', settings: { port: 8443, address: '127.0.0.1' },
+                    'panel-settings': { x: 100, y: 100 } },
+                { name: 'main', type: 'TlsServer', next: 'router',
+                    settings: { 'fallback-node-name': 'primary', 'private-key': 'previous fixture key' },
+                    'panel-settings': { x: 200, y: 200 } },
+                { name: 'router', type: 'Router', next: 'primary', 'panel-settings': { x: 400, y: 105 } },
+                { name: 'primary', type: 'BlackHole', 'panel-settings': { x: 440, y: 25 } },
+                { name: 'backup', type: 'BlackHole', 'panel-settings': { x: 440, y: 180 } },
+            ],
+        };
+        const changed = {
+            ...running,
+            nodes: [
+                { ...running.nodes[0], settings: { ...running.nodes[0].settings, port: 9443 },
+                    'panel-settings': { x: 110, y: 120 } },
+                { ...running.nodes[1], settings: { 'fallback-node-name': 'backup', 'private-key': 'new fixture key' },
+                    'panel-settings': { x: 210, y: 220 } },
+                { ...running.nodes[2], next: 'backup' },
+                ...running.nodes.slice(3),
+            ],
+        };
+        const descriptor = (draft = null) => ({ config: running, revision: 'running-revision', editable: false, draft });
+        const saved = (config, revision) => ({ config, revision, base_revision: 'running-revision' });
+        const newPage = () => workspace.browser.newPage({
+            viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'],
+        });
+        const open = async (page, result) => {
+            const preview = await mockPreview(page, data);
+            await page.goto(workspace.url);
+            await page.getByRole('link', { name, exact: true }).focus();
+            await page.keyboard.press('Enter');
+            const load = await preview.action(0);
+            assertRequest(load.request, { action: 'get_core_config', id: row.id });
+            load.reply({ result });
+            return preview;
+        };
+        const first = await newPage();
+        try {
+            const preview = await open(first, descriptor());
+            await status(first, /Running version\. Running and Draft version switch\./);
+            await clickDraftControl(first, 242);
+            await settleCanvas(first);
+            await status(first, /Running version\./);
+            assert.equal(preview.actions.length, 1, 'Selecting the Running half leaves the active graph as it is.');
+            await clickDraftControl(first, 312);
+            const create = await preview.action(1);
+            assertRequest(create.request, {
+                action: 'save_core_config_draft', id: row.id, config: running, base_revision: 'running-revision',
+                revision: null,
+            });
+            await status(first, /Running version.*Creating draft.*Operation in progress/);
+            await clickDraftControl(first, 312);
+            await settleCanvas(first);
+            assert.equal(preview.actions.length, 2, 'The Draft half sends one request while creation is pending.');
+            row.has_draft = true;
+            create.reply({ result: descriptor(saved(running, 'first-draft')) });
+            await status(first, /Draft version.*Draft saved/);
+            const [top, bottom] = await graphToolbar(first, 600, 120, 225);
+            // The running-draft toolbar supplies Save draft above the graph menus.
+            await click(first, 268, (top + bottom) / 2);
+            await click(first, 268, bottom + 18);
+            await status(first, /Edit configuration JSON\./);
+            await pasteConfigJson(first, JSON.stringify(changed.nodes));
+            const save = await preview.action(2);
+            const saveRequest = {
+                action: 'save_core_config_draft', id: row.id, config: changed, base_revision: 'running-revision',
+                revision: 'first-draft',
+            };
+            assertRequest(save.request, saveRequest);
+            await status(first, /Draft version.*Saving draft.*Operation in progress/);
+            await clickDraftControl(first, 242);
+            await settleCanvas(first);
+            await status(first, /Draft version.*Saving draft.*Operation in progress/);
+            save.reply({ ok: false, feedback: 'Could not save the draft.' });
+            await status(first, /Draft version.*Unsaved draft changes.*Could not save the draft/);
+            await status(first, /Save or discard draft changes to switch versions\./);
+            await clickDraftControl(first, 242);
+            await settleCanvas(first);
+            await status(first, /Draft version.*Unsaved draft changes.*Could not save the draft/);
+            assert.equal(preview.actions.length, 3, 'An unsuccessful save keeps the draft open until a retry.');
+
+            await clickDraftControl(first, 405);
+            const retry = await preview.action(3);
+            assertRequest(retry.request, saveRequest);
+            const edited = descriptor(saved(changed, 'edited-draft'));
+            retry.reply({ result: edited });
+            await status(first, /Draft version.*Draft saved/);
+            await clickDraftControl(first, 242);
+            await status(first, /Running version.*Draft available/);
+            assert.equal(preview.actions.length, 4);
+
+            const [menuTop, menuBottom] = await graphToolbar(first, 600, 120, 225);
+            await click(first, 268, (menuTop + menuBottom) / 2);
+            await click(first, 268, menuBottom + 64);
+            const reload = await preview.action(4);
+            assertRequest(reload.request, { action: 'get_core_config', id: row.id });
+            reload.reply({ result: edited });
+            await status(first, /Draft version.*Draft saved/);
+        } finally {
+            await first.close();
+        }
+
+        const reopened = await newPage();
+        try {
+            const preview = await open(reopened, descriptor(saved(changed, 'edited-draft')));
+            await status(reopened, /Draft version.*Draft saved/);
+            await clickDraftControl(reopened, 518);
+            const plan = {
+                token: 'review-plan',
+                affected_configs: [name, ...otherNames],
+                checks: [
+                    { id: 'references', label: 'Graph references', status: 'passed' },
+                    { id: 'waterwall', label: 'WaterWall startup checks', status: 'pending' },
+                ],
+            };
+            const replyToCheck = async (index, result = plan) => {
+                const check = await preview.action(index);
+                assertRequest(check.request,
+                    { action: 'preflight_core_config_draft', id: row.id, revision: 'edited-draft' });
+                check.reply({ result });
+                await status(reopened, /Pending · WaterWall startup checks/);
+            };
+            await replyToCheck(1);
+            await status(reopened, /Review draft/);
+            await status(reopened, /Listen port on TcpListener.*listener.*changed from 8443 to 9443/);
+            await status(reopened, /TlsServer.*main.*now sends its fallback to.*backup/);
+            await status(reopened, /Default next node on Router “router” changed from “primary” to “backup”\./);
+            await status(reopened, /Layout changes collapsed\. 2 nodes moved on the canvas/);
+            const described = await reopened.locator('#canvas').getAttribute('aria-label');
+            assert.match(described, /interrupts these configurations\. Main gateway\. Internal guard\. Backup ingress\./);
+            assert.match(described, /Passed · Graph references/);
+            assert.match(described, /Pending · WaterWall startup checks/);
+            assert.doesNotMatch(described, /Disabled profile|previous fixture key|new fixture key|listener” moved|main” moved/);
+            assert.equal(preview.actions.length, 2, 'Opening and reading the review cannot restart the core.');
+            const { top } = await dialogFrame(reopened);
+            await click(reopened, 404, top + 165);
+            await status(reopened, /Layout changes expanded.*listener” moved on the canvas/);
+            await click(reopened, 610, (await dialogFrame(reopened)).bottom - 25);
+            await reopened.getByRole('img', { name: /Review draft\./ }).waitFor({ state: 'hidden', timeout });
+            assert.equal(preview.actions.length, 2, 'Canceling the review does not send an apply request.');
+
+            await clickDraftControl(reopened, 518);
+            await replyToCheck(2, { ...plan, token: null, checks: [
+                ...plan.checks,
+                { id: 'dependencies', label: 'Known WaterWall file dependencies', status: 'failed',
+                    message: 'Missing missing-geoip.mmdb.' },
+            ] });
+            await status(reopened, /Failed · Known WaterWall file dependencies.*missing-geoip\.mmdb/);
+            await confirmDialog(reopened, (x, y) => click(reopened, x, y), 640);
+            await settleCanvas(reopened);
+            assert.equal(preview.actions.length, 3, 'A failed preflight keeps Apply and restart disabled.');
+            await click(reopened, 734, (await dialogFrame(reopened)).bottom - 25);
+            await replyToCheck(3);
+            await confirmDialog(reopened, (x, y) => click(reopened, x, y), 640);
+            const apply = await preview.action(4);
+            assertRequest(apply.request, { action: 'apply_core_config_draft', id: row.id, token: 'review-plan' });
+            data.server.core.draft_apply = { id: row.id, state: 'restarting' };
+            apply.reply();
+            await status(reopened, /Restarting WaterWall and checking startup/);
+        } finally {
+            await reopened.close();
+        }
+
+        data.server.core.state = 'stopped';
+        for (const config of data.server.core.configs) config.active = false;
+        const startupFailure = 'WaterWall exited during draft startup.';
+        data.server.core.draft_apply = { id: row.id, state: 'recovery_available', error: startupFailure };
+        const recovering = await newPage();
+        try {
+            const preview = await mockPreview(recovering, data);
+            await recovering.goto(workspace.url);
+            await status(recovering, /Configuration recovery available for Main gateway\. Open failed draft\./);
+            await click(recovering, 287, 113);
+            const load = await preview.action(0);
+            assertRequest(load.request, { action: 'get_core_config', id: row.id });
+            load.reply({ result: descriptor(saved(changed, 'edited-draft')) });
+            await status(recovering, /WaterWall exited during draft startup\. Return to previous configuration/);
+            const [top] = await graphToolbar(recovering, 600, 120, 285);
+            await click(recovering, 339, top - 67);
+            await recovering.waitForFunction(() => document.getElementById('panel-controls').inert);
+            assert.equal(preview.actions.length, 1, 'Opening the recovery dialog waits for confirmation.');
+            await confirmDialog(recovering, (x, y) => click(recovering, x, y), 610);
+            const recover = await preview.action(1);
+            assertRequest(recover.request, { action: 'recover_core_config_draft', id: row.id });
+            data.server.core.draft_apply.state = 'recovering';
+            recover.reply();
+            await status(recovering, /Returning to the previous configuration\./);
+        } finally {
+            await recovering.close();
+        }
+    });
+
+test('switches graph versions and discards a draft only after confirmation', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const data = fixture('running');
+    const [row] = data.server.core.configs;
+    row.has_draft = true;
+    const running = { name: row.name, nodes: [{ name: 'Running sink', type: 'BlackHole' }] };
+    const draft = { ...running, nodes: [...running.nodes, { name: 'Draft sink', type: 'BlackHole' }] };
+    const baseline = { config: running, revision: 'running-revision', editable: false };
+    const preview = await mockPreview(page, data);
+    const openDiscard = async x => {
+        await clickDraftControl(page, x);
+        await status(page, /Discard draft\. Delete this draft and all of its changes\?/);
+        assert.equal(preview.actions.length, 1, 'Opening the confirmation keeps the saved draft.');
+    };
+    const selectVersion = async draftSelected => {
+        await clickDraftControl(page, draftSelected ? 312 : 242);
+        await settleCanvas(page);
+        const description = draftSelected ? /2 nodes\. Draft version.*Discard draft/
+            : /1 node\. Running version.*Discard draft/;
+        await status(page, description);
+    };
+    try {
+        await page.goto(workspace.url);
+        await page.getByRole('link', { name: row.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const initial = await preview.action(0);
+        assertRequest(initial.request, { action: 'get_core_config', id: row.id });
+        initial.reply({ result: {
+            ...baseline,
+            draft: { config: draft, base_revision: baseline.revision, revision: 'current-draft' },
+        } });
+        await status(page, /2 nodes\. Draft version.*Discard draft/);
+        await selectVersion(false);
+
+        await openDiscard(551);
+        await click(page, 694, (await dialogFrame(page)).bottom - 25);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        await status(page, /1 node\. Running version.*Draft available/);
+        assert.equal(preview.actions.length, 1, 'Canceling the confirmation keeps the saved draft.');
+
+        await selectVersion(true);
+        await selectVersion(true);
+        await selectVersion(false);
+        await selectVersion(false);
+        await selectVersion(true);
+        assert.equal(preview.actions.length, 1, 'Switching versions does not contact the server.');
+        await openDiscard(634);
+        await confirmDialog(page, (x, y) => click(page, x, y), 470);
+        const discard = await preview.action(1);
+        assertRequest(discard.request, { action: 'discard_core_config_draft', id: row.id, revision: 'current-draft' });
+        delete row.has_draft;
+        discard.reply();
+        const refresh = await preview.action(2);
+        assertRequest(refresh.request, { action: 'get_core_config', id: row.id });
+        refresh.reply({ result: { ...baseline, draft: null } });
+        await status(page, /1 node\. Running version\. Running and Draft version switch\./);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        await page.getByRole('img', { name: /Operation in progress/ }).waitFor({ state: 'hidden', timeout });
+        assert.equal(preview.actions.length, 3, 'Discarding a draft sends no restart action.');
+
+        await clickDraftControl(page, 312);
+        const recreate = await preview.action(3);
+        assertRequest(recreate.request, {
+            action: 'save_core_config_draft', id: row.id, config: running, base_revision: baseline.revision, revision: null,
+        });
+        row.has_draft = true;
+        recreate.reply({ result: {
+            ...baseline, draft: { config: running, base_revision: baseline.revision, revision: 'new-draft' },
+        } });
+        await status(page, /1 node\. Draft version.*Draft saved/);
+    } finally {
+        await page.close();
+    }
+});
+
 test('blocks duplicate config reloads and preserves unsaved changes on failure', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
     const data = fixture('stopped');

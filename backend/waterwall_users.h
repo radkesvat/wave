@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core_config_files.h"
+
 #include <nlohmann/json.hpp>
 
 #include <array>
@@ -81,7 +83,7 @@ struct WaterWallUsersReply {
 
 bool has_waterwall_users_api(const nlohmann::json& config);
 std::optional<std::uint16_t> available_waterwall_api_port(std::span<const nlohmann::json> configs);
-std::vector<WaterWallUsersListener> waterwall_users_listeners(const std::map<int, nlohmann::json>& launched, int id);
+std::vector<WaterWallUsersListener> waterwall_users_listeners(const CoreConfigDocuments& launched, int id);
 std::vector<WaterWallUsersEndpoint> waterwall_users_endpoints(std::span<const WaterWallUsersListener> listeners,
                                                              std::string_view config, std::string_view node,
                                                              WaterWallUsersOperation operation, bool& ambiguous);

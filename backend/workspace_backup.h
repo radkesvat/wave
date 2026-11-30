@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace wave {
@@ -27,6 +28,12 @@ struct WorkspaceBackup {
 };
 
 using WorkspaceRestoreFiles = std::map<std::string, std::array<std::uintmax_t, 5>, std::less<>>;
+
+void check_core_settings_dependencies(std::vector<std::string>& missing, const std::filesystem::path& directory,
+                                      const nlohmann::json& settings, const BackupEntries& entries = {});
+void check_config_dependencies(std::vector<std::string>& missing, const std::filesystem::path& directory,
+                               const nlohmann::json& config, std::string_view name,
+                               const BackupEntries& entries = {});
 
 BackupEntries capture_workspace_backup(const PanelDatabase& database, nlohmann::json panel,
                                       const nlohmann::json& settings, const nlohmann::json& configs);

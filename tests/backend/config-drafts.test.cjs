@@ -1,0 +1,343 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { chmod, readFile, stat, unlink, writeFile } = require('node:fs/promises');
+const { createConnection } = require('node:net');
+const { dirname, join } = require('node:path');
+const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
+const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, seedCore, timeout } =
+    require('./auth_fixture.cjs');
+
+function fixtureCore() {
+    const assert = require('node:assert/strict');
+    const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+    const { createServer } = require('node:net');
+    assert.deepEqual(process.argv.slice(2), ['--config:stdin']);
+    const settings = JSON.parse(readFileSync(0, 'utf8'));
+    const configs = settings.configs.map(path => JSON.parse(readFileSync(path, 'utf8')));
+    const launch = { pid: process.pid, settings, configs };
+    appendFileSync('fixture-launches.jsonl', JSON.stringify(launch) + '\n');
+    if (configs.some(config => config.nodes.some(node => node.settings?.port === 9444))) process.exit(17);
+    const connections = new Set();
+    const listener = createServer(socket => {
+        connections.add(socket);
+        socket.on('close', () => connections.delete(socket));
+        socket.pipe(socket);
+    });
+    listener.listen(0, '127.0.0.1', () => {
+        writeFileSync('fixture-process.json', JSON.stringify({ ...launch, port: listener.address().port }));
+    });
+    process.on('SIGTERM', () => {
+        for (const socket of connections) socket.destroy();
+        listener.close(() => process.exit(0));
+    });
+    const parent = process.ppid;
+    setInterval(() => {
+        try {
+            process.kill(parent, 0);
+        } catch {
+            process.exit(0);
+        }
+    }, 100);
+}
+
+async function waitForJson(path) {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+        try {
+            return JSON.parse(await readFile(path, 'utf8'));
+        } catch (error) {
+            if (Date.now() >= deadline || (error.code !== 'ENOENT' && !(error instanceof SyntaxError))) throw error;
+            await delay(20);
+        }
+    }
+}
+
+async function assertEcho(socket, payload) {
+    const expected = Buffer.from(payload);
+    const signal = AbortSignal.timeout(timeout);
+    socket.write(expected);
+    for (;;) {
+        const received = socket.read(expected.length);
+        if (received) {
+            assert.deepEqual(received, expected);
+            return;
+        }
+        assert.equal(socket.readableEnded, false, 'WaterWall closed the existing connection.');
+        await once(socket, 'readable', { signal });
+    }
+}
+
+async function draftFixture(t) {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    const core = await seedCore(fixture.backend);
+    await writeFile(core.program, `#!/usr/bin/env node\n(${fixtureCore})();\n`, { mode: 0o700 });
+    await fixture.start();
+    let session = await fixtureSession(fixture);
+    const open = () => openPreview(t, fixture.origin, session);
+    let client = await open();
+    let observer = await open();
+    const send = (action, fields, socket = client.socket) => requestPreview(socket, action, fields);
+    async function perform(action, fields, socket) {
+        const reply = await send(action, fields, socket);
+        assert.equal(reply.ok, true, reply.feedback);
+        return reply;
+    }
+    async function create(name, nodes, enabled) {
+        const reply = await perform('create_core_config', { name });
+        const { id } = reply.data.server.core.configs.find(config => config.name === name);
+        const { result: { config, revision } } = await perform('get_core_config', { id });
+        await perform('save_core_config', { id, config: { ...config, nodes }, revision });
+        if (enabled) await perform('set_core_config_enabled', { id, enabled });
+        return id;
+    }
+    const coreState = (matches, wait = timeout) =>
+        nextPreviewSnapshot(observer.socket, frame => matches(frame.data.server.core), wait)
+            .then(frame => frame.data.server.core);
+    async function start() {
+        const running = coreState(core => core.state === 'running');
+        await perform('start_core');
+        await running;
+        return waitForJson(core.processFile);
+    }
+    async function restartWave() {
+        assert.deepEqual(await fixture.stop(), [0, null], fixture.stderr);
+        await fixture.start();
+        session = await fixtureSession(fixture, { setup: false });
+        client = await open();
+        observer = await open();
+        return observer.initial.server.core;
+    }
+    const file = name => join(core.configDir, name, 'config.json');
+    const launchesFile = join(dirname(fixture.backend), 'fixture-launches.jsonl');
+    const launches = async () => (await readFile(launchesFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    return { core, client, open, send, perform, create, coreState, start, restartWave, file, launches };
+}
+
+const name = 'Main gateway';
+const activeNames = [name, 'Internal guard', 'Backup ingress'];
+const sink = { name: 'Sink', type: 'BlackHole' };
+const listener = { name: 'Listener', type: 'TcpListener', next: sink.name, settings: { address: '127.0.0.1', port: 8443 } };
+
+async function createProfiles(fixture) {
+    const id = await fixture.create(name, [listener, sink], true);
+    for (const other of activeNames.slice(1)) await fixture.create(other, [sink], true);
+    await fixture.create('Disabled profile', [sink], false);
+    return id;
+}
+
+function withPort(config, port) {
+    return {
+        ...config,
+        nodes: config.nodes.map(node => node.name === listener.name
+            ? { ...node, settings: { ...node.settings, port } } : node),
+    };
+}
+
+function assertPlan(result) {
+    assert.equal(typeof result.token, 'string');
+    assert.ok(result.token);
+    assert.deepEqual([...result.affected_configs].sort(), [...activeNames].sort());
+    assert.equal(result.checks.find(check => check.id === 'graph')?.status, 'passed');
+    assert.equal(result.checks.find(check => check.id === 'files')?.status, 'passed');
+    assert.equal(result.checks.find(check => check.id === 'startup')?.status, 'pending');
+    assert.ok(result.checks.every(check => check.status !== 'failed' && check.label));
+    return result.token;
+}
+
+async function getDraft(fixture, id, socket) {
+    return (await fixture.perform('get_core_config', { id }, socket)).result;
+}
+
+async function saveDraft(fixture, id, config, previous, socket) {
+    return (await fixture.perform('save_core_config_draft', {
+        id, config, base_revision: previous.draft?.base_revision ?? previous.revision,
+        revision: previous.draft?.revision ?? null,
+    }, socket)).result;
+}
+
+async function preflight(fixture, id, revision) {
+    return assertPlan((await fixture.perform('preflight_core_config_draft', { id, revision })).result);
+}
+
+test('keeps a live connection and launch unchanged while editing, reopening, checking, and discarding a draft',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { core, client, open, send, perform, file, launches } = fixture;
+        const id = await createProfiles(fixture);
+        const started = await fixture.start();
+        const connection = createConnection({ host: '127.0.0.1', port: started.port });
+        t.after(() => connection.destroy());
+        await once(connection, 'connect', { signal: AbortSignal.timeout(timeout) });
+        await assertEcho(connection, 'connected before edit');
+        const bytes = await readFile(file(name), 'utf8');
+
+        const running = await getDraft(fixture, id);
+        assert.equal(running.editable, false);
+        assert.equal(running.draft, null);
+        assert.equal(running.config.nodes[0].settings.port, 8443);
+        const changed = withPort(running.config, 9443);
+        const direct = await send('save_core_config', { id, config: changed, revision: running.revision });
+        assert.equal(direct.ok, false, direct.feedback);
+        const broken = { ...changed, nodes: [{ ...changed.nodes[0], next: 'Missing node' }, sink] };
+        const rejected = await send('save_core_config_draft', {
+            id, config: broken, base_revision: running.revision, revision: null,
+        });
+        assert.equal(rejected.ok, false, rejected.feedback);
+        assert.match(rejected.feedback, /next node/i);
+        assert.equal((await getDraft(fixture, id)).draft, null);
+        const edited = await saveDraft(fixture, id, changed, running);
+        assert.deepEqual(edited.config, running.config);
+        assert.deepEqual(edited.draft.config, changed);
+        assert.equal(edited.draft.base_revision, running.revision);
+        assert.equal(await readFile(file(name), 'utf8'), bytes);
+        await assertEcho(connection, 'still connected after save');
+
+        client.socket.close();
+        const reopened = await open();
+        assert.equal(reopened.initial.server.core.configs.find(config => config.id === id).has_draft, true);
+        const loaded = await getDraft(fixture, id, reopened.socket);
+        assert.deepEqual(loaded, edited);
+        const review = await perform('preflight_core_config_draft', { id, revision: loaded.draft.revision },
+            reopened.socket);
+        const firstToken = assertPlan(review.result);
+        await assertEcho(connection, 'still connected after review');
+        const next = withPort(changed, 9555);
+        next.nodes.push({ name: 'New accounts', type: 'AuthenticationServer' });
+        const revised = await saveDraft(fixture, id, next, loaded, reopened.socket);
+        const database = revised.draft.config.nodes.at(-1).settings['db-path'];
+        const accountFile = join(dirname(core.configDir), database);
+        await assert.rejects(stat(accountFile), { code: 'ENOENT' });
+        const staleSave = await send('save_core_config_draft', {
+            id, config: changed, base_revision: running.revision, revision: loaded.draft.revision,
+        }, reopened.socket);
+        assert.equal(staleSave.ok, false, staleSave.feedback);
+        const stalePlan = await send('apply_core_config_draft', { id, token: firstToken }, reopened.socket);
+        assert.equal(stalePlan.ok, false, stalePlan.feedback);
+        const ready = await perform('preflight_core_config_draft', { id, revision: revised.draft.revision },
+            reopened.socket);
+        await assert.rejects(stat(accountFile), { code: 'ENOENT' });
+        const otherFile = file(activeNames[1]);
+        const permission = (await stat(otherFile)).mode & 0o777;
+        try {
+            await chmod(otherFile, permission | 0o022);
+            const unsafe = await send('apply_core_config_draft', { id, token: assertPlan(ready.result) },
+                reopened.socket);
+            assert.equal(unsafe.ok, false, unsafe.feedback);
+            assert.equal(unsafe.data.server.core.state, 'running');
+        } finally {
+            await chmod(otherFile, permission);
+        }
+
+        const router = {
+            name: 'GeoIP router', type: 'Router', next: sink.name, settings: {
+                'geoip-db-path': 'missing-geoip.mmdb',
+                rules: [{ 'source-ips': ['192.0.2.0/24', '!GeoIP:IR'], target: sink.name }],
+            },
+        };
+        const missing = await saveDraft(fixture, id, {
+            ...revised.draft.config, nodes: [...revised.draft.config.nodes, router],
+        }, revised, reopened.socket);
+        const blocked = await perform('preflight_core_config_draft', { id, revision: missing.draft.revision },
+            reopened.socket);
+        assert.ok(!blocked.result.token);
+        assert.ok(blocked.result.checks.some(check => check.status === 'failed' &&
+            /missing-geoip\.mmdb/.test(check.message)));
+        await assertEcho(connection, 'still connected after blocked preflight');
+        await perform('discard_core_config_draft', { id, revision: missing.draft.revision }, reopened.socket);
+        assert.equal((await getDraft(fixture, id, reopened.socket)).draft, null);
+        assert.ok(!(await open()).initial.server.core.configs.find(config => config.id === id).has_draft);
+        await assertEcho(connection, 'still connected after discard');
+        assert.equal(await readFile(file(name), 'utf8'), bytes);
+        assert.equal((await waitForJson(core.processFile)).pid, started.pid);
+        assert.equal((await launches()).length, 1);
+    });
+
+test('restarts exactly the affected run and retires the applied draft after the startup window',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { core, perform, coreState, file, launches } = fixture;
+        const id = await createProfiles(fixture);
+        const started = await fixture.start();
+        const before = (await fixture.open()).initial.server.core;
+        await perform('apply_core_settings', { settings: { misc: { workers: 3 } } });
+        const disabled = before.configs.find(config => config.name === 'Disabled profile');
+        await perform('set_core_config_enabled', { id: disabled.id, enabled: true });
+        const running = await getDraft(fixture, id);
+        const changed = withPort(running.config, 9443);
+        const { draft } = await saveDraft(fixture, id, changed, running);
+        const token = await preflight(fixture, id, draft.revision);
+        await unlink(core.processFile);
+
+        const healthy = coreState(state => state.state === 'running' && !state.draft_apply &&
+            !state.configs.find(config => config.id === id).has_draft, 15_000);
+        await perform('apply_core_config_draft', { id, token });
+        const restarted = await waitForJson(core.processFile);
+        const after = await healthy;
+        assert.notEqual(restarted.pid, started.pid);
+        assert.ok(after.run_revision > before.run_revision);
+        assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
+        assert.deepEqual(restarted.settings, started.settings);
+        assert.deepEqual(restarted.configs, [changed, ...started.configs.slice(1)]);
+        assert.deepEqual(after.configs.filter(config => config.active).map(config => config.name).sort(),
+            [...activeNames].sort());
+        assert.deepEqual(JSON.parse(await readFile(file(name), 'utf8')), changed);
+        const runningAfter = await getDraft(fixture, id);
+        assert.deepEqual(runningAfter.config, changed);
+        assert.equal(runningAfter.draft, null);
+        assert.equal((await launches()).length, 2);
+    });
+
+test('offers recovery after immediate startup failure and returns only the previous configuration',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { core, send, perform, coreState, file, launches } = fixture;
+        const id = await fixture.create(name, [listener, sink, { name: 'Accounts', type: 'AuthenticationServer' }], true);
+        for (const other of activeNames.slice(1)) await fixture.create(other, [sink], true);
+        const started = await fixture.start();
+        const previous = await getDraft(fixture, id);
+        const { draft } = await saveDraft(fixture, id, withPort(previous.config, 9444), previous);
+        const users = previous.config.nodes.find(node => node.name === 'Accounts').settings['db-path'];
+        const accountFile = join(dirname(core.configDir), users);
+        const newUser = {
+            id: '29', name: 'New since initial launch', password: 'fixture checkpoint credential',
+            stats: { traffic: { up: '13', down: '29' } },
+        };
+        const currentUsers = { users: [newUser] };
+        await writeFile(accountFile, JSON.stringify(currentUsers));
+        const accountBytes = await readFile(accountFile, 'utf8');
+        const token = await preflight(fixture, id, draft.revision);
+        await unlink(core.processFile);
+        const failed = coreState(state => state.draft_apply?.state === 'recovery_available');
+        await perform('apply_core_config_draft', { id, token });
+        const failedState = await failed;
+        assert.equal(failedState.draft_apply.id, id);
+        assert.ok(failedState.draft_apply.error || failedState.error);
+        assert.equal(failedState.state, 'stopped');
+        assert.equal((await launches()).at(-1).configs[0].nodes[0].settings.port, 9444);
+        assert.equal(await readFile(accountFile, 'utf8'), accountBytes);
+        const afterFailure = await getDraft(fixture, id);
+        assert.deepEqual(afterFailure.config, previous.config);
+        assert.deepEqual(afterFailure.draft.config, draft.config);
+
+        const afterWaveRestart = await fixture.restartWave();
+        assert.equal(afterWaveRestart.draft_apply?.state, 'recovery_available');
+        assert.equal(afterWaveRestart.draft_apply.id, id);
+        const recovered = coreState(state => state.state === 'running' && !state.draft_apply, 15_000);
+        await perform('recover_core_config_draft', { id });
+        const previousLaunch = await waitForJson(core.processFile);
+        await recovered;
+        assert.notEqual(previousLaunch.pid, started.pid);
+        assert.deepEqual(previousLaunch.settings, started.settings);
+        assert.deepEqual(previousLaunch.configs, started.configs);
+        assert.deepEqual(JSON.parse(await readFile(file(name), 'utf8')), previous.config);
+        assert.equal(await readFile(accountFile, 'utf8'), accountBytes);
+        assert.deepEqual((await getDraft(fixture, id)).draft.config, draft.config);
+        assert.equal((await send('recover_core_config_draft', { id })).ok, false);
+        const stopped = coreState(state => state.state === 'stopped');
+        await perform('stop_core');
+        await stopped;
+        const { result } = await perform('get_config_users', { config_id: id, node: 'Accounts' });
+        const { password: _password, ...user } = newUser;
+        assert.deepEqual(result.users, [{ ...user, enabled: true }]);
+    });

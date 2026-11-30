@@ -515,6 +515,35 @@ void recover_journal(const fs::path& directory, const fs::path& journal, const J
 
 } // namespace
 
+void check_core_settings_dependencies(std::vector<std::string>& missing, const fs::path& directory,
+                                      const Json& settings, const BackupEntries& entries)
+{
+    const auto& dns = schematic_field(settings, "dns");
+    check_dependency(missing, entries, directory, schematic_field(schematic_field(settings, "misc"), "libs-path"),
+                     "Core settings", "the tunnel library directory", true);
+    check_dependency(missing, entries, directory, schematic_field(dns, "resolvconf-path"), "Core settings",
+                     "the resolver configuration file");
+    check_dependency(missing, entries, directory, schematic_field(dns, "hosts-path"), "Core settings", "the hosts file");
+}
+
+void check_config_dependencies(std::vector<std::string>& missing, const fs::path& directory, const Json& config,
+                               std::string_view name, const BackupEntries& entries)
+{
+    const auto& nodes = schematic_field(config, "nodes");
+    if (!nodes.is_array()) {
+        return;
+    }
+    for (const auto& node : nodes) {
+        const auto& settings = schematic_field(node, "settings");
+        for (const auto* key : {"cert-file", "key-file", "ca-file"}) {
+            check_dependency(missing, entries, directory, schematic_field(settings, key), name, key);
+        }
+        if (schematic_field(node, "type") == "Router") {
+            check_router_dependencies(missing, entries, directory, settings, name);
+        }
+    }
+}
+
 BackupEntries capture_workspace_backup(const PanelDatabase& database, Json panel, const Json& settings,
                                       const Json& configs)
 {
@@ -591,13 +620,7 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
     std::vector<std::string> absent;
     std::vector<std::string> missing;
     std::vector<std::string> warnings;
-    const auto& settings = manifest.at("core_settings");
-    const auto& dns = schematic_field(settings, "dns");
-    check_dependency(missing, entries, directory, schematic_field(schematic_field(settings, "misc"), "libs-path"),
-                     "Core settings", "the tunnel library directory", true);
-    check_dependency(missing, entries, directory, schematic_field(dns, "resolvconf-path"), "Core settings",
-                     "the resolver configuration file");
-    check_dependency(missing, entries, directory, schematic_field(dns, "hosts-path"), "Core settings", "the hosts file");
+    check_core_settings_dependencies(missing, directory, manifest.at("core_settings"), entries);
     for (const auto& row : manifest.at("configs")) {
         const auto name = schematic_text(row.at("name"));
         const auto path = CoreConfigFiles::relative_path(name).generic_string();
@@ -613,15 +636,7 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
             check_config_compatibility(warnings, config, name, schema);
         }
         const auto databases = config_databases(config, name, directory, schema, true);
-        for (const auto& node : config.at("nodes")) {
-            const auto& settings = schematic_field(node, "settings");
-            for (const auto* key : {"cert-file", "key-file", "ca-file"}) {
-                check_dependency(missing, entries, directory, schematic_field(settings, key), name, key);
-            }
-            if (schematic_field(node, "type") == "Router") {
-                check_router_dependencies(missing, entries, directory, settings, name);
-            }
-        }
+        check_config_dependencies(missing, directory, config, name, entries);
         for (const auto& database : databases.paths) {
             const auto recovery = database + ".backup";
             validate_database_pair(entries, database, recovery, name);

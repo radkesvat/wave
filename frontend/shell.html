@@ -627,13 +627,16 @@
           touch.lastY = event.clientY;
         });
         function cancelTouch(event) {
-          if (touch?.id === event.pointerId) touch = null;
+          if (touch?.id !== event.pointerId) return;
+          if (touch.topology) Module['_wave_end_topology_touch']();
+          touch = null;
         }
         canvas.addEventListener("pointercancel", cancelTouch);
         canvas.addEventListener("lostpointercapture", cancelTouch);
         canvas.addEventListener("pointerup", event => {
           if (touch?.id !== event.pointerId) return;
           const tapped = !touch.panning;
+          if (touch.topology) Module['_wave_end_topology_touch']();
           touch = null;
           if (!tapped) return;
           const bounds = canvas.getBoundingClientRect();

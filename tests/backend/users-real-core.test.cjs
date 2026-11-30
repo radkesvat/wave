@@ -99,7 +99,7 @@ async function pushTraffic(port, credentials, firstUsage) {
 
 test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     skip: waterwall ? false : 'Set WAVE_WATERWALL_V160 to a WaterWall 1.6.0 executable.',
-    timeout: 45_000,
+    timeout: 60_000,
 }, async t => {
     assert.match(execFileSync(waterwall, ['--version'], { encoding: 'utf8', timeout }), /\b1\.6\.0\s*$/);
     const fixture = await authFixture(t, undefined, { encrypted: false });
@@ -292,6 +292,37 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     } while (Date.now() < saveDeadline);
     assert.equal(saved.primary_save.last_result, 'success');
     assert.equal(saved.database_dirty, false);
+
+    const { result: previous } = await apply('get_core_config', { id: managed.id });
+    const candidate = structuredClone(previous.config);
+    const producerListener = candidate.nodes.find(item => item.name === 'Producer listener');
+    // WaterWall rejects the combination at startup, after Wave's graph reference checks pass.
+    producerListener.settings['port-range'] = [producerPort, producerPort];
+    const { result: { draft } } = await apply('save_core_config_draft', {
+        id: managed.id, config: candidate, base_revision: previous.revision, revision: null,
+    });
+    const beforeApply = await detail();
+    assert.deepEqual(beforeApply.result.user.stats.traffic, { up: '13', down: '29' });
+    const { result: plan } = await apply('preflight_core_config_draft', { id: managed.id, revision: draft.revision });
+    assert.deepEqual([...plan.affected_configs].sort(), [managed.name, monitor.name, noApi.name].sort());
+    assert.ok(plan.checks.some(check => check.status === 'pending'));
+    assert.ok(plan.token);
+    const failed = nextPreviewSnapshot(socket, frame =>
+        frame.data.server.core.draft_apply?.state === 'recovery_available', 15_000);
+    await apply('apply_core_config_draft', { id: managed.id, token: plan.token });
+    assert.equal((await failed).data.server.core.state, 'stopped');
+    const recoveredState = nextPreviewSnapshot(socket, frame =>
+        frame.data.server.core.state === 'running' && !frame.data.server.core.draft_apply, 15_000);
+    await apply('recover_core_config_draft', { id: managed.id });
+    const recovered = await recoveredState;
+    const recoveredUser = (await firstList(scope(managed, recovered))).users.find(user => user.id === accountId);
+    assert.equal(recoveredUser.name, 'Live fixture account');
+    assert.equal(recoveredUser.limit.traffic.up, quota);
+    assert.deepEqual(recoveredUser.stats.traffic, { up: '13', down: '29' });
+    const { result: restored } = await apply('get_core_config', { id: managed.id });
+    assert.deepEqual(restored.config, previous.config);
+    assert.deepEqual(restored.draft.config, candidate);
+
     const stopped = nextPreviewSnapshot(socket, frame => frame.data.server.core.state === 'stopped');
     await apply('stop_core');
     const disk = row(await stopped, managed.name).users_access[node];

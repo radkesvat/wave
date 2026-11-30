@@ -104,6 +104,9 @@ void sync_config_workspace(ConfigWorkspaceState& state, PreviewSession& session,
                            bool visible)
 {
     sync_node_tabs(state, session, config);
+    if (!visible || state.selected.kind != TabKind::nodes) {
+        sync_hidden_config_nodes(state.nodes, session);
+    }
     for (auto& [node, users] : state.users) {
         if (!visible || state.selected.kind != TabKind::users || state.selected.node != node) {
             hide_config_users(users, session);

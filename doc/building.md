@@ -505,8 +505,9 @@ The desktop grid uses shorter rows, and the stacked layout gives touch controls
 more height. **Start core** is available after installation while WaterWall is
 stopped. If this browser tab has unsaved node edits, Wave names the affected
 configs and offers **Start core**, **Save and start core**, and **Cancel**.
-**Start core** uses the last saved enabled configs and keeps the drafts.
-**Save and start core** waits for every draft to save successfully.
+**Start core** uses the last saved enabled configs and keeps the unsaved edits
+in the current browser tab. **Save and start core** waits for those edits to
+save successfully. Persistent running-config drafts have their own apply flow.
 **Stop core** and **Restart core** ask for confirmation while WaterWall
 is running. Restart waits for the old process to exit, then uses the saved
 settings and enabled configs. If the executable is removed while WaterWall is
@@ -552,8 +553,9 @@ can contain up to 64 UTF-8 bytes, and must be unique after trimming surrounding
 spaces. Blank names, `.` and `..`, path separators, and ASCII control
 characters are invalid. Open a config in the sidebar and use the switch in its
 header to enable or disable it. The header's **Delete** button asks for
-confirmation before removing its `config.json` and any empty config folder.
-Configs in use by the running core are protected.
+confirmation before removing its `config.json`, any saved draft, and any empty
+config folder.
+Configs in use by the running core can be edited as drafts.
 
 Select **Add API and authentication database nodes** in **Create config** to
 start with an **AuthenticationClient → AuthenticationServer** chain and a
@@ -564,7 +566,8 @@ The single checkbox enables live account edits,
 including the Enable switch and traffic quotas. Deletion is available after
 stopping WaterWall. To enable live edits on a previously created
 monitoring-only config, add `get-user` and `update-user` to its existing
-`list-users` grant, save the config, and restart WaterWall.
+`list-users` grant. If the config is running, apply the draft and restart.
+Otherwise, save the config and start WaterWall.
 
 Wave creates a private, empty user database, a random API token and a separate
 shared secret for the authentication chain. By default, it sets the new
@@ -574,6 +577,41 @@ The TCP listener uses `127.0.0.1` and a random port from 49152 to 65535.
 Wave checks that the port can be bound
 during creation and skips ports already assigned to conflicting listeners in
 saved configs.
+
+#### Edit a running config as a draft
+
+Open an active config's **Nodes** tab. **Running** shows the graph launched
+by WaterWall. Select **Draft** in the **Running / Draft** switch to create
+an editable copy or reopen the saved draft. Use the switch to move between
+the two versions. Wave keeps one saved draft per config on the server.
+Edits save as they are completed. To save immediately or retry a failed save,
+use **Save draft**. Save or discard the current draft changes before switching
+to **Running**. Wait for **Draft saved** before refreshing or closing the
+browser. Reopening the configuration opens its saved **Draft**, including from
+another session.
+
+From either version, select **Discard draft** next to **Review and apply** and
+confirm to delete the draft and return to the running graph. WaterWall
+continues serving live traffic while you edit, leave, or discard a draft.
+
+Select **Review and apply** to compare the two versions. Review the changes to
+nodes, connections, and settings. Expand the collapsed layout section to see
+canvas changes. Wave lists all configs that will be interrupted by the shared
+WaterWall restart. It checks the saved draft's graph references, the
+executable, the saved files for the active configs, and known file dependencies.
+WaterWall checks additional node settings and chain compatibility at startup.
+
+Select **Apply and restart** when you can interrupt the named configs. Wave
+rechecks the plan, stops the shared process, and starts it with the draft in
+place of the previous graph for that config. The restart uses the same set of
+active configs and effective core settings as the previous run. Wave watches
+the new process for five seconds and reports startup errors in **Logs**.
+
+If the new process exits during startup, use **Return to previous
+configuration** to restore the previous graph and restart WaterWall. You can
+also open the failed draft from **Server Status**. Wave keeps the draft
+available for correction. Recovery restores the config file and uses the
+current user databases and traffic records.
 
 #### Nodes and AuthenticationServer users
 
@@ -599,9 +637,10 @@ Renaming a node updates references in the config.
 TunDevice and RawSocket show the connected port when placed at either end of
 a chain. Unconnected adapters show both ports so you can attach either side.
 Roll the mouse wheel up to zoom in around the pointer and down to zoom out.
-Use **View** to zoom or fit the graph. Select **Save** at the start of the
-menu bar to write `config.json`. **Save** is highlighted while the config has
-unsaved changes. Choose **Config → View saved JSON** to see
+Use **View** to zoom or fit the graph. When editing a config outside the
+running-config draft workflow, select **Save** at the start of the menu bar
+to write `config.json`. **Save** is highlighted while the config has unsaved
+changes. Choose **Config → View saved JSON** to see
 the saved configuration in read-only **Text** mode. Select formatted JSON
 directly, or use **Copy JSON** to copy the full saved configuration.
 Wave writes coordinates and each node's custom JSON preference into its
@@ -777,9 +816,9 @@ an `allow` entry with the config's top-level `name`, the exact
 AuthenticationServer node name, and the operations from the table above.
 For example, `"operations": ["list-users", "get-user", "update-user"]` lets
 the client monitor and edit accounts. Add each operation explicitly to give
-the client additional access. Save the config and restart WaterWall to apply
-the new grants. Wave verifies the local TCP peer belongs to its WaterWall
-process before sending credentials. [WaterWall 1.6.0 APIServer](https://github.com/radkesvat/WaterWall/blob/v1.6.0/tunnels/APIServer/description.md)
+the client additional access. If this config is running, apply its draft and
+restart WaterWall to activate the new grants. Wave verifies the local TCP peer
+belongs to its WaterWall process before sending credentials. [WaterWall 1.6.0 APIServer](https://github.com/radkesvat/WaterWall/blob/v1.6.0/tunnels/APIServer/description.md)
 
 ### Workspace backup and restore
 
@@ -794,8 +833,9 @@ includes each config's
 `config.json`, referenced AuthenticationServer databases, and their `.backup`
 recovery files when present. Wave preserves the saved bytes of a primary and
 recovery file when WaterWall can load the primary or recover from the backup.
-The export captures the last state saved to disk and excludes Wave session
-tokens, session records, the JWT signing key, and TLS certificate and key files.
+The export captures the last applied or directly saved configuration and
+excludes persistent running-config drafts, Wave session tokens, session
+records, the JWT signing key, and TLS certificate and key files.
 
 **Restore** validates the ZIP and shows the WaterWall version and the configs
 that will be added, replaced, or removed from the workspace. The destination
@@ -850,6 +890,7 @@ successful lookup with no tags removes `latest_version`.
 The `server.core` object reports the selected WaterWall `version`, `state`,
 `available_versions` from the local cache, its highest `latest_version`, and
 whether it is newer than the selected version in `update_available`.
+While a run is active, `run_revision` identifies the launched set of graphs.
 It also reports `checking_updates` and any `update_check_error`. While Wave
 installs another version, `update_target` identifies it. A failed update reports
 `update_error`. The object also reports
@@ -889,8 +930,13 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `apply_theme` | `theme` set to `default`, `light`, `classic`, `dark`, or `darker` |
 | `apply_donation` | `answer` set to the string `no`, `1`, `3`, `5`, `10`, `15`, `30`, or `50_plus`. Older clients can still send `below_5` or `more_than_5`. The snapshot reports `answer`, `answered_at` (UTC), and `reminder_due` in `data.settings.donation`. `next_reminder_at` (UTC) is present when a donation reminder is scheduled and still upcoming. |
 | `create_core_config` | `name` and optional boolean `add_auth_nodes`. Setting it to `true` provisions the starter chains with full scoped user management. Older clients can explicitly send `allow_live_user_management: false` to retain the template's original grants. |
-| `get_core_config` | Config `id`. The result has `config`, `revision`, and `editable`. |
+| `get_core_config` | Config `id`. The result has `config`, `revision`, and `editable`, with the launched graph for an active config. `draft` is null or has its own `config`, `revision`, and `base_revision`. |
 | `save_core_config` | Config `id`, edited `config` object, and last loaded `revision` |
+| `save_core_config_draft` | Config `id`, edited `config`, the running or saved graph's `base_revision`, and the last draft `revision` (null to create). Returns the same result as `get_core_config`. |
+| `discard_core_config_draft` | Config `id` and the current draft `revision` |
+| `preflight_core_config_draft` | Config `id` and the current draft `revision`. The result reports `affected_configs`, `checks`, and a `token` when the plan can be applied. |
+| `apply_core_config_draft` | Config `id` and the preflight `token` |
+| `recover_core_config_draft` | Config `id` with recovery available |
 | `set_core_config_enabled` | Config `id` and boolean `enabled` |
 | `remove_core_config` | Config `id` |
 | `get_config_users` | Offline scope, optional zero-based `page`, and optional `search` string |
@@ -907,6 +953,11 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `reset_config_user_traffic` | Current offline scope, decimal string `user_id`, and optional `page` or `roster: true`. Sets the saved charged upload and download counters to zero. |
 | `delete_config_user` | Offline scope, string `user_id`, and optional `page` or `roster: true` |
 | `restore_preview_backup` | Legacy preview metadata JSON object as `backup` |
+
+Config snapshots report `has_draft` when a persistent draft exists. During
+apply and recovery, `server.core.draft_apply` reports the draft's config
+`id`, the affected `config_ids`, the `state`, and any `error`. States
+are `restarting`, `checking_startup`, `recovery_available`, and `recovering`.
 
 Live scope consists of `config_id`, `node`, `source` set to `live`, and the
 node's `run_id` from `users_access` on the config snapshot. The legacy paged
@@ -936,10 +987,11 @@ ctest --preset backend-debug
 ctest --preset backend-release
 ```
 
-To exercise all six live user operations against the actual core, supply a
-WaterWall 1.6.0 executable. The test creates private config and database
-files in a temporary deployment, uses loopback for the API and usage producer,
-and removes the deployment when it finishes.
+To exercise all six live user operations and verify that recovery preserves
+a live-created account and its recorded traffic, supply a WaterWall 1.6.0
+executable. The test creates private config and database files in a temporary
+deployment, uses loopback for the API and usage producer, and removes the
+deployment when it finishes.
 
 ```sh
 WAVE_BACKEND="$PWD/build/backend-release/wave-backend" \

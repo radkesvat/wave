@@ -146,6 +146,21 @@ EM_JS(void, install_document_visibility, (), {
     update();
 });
 
+EM_JS(void, warn_when_leaving_with_unsaved_draft, (bool pending), {
+    if (!Module['warnForUnsavedDraft']) {
+        Module['warnForUnsavedDraft'] = event => {
+            event.preventDefault();
+            event.returnValue = true;
+        };
+    }
+    const warn = Module['warnForUnsavedDraft'];
+    if (pending) {
+        window.addEventListener('beforeunload', warn);
+    } else {
+        window.removeEventListener('beforeunload', warn);
+    }
+});
+
 EM_JS(void, show_startup_error, (), {
     Module['onAbort']();
 });
@@ -177,6 +192,7 @@ struct Application {
     bool imgui_sdl = false;
     bool imgui_gl = false;
     bool visible = false;
+    bool draft_leave_warning = false;
     wave::theme::Appearance appearance;
     std::optional<wave::theme::Preset> theme_choice;
     std::optional<std::uint64_t> theme_request;
@@ -532,6 +548,14 @@ struct Application {
             displayed_description = std::move(description);
         }
         const bool in_workspace = panel.entry.page == wave::EntryPage::workspace;
+        const bool unsaved_draft =
+            in_workspace && std::ranges::any_of(panel.workspaces, [](const auto& item) {
+                return item.second.nodes.has_unsaved_persistent_draft();
+            });
+        if (unsaved_draft != draft_leave_warning) {
+            draft_leave_warning = unsaved_draft;
+            warn_when_leaving_with_unsaved_draft(draft_leave_warning);
+        }
         update_config_controls();
         update_navigation(in_workspace ? panel.page_control() : 0, panel.navigation_open && in_workspace,
                           in_workspace && panel.menu_open, in_workspace && panel.tools_open,
@@ -631,6 +655,13 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_pan_topology(float dx, float dy)
     if (auto* config = application.panel.config_workspace();
         config && config->selected.kind == wave::ConfigWorkspaceTab::Kind::nodes) {
         config->nodes.drag_touch(dx, dy);
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void wave_end_topology_touch()
+{
+    if (auto* config = application.panel.config_workspace()) {
+        config->nodes.end_touch();
     }
 }
 

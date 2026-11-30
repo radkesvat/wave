@@ -27,12 +27,15 @@ class CoreConfigUsers {
     static bool valid_backup_database(std::string_view bytes);
 
     std::string prepare(std::string_view config_name, std::string_view db_name, bool& created) const;
+    std::string check_prepare(std::string_view config_name, std::string_view db_name) const;
     bool remove(std::string_view config_name, std::string_view db_name) const;
     Result load_roster(std::string_view config_name, std::string_view db_name) const;
     Result execute(std::string_view action, std::string_view config_name, std::string_view db_name,
                    const nlohmann::json& input, bool include_roster_change = false) const;
 
   private:
+    std::string prepare(std::string_view config_name, std::string_view db_name, bool& created,
+                        bool create_if_missing) const;
     std::filesystem::path root_;
 };
 

@@ -63,6 +63,7 @@ using namespace std::chrono_literals;
 
 constexpr auto host_sample_interval = 500ms;
 constexpr auto users_roster_poll_interval = 500ms;
+constexpr auto draft_startup_observation = 5s;
 constexpr auto core_update_check_interval = 24h;
 constexpr auto donation_reminder_interval = std::chrono::days{30};
 constexpr std::size_t max_request_bytes = 8192;
@@ -159,6 +160,8 @@ bool workspace_mutation(std::string_view action)
         "apply_core_settings", "apply_session_settings",
         "apply_theme",         "apply_donation",
         "save_core_config",    "create_config_user",
+        "save_core_config_draft", "discard_core_config_draft",
+        "apply_core_config_draft", "recover_core_config_draft",
         "edit_config_user",    "delete_config_user",
         "reset_config_user_traffic",
     };
@@ -176,6 +179,11 @@ bool uses_core_schematic(std::string_view action)
         "create_core_config",
         "get_core_config",
         "save_core_config",
+        "save_core_config_draft",
+        "discard_core_config_draft",
+        "preflight_core_config_draft",
+        "apply_core_config_draft",
+        "recover_core_config_draft",
         "get_config_users",
         "get_config_user",
         "get_config_user_password",
@@ -423,6 +431,17 @@ struct CoreUpdate {
     std::unique_ptr<WaterWall> candidate;
 };
 
+struct DraftRestart {
+    enum class Phase { restarting, checking_startup, recovery_available, recovering };
+
+    int id;
+    Json plan;
+    CoreConfigDocument previous;
+    Phase phase = Phase::restarting;
+    std::string error;
+    std::optional<std::chrono::steady_clock::time_point> observe_until;
+};
+
 struct PendingWorkspaceBackup {
     WorkspaceBackup backup;
     WorkspaceRestoreFiles existing;
@@ -527,6 +546,7 @@ class Preview {
         saved_core_settings_ = stored.value("core_settings", Json::object());
         reload_core_settings();
         load_core_configs(stored.value("core_configs", Json::array()));
+        load_draft_restart();
         auto& core = data_["server"]["core"];
         core["available_versions"] = cached_waterwall_versions(waterwall_bin_);
         sync_core_available_version(core);
@@ -743,6 +763,7 @@ class Preview {
         offline_users_bindings_.clear();
         offline_users_config_errors_.clear();
         next_config_id_ = 1;
+        remove_unregistered_drafts(data_["server"]["core"]["configs"], backup.manifest.at("configs"));
         data_["server"]["core"]["configs"].clear();
         load_core_configs(backup.manifest.at("configs"));
         workspace_restored_ = true;
@@ -880,6 +901,9 @@ class Preview {
         if (workspace_recovery_required_) {
             throw std::runtime_error("Restart Wave to finish workspace restore recovery.");
         }
+        if (draft_restart_ || draft_journal_error_) {
+            throw WorkspaceBackupBusy("Resolve the configuration draft restart before using workspace backups.");
+        }
         if (core_in_use(core_->state()) || restarting_or_installing()) {
             throw WorkspaceBackupBusy("Stop WaterWall and wait for any installation to finish first.");
         }
@@ -919,6 +943,9 @@ class Preview {
             const auto& name = row.at("name").get_ref<const std::string&>();
             const auto id = row.at("id").get<int>();
             configs.push_back({{"id", id}, {"name", name}, {"enabled", row.at("enabled")}, {"active", false}});
+            if (config_files_.has_draft(name)) {
+                configs.back()["has_draft"] = true;
+            }
             update_read_config_tabs(configs.back(), config_files_.read(name));
             next_config_id_ = std::max(next_config_id_, id + 1);
         }
@@ -931,6 +958,7 @@ class Preview {
             config.erase("active");
             config.erase("auth_nodes");
             config.erase("live_users");
+            config.erase("has_draft");
         }
         return stored;
     }
@@ -943,6 +971,17 @@ class Preview {
             return false;
         }
         return true;
+    }
+
+    void remove_unregistered_drafts(const Json& previous, const Json& next)
+    {
+        for (const auto& row : previous) {
+            const auto& name = row.at("name").get_ref<const std::string&>();
+            const bool registered = std::ranges::any_of(next, [&](const Json& config) { return config.at("name") == name; });
+            if (!registered && !config_files_.remove_draft(name)) {
+                log("warning", "Could not remove the draft for the unregistered configuration " + name + '.');
+            }
+        }
     }
 
     Json snapshot(bool users_roster) const
@@ -1594,7 +1633,7 @@ class Preview {
         const bool live_write = live_operation && live_users_write(*live_operation);
         const bool too_large =
             bytes > max_request_bytes &&
-            !(action == "save_core_config" ||
+            !(action == "save_core_config" || action == "save_core_config_draft" ||
               (action == "apply_core_settings" && bytes <= core_settings::max_bytes + 256) ||
               (action == "restore_preview_backup" && bytes <= max_preview_restore_request_bytes) ||
               ((action == "create_config_user" || action == "edit_config_user") &&
@@ -1634,7 +1673,8 @@ class Preview {
                      : stale        ? Reply{false, "WaterWall changed version. Reload the form and retry."}
                      : live_operation ? live_config_users(*live_operation, request, lock)
                                       : dispatch(action, request, listener_restart);
-        if (reply.ok && changes_workspace) {
+        if (reply.ok && changes_workspace && action != "save_core_config_draft" &&
+            action != "discard_core_config_draft") {
             pending_backup_.reset();
         }
         if (live_write && reply.result.is_null()) {
@@ -1716,6 +1756,7 @@ class Preview {
                 restart_error_ = "Could not restart WaterWall. " + reply.feedback;
             }
         }
+        update_draft_restart();
         sync_core();
         update_release_installation();
         update_catalog();
@@ -1728,11 +1769,31 @@ class Preview {
         if (!core_in_use(state)) {
             core_logs_.stop();
             live_configs_.clear();
+            live_core_settings_ = nullptr;
             live_users_access_.clear();
             for (auto& config : core["configs"]) {
                 config["active"] = false;
             }
         }
+        if (draft_restart_) {
+            const auto& restart = *draft_restart_;
+            std::string_view phase;
+            switch (restart.phase) {
+            case DraftRestart::Phase::restarting: phase = "restarting"; break;
+            case DraftRestart::Phase::checking_startup: phase = "checking_startup"; break;
+            case DraftRestart::Phase::recovery_available: phase = "recovery_available"; break;
+            case DraftRestart::Phase::recovering: phase = "recovering"; break;
+            }
+            auto config_ids = Json::array();
+            for (const auto& row : restart.plan.at("configs")) {
+                config_ids.push_back(row.at("id"));
+            }
+            core["draft_apply"] = {{"id", restart.id}, {"config_ids", std::move(config_ids)},
+                                   {"state", phase}, {"error", restart.error}};
+        } else {
+            core.erase("draft_apply");
+        }
+        core["run_revision"] = live_run_;
         const auto& error = core_error();
         if (error.empty()) {
             if (const auto previous = core.find("state"); previous != core.end()) {
@@ -1940,6 +2001,9 @@ class Preview {
 
     Reply restore_backup(const Json& input)
     {
+        if (draft_restart_ || draft_journal_error_) {
+            return {false, "Resolve the configuration draft restart before restoring a backup."};
+        }
         const auto invalid = Reply{false, "Choose a valid Wave preview backup."};
         const auto backup = input.find("backup");
         if (backup == input.end() || !backup->is_object() || !backup->contains("format") ||
@@ -2029,6 +2093,7 @@ class Preview {
         };
         std::erase_if(offline_users_bindings_, removed);
         std::erase_if(offline_users_config_errors_, removed);
+        remove_unregistered_drafts(current, configs);
         current = std::move(configs);
         next_config_id_ = next_id;
         return complete("Restored sample TLS settings and the inactive config list.");
@@ -2041,6 +2106,11 @@ class Preview {
         }
         if (core_update_) {
             return {false, "Wait for the WaterWall update to finish."};
+        }
+        const bool install_for_recovery = action == "install_core" && draft_restart_ &&
+            draft_restart_->phase == DraftRestart::Phase::recovery_available;
+        if (draft_journal_error_ || (draft_restart_ && !install_for_recovery)) {
+            return {false, "Resolve the configuration draft restart before changing the core state."};
         }
         if (action == "install_core") {
             if (catalog_result_.valid()) {
@@ -2080,8 +2150,7 @@ class Preview {
         if (data_.contains("core_settings_notice")) {
             return {false, "Review and save the core settings in Settings → Core before starting WaterWall."};
         }
-        auto paths = Json::array();
-        std::map<int, Json> live_configs;
+        CoreConfigDocuments documents;
         auto& configs = data_["server"]["core"]["configs"];
         for (auto& config : configs) {
             if (config["enabled"] == true) {
@@ -2092,30 +2161,43 @@ class Preview {
                     }
                     return {false, "Configuration file is missing or unsafe for " + name + '.'};
                 }
-                auto file = config_files_.read(name);
-                if (update_read_config_tabs(config, file)) {
-                    ++revision_;
-                }
-                const auto id = config.at("id").get<int>();
-                if (const auto bindings = offline_users_bindings_.find(id);
-                    !offline_users_config_errors_.contains(id) && bindings != offline_users_bindings_.end()) {
-                    for (const auto& [node, binding] : bindings->second) {
-                        if (!binding.database.empty()) {
-                            bool created;
-                            if (auto error = config_users_.prepare(name, binding.database, created); !error.empty()) {
-                                return {false, name + ": " + std::move(error)};
-                            }
+                documents.emplace(config["id"].get<int>(), config_files_.read(name));
+            }
+        }
+        if (documents.empty()) {
+            return {false, "Enable at least one config before starting WaterWall."};
+        }
+        return launch_core(data_["core_settings"], std::move(documents));
+    }
+
+    Reply launch_core(Json settings, CoreConfigDocuments documents)
+    {
+        auto paths = Json::array();
+        auto& configs = data_["server"]["core"]["configs"];
+        for (auto& config : configs) {
+            const auto id = config["id"].get<int>();
+            const auto file = documents.find(id);
+            if (file == documents.end()) {
+                continue;
+            }
+            const auto& name = config["name"].get_ref<const std::string&>();
+            if (update_read_config_tabs(config, file->second)) {
+                ++revision_;
+            }
+            if (const auto bindings = offline_users_bindings_.find(id);
+                !offline_users_config_errors_.contains(id) && bindings != offline_users_bindings_.end()) {
+                for (const auto& [node, binding] : bindings->second) {
+                    if (!binding.database.empty()) {
+                        bool created;
+                        if (auto error = config_users_.prepare(name, binding.database, created); !error.empty()) {
+                            return {false, name + ": " + std::move(error)};
                         }
                     }
                 }
-                paths.push_back(CoreConfigFiles::relative_path(name).generic_string());
-                live_configs.emplace(config["id"].get<int>(), std::move(file.config));
             }
+            paths.push_back(CoreConfigFiles::relative_path(name).generic_string());
         }
-        if (paths.empty()) {
-            return {false, "Enable at least one config before starting WaterWall."};
-        }
-        auto settings = data_["core_settings"];
+        auto effective_settings = settings;
         settings[schematic_text(waterwall_schematic().at("core_settings").at("config_list_key"))] =
             std::move(paths);
         if (auto error = core_->start(settings.dump()); !error.empty()) {
@@ -2123,13 +2205,310 @@ class Preview {
         }
         restart_error_.clear();
         core_logs_.start(settings);
-        live_configs_ = std::move(live_configs);
+        live_configs_ = std::move(documents);
+        live_core_settings_ = std::move(effective_settings);
         ++live_run_;
         resolve_live_users_access();
         for (auto& config : configs) {
-            config["active"] = config["enabled"];
+            config["active"] = live_configs_.contains(config["id"].get<int>());
         }
         return complete("Starting WaterWall.", "info");
+    }
+
+    bool draft_restart_contains(int id) const
+    {
+        return draft_restart_ && std::ranges::any_of(draft_restart_->plan.at("configs"),
+            [id](const Json& row) { return row.at("id") == id; });
+    }
+
+    void load_draft_restart()
+    {
+        const auto stored = config_files_.read_apply_journal();
+        if (!stored) {
+            return;
+        }
+        const auto& plan = *stored;
+        const auto& id = schematic_field(plan, "id");
+        const auto& rows = schematic_field(plan, "configs");
+        const auto& settings = schematic_field(plan, "settings");
+        const auto contents = schematic_text(schematic_field(plan, "previous"));
+        const auto valid_revision = [](const Json& revision) {
+            const auto hash = schematic_text(revision);
+            return hash.size() == 64 && std::ranges::all_of(hash, [](char ch) {
+                return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            });
+        };
+        if (plan.is_object() && schematic_field(plan, "format") == 1 &&
+            schematic_field(plan, "version") == waterwall_version() &&
+            integer_value(id, 1, std::numeric_limits<int>::max()) &&
+            valid_revision(schematic_field(plan, "draft_revision")) &&
+            valid_revision(schematic_field(plan, "candidate_revision")) &&
+            settings.is_object() && core_settings::normalize(settings).settings == settings &&
+            rows.is_array() && !rows.empty() && rows.size() <= max_workspace_configs &&
+            !contents.empty() && contents.size() <= max_core_config_bytes) {
+            const auto target = id.get<int>();
+            std::set<int> seen;
+            const auto valid_row = [&](const Json& row) {
+                const auto& number = schematic_field(row, "id");
+                if (!integer_value(number, 1, std::numeric_limits<int>::max()) ||
+                    !valid_revision(schematic_field(row, "revision"))) {
+                    return false;
+                }
+                const auto value = number.get<int>();
+                const auto* config = roster_config(value);
+                return config && config->at("name") == schematic_field(row, "name") && seen.insert(value).second;
+            };
+            if (std::ranges::all_of(rows, valid_row) && seen.contains(target)) {
+                const auto row = std::ranges::find_if(rows, [target](const Json& row) { return row["id"] == target; });
+                const auto revision = CoreConfigFiles::revision_of(contents);
+                std::string error;
+                auto config = parse_plain_core_config_json(contents, "Invalid preceding config.", error);
+                if (error.empty() && config.is_object() && row->at("revision") == revision) {
+                    draft_restart_ = DraftRestart{target, plan,
+                        {std::move(config), revision, {}, std::string(contents)},
+                        DraftRestart::Phase::recovery_available,
+                        "Wave restarted before it could confirm the draft restart."};
+                    return;
+                }
+            }
+        }
+        draft_journal_error_ = true;
+        restart_error_ = "The configuration draft recovery record is invalid. Review it before starting WaterWall.";
+    }
+
+    std::string read_draft_launch(const DraftRestart& restart, CoreConfigDocuments& documents, bool returning) const
+    {
+        for (const auto& row : restart.plan.at("configs")) {
+            const auto id = row.at("id").get<int>();
+            const auto& name = row.at("name").get_ref<const std::string&>();
+            auto file = config_files_.read(name);
+            if (!file.error.empty()) {
+                return name + ": " + file.error;
+            }
+            const bool candidate = returning && id == restart.id &&
+                                   restart.plan.at("candidate_revision") == file.revision;
+            if (!candidate && row.at("revision") != file.revision) {
+                return name + ": The saved config changed after this WaterWall run started.";
+            }
+            documents.emplace(id, std::move(file));
+        }
+        return {};
+    }
+
+    std::string check_draft_databases(std::string_view name, const Json& config) const
+    {
+        for (const auto& node : schematic_field(config, "nodes")) {
+            if (uses_auth_database(node)) {
+                const auto database = auth_database_name(node, name, database_->directory());
+                if (!database.empty()) {
+                    if (auto error = config_users_.check_prepare(name, database); !error.empty()) {
+                        return std::string(name) + ": " + error;
+                    }
+                }
+            }
+        }
+        return {};
+    }
+
+    std::optional<DraftRestart> check_draft_restart(const Json& row, const CoreConfigDraft& draft, Json& result) const
+    {
+        const int id = row.at("id").get<int>();
+        auto& checks = result["checks"];
+        checks = Json::array();
+        result["affected_configs"] = Json::array();
+        result["token"] = nullptr;
+        auto active = Json::array();
+        for (const auto& config : data_.at("server").at("core").at("configs")) {
+            if (const auto document = live_configs_.find(config.at("id").get<int>()); document != live_configs_.end()) {
+                active.push_back({{"id", config.at("id")}, {"name", config.at("name")},
+                                  {"revision", document->second.revision}});
+                result["affected_configs"].push_back(config.at("name"));
+            }
+        }
+        const auto add_check = [&](std::string_view check_id, std::string_view label, const std::string& error) {
+            checks.push_back({{"id", check_id}, {"label", label},
+                              {"status", error.empty() ? "passed" : "failed"}, {"message", error}});
+        };
+        const auto running = live_configs_.find(id);
+        const bool ready = core_->state() == "running" && core_->installed() && !restart_pending_ && !draft_restart_ &&
+                           !draft_journal_error_ && !core_update_ && !shutting_down_ &&
+                           running != live_configs_.end();
+        add_check("running", "WaterWall is running this configuration",
+                  ready ? "" : "Start this configuration and wait for any core operation to finish.");
+        const bool current = ready && running->second.error.empty() && draft.base_revision == running->second.revision;
+        if (!current) {
+            if (ready) {
+                add_check("base", "Draft matches the running configuration",
+                          "The draft was based on a different version. Review it before replacing the draft.");
+            }
+            checks.push_back({{"id", "startup"}, {"label", "WaterWall settings and chain compatibility"},
+                              {"status", "pending"}, {"message", "WaterWall checks these when it starts."}});
+            return std::nullopt;
+        }
+        auto graph_error = validate_config_graph(draft.document.config, running->second.config);
+        if (graph_error.empty() && draft.document.config == running->second.config) {
+            graph_error = "The draft has no changes to apply.";
+        }
+        add_check("graph", "Wave graph and references", graph_error);
+        DraftRestart restart{id,
+            {{"format", 1}, {"id", id}, {"version", waterwall_version()}, {"configs", std::move(active)},
+             {"settings", live_core_settings_}, {"previous", running->second.contents},
+             {"draft_revision", draft.document.revision},
+             {"candidate_revision", CoreConfigFiles::revision_of(draft.document.contents)}},
+            running->second};
+        CoreConfigDocuments documents;
+        const auto file_error = read_draft_launch(restart, documents, false);
+        add_check("files", "Saved files match the running configurations", file_error);
+        std::string database_error;
+        std::vector<std::string> dependencies;
+        if (file_error.empty() && graph_error.empty()) {
+            const auto& directory = database_->directory();
+            check_core_settings_dependencies(dependencies, directory, live_core_settings_);
+            for (const auto& config : restart.plan.at("configs")) {
+                const auto current_id = config.at("id").get<int>();
+                const auto& graph = current_id == id ? draft.document.config : documents.at(current_id).config;
+                const auto& name = config.at("name").get_ref<const std::string&>();
+                check_config_dependencies(dependencies, directory, graph, name);
+                if (database_error.empty()) {
+                    database_error = check_draft_databases(name, graph);
+                }
+            }
+            add_check("databases", "Authentication database paths", database_error);
+            std::string missing_dependencies;
+            for (const auto& dependency : dependencies) {
+                if (!missing_dependencies.empty()) {
+                    missing_dependencies += '\n';
+                }
+                missing_dependencies += dependency;
+            }
+            add_check("dependencies", "Known WaterWall file dependencies", missing_dependencies);
+        }
+        checks.push_back({{"id", "startup"}, {"label", "WaterWall settings and chain compatibility"},
+                          {"status", "pending"}, {"message", "WaterWall checks these when it starts."}});
+        if (!graph_error.empty() || !file_error.empty() || !database_error.empty() || !dependencies.empty()) {
+            return std::nullopt;
+        }
+        result["token"] = CoreConfigFiles::revision_of(users_session_id_ + '/' + std::to_string(live_run_) + '/' +
+                                                       restart.plan.dump());
+        return restart;
+    }
+
+    void draft_restart_failed(std::string message)
+    {
+        auto& restart = *draft_restart_;
+        restart.phase = DraftRestart::Phase::recovery_available;
+        restart.error = std::move(message);
+        restart.observe_until.reset();
+        log("error", restart.error);
+    }
+
+    Reply launch_draft_restart(bool returning)
+    {
+        auto& restart = *draft_restart_;
+        const auto* row = roster_config(restart.id);
+        const auto& name = row->at("name").get_ref<const std::string&>();
+        if (core_->state() != "stopped") {
+            return {false, "WaterWall must be installed and stopped before launching the configuration."};
+        }
+        CoreConfigDocuments documents;
+        if (auto error = read_draft_launch(restart, documents, returning); !error.empty()) {
+            return {false, std::move(error)};
+        }
+        auto& target = documents.at(restart.id);
+        if (returning) {
+            if (target.revision != restart.previous.revision &&
+                !config_files_.save(name, restart.previous.contents)) {
+                return {false, "Could not restore the previous configuration file."};
+            }
+            target = restart.previous;
+        } else {
+            auto draft = config_files_.read_draft(name);
+            if (!draft || !draft->document.error.empty() ||
+                draft->document.revision != restart.plan.at("draft_revision")) {
+                return {false, "The draft changed before Wave could restart WaterWall."};
+            }
+            std::vector<std::string> created;
+            if (auto error = prepare_auth_databases(name, draft->document.config, created); !error.empty()) {
+                remove_created_auth_databases(name, created);
+                return {false, std::move(error)};
+            }
+            const auto published = config_files_.save(name, draft->document.contents);
+            if (!published) {
+                remove_created_auth_databases(name, created);
+                return {false, "Could not publish the draft configuration file."};
+            }
+            target = std::move(draft->document);
+            target.revision = *published;
+        }
+        auto reply = launch_core(restart.plan.at("settings"), std::move(documents));
+        if (reply.ok) {
+            restart.phase = returning ? DraftRestart::Phase::recovering : DraftRestart::Phase::checking_startup;
+            restart.error.clear();
+        }
+        return reply;
+    }
+
+    void update_draft_restart()
+    {
+        if (!draft_restart_) {
+            return;
+        }
+        auto& restart = *draft_restart_;
+        const auto state = core_->state();
+        using Phase = DraftRestart::Phase;
+        if (restart.phase == Phase::restarting) {
+            if (!core_in_use(state)) {
+                const auto reply = launch_draft_restart(false);
+                if (!reply.ok) {
+                    draft_restart_failed("Could not start WaterWall with the draft. " + reply.feedback);
+                }
+            }
+            return;
+        }
+        if (restart.phase == Phase::recovery_available) {
+            return;
+        }
+        const bool returning = restart.phase == Phase::recovering;
+        if (!core_in_use(state)) {
+            const auto feedback = returning ? "WaterWall exited after returning to the previous configuration. "
+                                            : "WaterWall exited during draft startup. ";
+            draft_restart_failed(feedback + core_->error());
+            return;
+        }
+        if (state != "running") {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!restart.observe_until) {
+            restart.observe_until = now + draft_startup_observation;
+        } else if (now >= *restart.observe_until) {
+            if (!config_files_.remove_apply_journal()) {
+                if (restart.error.empty()) {
+                    restart.error = "WaterWall is running, but Wave could not remove the draft recovery record. "
+                                    "Wave will retry cleanup.";
+                    log("warning", restart.error);
+                }
+                return;
+            }
+            if (returning) {
+                log("success", "WaterWall is running the previous configuration. The draft is still saved.");
+            } else {
+                auto& configs = data_["server"]["core"]["configs"];
+                const auto row = std::ranges::find_if(configs, [&](const Json& row) { return row["id"] == restart.id; });
+                const auto& name = row->at("name").get_ref<const std::string&>();
+                const auto draft = config_files_.read_draft(name);
+                if (draft && draft->document.revision == restart.plan.at("draft_revision") &&
+                    !config_files_.remove_draft(name)) {
+                    log("warning", "Applied the draft for " + name + ", but could not remove the saved draft file.");
+                } else {
+                    log("success", "WaterWall is running the applied draft for " + name + '.');
+                }
+                if (!config_files_.has_draft(name)) {
+                    row->erase("has_draft");
+                }
+            }
+            draft_restart_.reset();
+        }
     }
 
     bool installing_core() const
@@ -2287,7 +2666,7 @@ class Preview {
 
     Reply update_core_release(const Json& input)
     {
-        if (core_in_use(core_->state()) || restart_pending_) {
+        if (core_in_use(core_->state()) || restart_pending_ || draft_restart_ || draft_journal_error_) {
             return {false, "Stop WaterWall before changing its version."};
         }
         if (installing_core() || catalog_result_.valid()) {
@@ -2397,7 +2776,10 @@ class Preview {
             if (!uses_auth_database(node)) {
                 continue;
             }
-            const auto& db = node["panel-settings"]["auth-db"].get_ref<const std::string&>();
+            const auto db = auth_database_name(node, name, database_->directory());
+            if (db.empty()) {
+                continue;
+            }
             bool new_file;
             auto error = config_users_.prepare(name, db, new_file);
             if (new_file) {
@@ -2455,7 +2837,7 @@ class Preview {
             existing.reserve(configs.size() + live_configs_.size());
             for (auto& row : configs) {
                 auto file = config_files_.read(row["name"].get_ref<const std::string&>());
-                if (update_read_config_tabs(row, file)) {
+                if (!live_configs_.contains(row["id"].get<int>()) && update_read_config_tabs(row, file)) {
                     ++revision_;
                 }
                 if (file.error.empty()) {
@@ -2463,7 +2845,7 @@ class Preview {
                 }
             }
             for (const auto& [id, running] : live_configs_) {
-                existing.push_back(running);
+                existing.push_back(running.config);
             }
             const auto port = available_waterwall_api_port(existing);
             if (!port) {
@@ -2521,6 +2903,9 @@ class Preview {
         }
         if ((*config)["active"] == true) {
             return {false, "The running core is using this config. Stop it before making changes."};
+        }
+        if (draft_restart_contains(id->get<int>())) {
+            return {false, "Resolve the configuration draft restart before changing this config."};
         }
 
         const auto name = (*config)["name"].get<std::string>();
@@ -2666,7 +3051,8 @@ class Preview {
     void resolve_live_users_access()
     {
         live_users_access_.clear();
-        for (const auto& [id, config] : live_configs_) {
+        for (const auto& [id, document] : live_configs_) {
+            const auto& config = document.config;
             const auto nodes = config_auth_nodes(config);
             if (nodes.empty()) {
                 continue;
@@ -2780,7 +3166,7 @@ class Preview {
         const auto launched = live_configs_.find(config);
         const auto state = core_->state();
         if (state != "running" || launched == live_configs_.end() ||
-            (legacy_list && !has_waterwall_users_api(launched->second))) {
+            (legacy_list && !has_waterwall_users_api(launched->second.config))) {
             if (legacy_list) {
                 return legacy_unavailable();
             }
@@ -2913,6 +3299,21 @@ class Preview {
         const auto& name = (*row)["name"].get_ref<const std::string&>();
         const bool active = (*row)["active"] == true;
         const bool graph_action = action == "get_core_config" || action == "save_core_config";
+        if (action == "get_core_config") {
+            auto document = graph_baseline(*row);
+            bool changed = sync_draft_flag(*row);
+            if (!active && !draft_restart_contains(id->get<int>())) {
+                changed |= update_read_config_tabs(*row, document);
+            }
+            if (!document.error.empty()) {
+                return {false, std::move(document.error), changed};
+            }
+            const auto draft = config_files_.read_draft(name);
+            return {true, {}, changed, graph_reply(document, !active && !draft_restart_contains(id->get<int>()), draft)};
+        }
+        if (action == "save_core_config" && (active || draft_restart_contains(id->get<int>()))) {
+            return {false, "Use Edit draft to change a running config."};
+        }
         if (!graph_action && core_in_use(core_->state())) {
             return {false, "Stop WaterWall to use the offline users editor."};
         }
@@ -2921,18 +3322,7 @@ class Preview {
         if (!document.error.empty()) {
             return {false, std::move(document.error), changed};
         }
-        if (action == "get_core_config") {
-            return {true,
-                    {},
-                    changed,
-                    {{"config", std::move(document.config)},
-                     {"revision", std::move(document.revision)},
-                     {"editable", !active}}};
-        }
         if (action == "save_core_config") {
-            if (active) {
-                return {false, "Stop WaterWall before editing this config.", changed};
-            }
             auto reply = save_config(input, *row, name, document);
             reply.changed |= changed;
             return reply;
@@ -2944,6 +3334,168 @@ class Preview {
         auto reply = edit_config_users(action, input, id->get<int>(), name);
         reply.changed |= changed;
         return reply;
+    }
+
+    CoreConfigDocument graph_baseline(const Json& row) const
+    {
+        const int id = row.at("id").get<int>();
+        if (draft_restart_ && draft_restart_->id == id &&
+            draft_restart_->phase == DraftRestart::Phase::recovery_available) {
+            return draft_restart_->previous;
+        }
+        if (const auto live = live_configs_.find(id); live != live_configs_.end()) {
+            return live->second;
+        }
+        return config_files_.read(row.at("name").get_ref<const std::string&>());
+    }
+
+    static Json graph_reply(const CoreConfigDocument& document, bool editable, const std::optional<CoreConfigDraft>& draft)
+    {
+        Json result{{"config", document.config}, {"revision", document.revision}, {"editable", editable},
+                    {"draft", nullptr}};
+        if (draft && draft->document.error.empty()) {
+            result["draft"] = {{"config", draft->document.config}, {"revision", draft->document.revision},
+                               {"base_revision", draft->base_revision}};
+        } else if (draft) {
+            result["draft_error"] = draft->document.error;
+        }
+        return result;
+    }
+
+    bool sync_draft_flag(Json& row)
+    {
+        const bool exists = config_files_.has_draft(row.at("name").get_ref<const std::string&>());
+        if (exists == row.contains("has_draft")) {
+            return false;
+        }
+        if (exists) {
+            row["has_draft"] = true;
+        } else {
+            row.erase("has_draft");
+        }
+        return true;
+    }
+
+    Reply save_config_draft(const Json& input, Json& row, const std::optional<CoreConfigDraft>& old)
+    {
+        const auto& name = row.at("name").get_ref<const std::string&>();
+        const auto base = graph_baseline(row);
+        if (!base.error.empty()) {
+            return {false, base.error};
+        }
+        const auto version = input.find("revision");
+        if (version == input.end() || (old ? *version != old->document.revision : !version->is_null())) {
+            return {false, "The draft changed. Reload it before saving again."};
+        }
+        if ((!old && row.at("active") != true) || schematic_field(input, "base_revision") != base.revision ||
+            (old && old->base_revision != base.revision)) {
+            return {false, "The draft belongs to a different configuration version. Reload it before saving again."};
+        }
+        auto config = input.value("config", Json{});
+        if (auto error = validate_config_graph(config, base.config); !error.empty()) {
+            return {false, std::move(error)};
+        }
+        OfflineUsersBindings bindings;
+        const auto remember = [&](const Json& graph) {
+            for (const auto& node : schematic_field(graph, "nodes")) {
+                if (uses_auth_database(node)) {
+                    const auto key = schematic_text(schematic_field(node, "name"));
+                    auto path = auth_database_name(node, name, database_->directory());
+                    if (!path.empty()) {
+                        bindings.emplace(key, OfflineUsersBinding{std::move(path)});
+                    }
+                }
+            }
+        };
+        remember(base.config);
+        if (old) {
+            remember(old->document.config);
+        }
+        if (auto error = configure_auth_databases(config, bindings, name, database_->directory()); !error.empty()) {
+            return {false, std::move(error)};
+        }
+        const auto contents = config.dump(2) + '\n';
+        if (contents.size() > max_core_config_bytes) {
+            return {false, "Wave can save drafts up to 256 KiB."};
+        }
+        const auto saved = config_files_.save_draft(name, base.revision, contents);
+        if (!saved) {
+            return {false, "Could not save the configuration draft."};
+        }
+        const bool changed = sync_draft_flag(row);
+        const CoreConfigDraft draft{{std::move(config), *saved, {}}, base.revision};
+        return {true, "Draft saved.", changed, graph_reply(base, row.at("active") != true, draft)};
+    }
+
+    Reply edit_draft(std::string_view action, const Json& input)
+    {
+        const auto& raw_id = schematic_field(input, "id");
+        if (!integer_value(raw_id, 1, std::numeric_limits<int>::max())) {
+            return {false, "Choose a config."};
+        }
+        const int id = raw_id.get<int>();
+        auto& configs = data_["server"]["core"]["configs"];
+        const auto row = std::ranges::find_if(configs, [id](const Json& row) { return row.at("id") == id; });
+        if (row == configs.end()) {
+            return {false, "That config is unavailable."};
+        }
+        if (action == "recover_core_config_draft") {
+            if (!draft_restart_ || draft_restart_->id != id ||
+                draft_restart_->phase != DraftRestart::Phase::recovery_available || shutting_down_) {
+                return {false, "There is no configuration draft restart to recover."};
+            }
+            return launch_draft_restart(true);
+        }
+        if (draft_restart_ && draft_restart_->id == id) {
+            return {false, "Wait for the configuration draft restart to finish."};
+        }
+        const auto& name = row->at("name").get_ref<const std::string&>();
+        const auto draft = config_files_.read_draft(name);
+        if (draft && !draft->document.error.empty()) {
+            return {false, draft->document.error};
+        }
+        if (action == "save_core_config_draft") {
+            return save_config_draft(input, *row, draft);
+        }
+        if (!draft) {
+            return {false, "This configuration has no saved draft."};
+        }
+        if (action == "discard_core_config_draft") {
+            if (schematic_field(input, "revision") != draft->document.revision) {
+                return {false, "The draft changed. Reload it before discarding again."};
+            }
+            if (!config_files_.remove_draft(name)) {
+                return {false, "Could not discard the configuration draft."};
+            }
+            sync_draft_flag(*row);
+            return complete("Discarded the draft for " + name + '.');
+        }
+        if (action == "preflight_core_config_draft" &&
+            schematic_field(input, "revision") != draft->document.revision) {
+            return {false, "The draft changed. Reload it before checking again."};
+        }
+        auto result = Json::object();
+        auto restart = check_draft_restart(*row, *draft, result);
+        if (action == "preflight_core_config_draft") {
+            return {true, {}, false, std::move(result)};
+        }
+        if (!restart || schematic_field(input, "token") != result.at("token")) {
+            return {false, "The draft, running process or checks changed. Review the apply screen again.",
+                    false, std::move(result)};
+        }
+        if (!config_files_.save_apply_journal(restart->plan)) {
+            config_files_.remove_apply_journal();
+            return {false, "Could not save the previous configuration for recovery."};
+        }
+        if (auto error = core_->stop(); !error.empty()) {
+            if (!config_files_.remove_apply_journal()) {
+                draft_restart_ = std::move(restart);
+                draft_restart_failed("Could not cancel the configuration draft restart. " + error);
+            }
+            return {false, std::move(error)};
+        }
+        draft_restart_ = std::move(restart);
+        return complete("Restarting WaterWall to apply the draft for " + name + '.', "info");
     }
 
     Reply save_config(const Json& input, Json& row, std::string_view name, const CoreConfigDocument& document)
@@ -3056,6 +3608,11 @@ class Preview {
             action == "edit_config_user" || action == "delete_config_user" || action == "reset_config_user_traffic") {
             return edit_core_config(action, input);
         }
+        if (action == "save_core_config_draft" || action == "discard_core_config_draft" ||
+            action == "preflight_core_config_draft" || action == "apply_core_config_draft" ||
+            action == "recover_core_config_draft") {
+            return edit_draft(action, input);
+        }
         if (action == "clear_logs") {
             core_logs_.read();
             data_["logs"].clear();
@@ -3121,7 +3678,10 @@ class Preview {
     bool listener_restart_pending_ = false;
     bool shutting_down_ = false;
     std::string restart_error_;
-    std::map<int, Json> live_configs_;
+    std::optional<DraftRestart> draft_restart_;
+    bool draft_journal_error_ = false;
+    CoreConfigDocuments live_configs_;
+    Json live_core_settings_;
     std::map<std::pair<int, std::string>, LiveUsersAccess> live_users_access_;
     std::map<int, OfflineUsersBindings> offline_users_bindings_;
     std::map<int, std::string> offline_users_config_errors_;

@@ -858,6 +858,18 @@ fs::path CoreConfigUsers::relative_path(std::string_view config_name, std::strin
 std::string CoreConfigUsers::prepare(std::string_view config_name, std::string_view db_name,
                                      bool& created) const
 {
+    return prepare(config_name, db_name, created, true);
+}
+
+std::string CoreConfigUsers::check_prepare(std::string_view config_name, std::string_view db_name) const
+{
+    bool created;
+    return prepare(config_name, db_name, created, false);
+}
+
+std::string CoreConfigUsers::prepare(std::string_view config_name, std::string_view db_name,
+                                    bool& created, bool create_if_missing) const
+{
     created = false;
     const File directory(open_directory(root_, config_name));
     if (directory.get() < 0 || !valid_filename(db_name)) {
@@ -876,6 +888,11 @@ std::string CoreConfigUsers::prepare(std::string_view config_name, std::string_v
                 return private_file(backup.get())
                            ? std::string{}
                            : "The AuthenticationServer recovery backup must be a private regular file.";
+            }
+            if (!create_if_missing) {
+                return faccessat(directory.get(), ".", W_OK, AT_EACCESS) == 0
+                           ? std::string{}
+                           : "Cannot create the AuthenticationServer database in its config folder.";
             }
             const auto status = publish(directory.get(), name, "{\"users\":[]}\n", false);
             if (status != Publication::existing) {
