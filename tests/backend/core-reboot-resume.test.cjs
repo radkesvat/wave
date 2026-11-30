@@ -117,6 +117,7 @@ async function rebootFixture(t) {
 
 test('resumes the last launch on a different boot after opting in while running', linuxOnly, async t => {
     const wave = await rebootFixture(t);
+    await wave.setResume(false);
     const gateway = await wave.createConfig('Gateway');
     const monitor = await wave.createConfig('Monitor');
     const staged = await wave.createConfig('Staged config', false);
@@ -165,24 +166,29 @@ test('resumes the last launch on a different boot after opting in while running'
     await wave.assertKeptStopped(launched);
 });
 
-test('defaults to off and respects turning off resume before reboot', linuxOnly, async t => {
+test('resumes by default and preserves an explicit opt-out across backend restarts and host reboots', linuxOnly, async t => {
     const wave = await rebootFixture(t);
-    assert.equal(wave.initial.reboot_resume.enabled, false);
+    assert.equal(wave.initial.reboot_resume.enabled, true);
+    assert.equal(wave.initial.state, 'stopped');
     await wave.createConfig('Gateway');
     const first = await wave.startCore();
-    const defaultBoot = await wave.restartWave({ coldBoot: true });
-    assert.equal(defaultBoot.reboot_resume.enabled, false);
-    await wave.assertKeptStopped(first);
+    const defaultBoot = await wave.bootOutcome(await wave.restartWave({ coldBoot: true }));
+    assert.equal(defaultBoot.reboot_resume.enabled, true);
+    assert.equal(defaultBoot.reboot_resume.status, 'resumed', defaultBoot.reboot_resume.message);
+    assert.equal(defaultBoot.state, 'running');
+    const resumed = await waitForLaunch(wave.core.processFile, first.pid);
 
     const malformed = await wave.send('set_core_reboot_resume', { enabled: 'true' });
     assert.equal(malformed.ok, false);
-    assert.equal(malformed.data.server.core.reboot_resume.enabled, false);
-    await wave.setResume(true);
-    const second = await wave.startCore(first.pid);
+    assert.equal(malformed.data.server.core.reboot_resume.enabled, true);
     await wave.setResume(false);
+    const sameBoot = await wave.restartWave();
+    assert.equal(sameBoot.reboot_resume.enabled, false);
+    await wave.assertKeptStopped(resumed);
+
     const disabledBoot = await wave.restartWave({ coldBoot: true });
     assert.equal(disabledBoot.reboot_resume.enabled, false);
-    await wave.assertKeptStopped(second);
+    await wave.assertKeptStopped(resumed);
 });
 
 test('refuses missing or externally changed launch files and does not retry on the same boot', linuxOnly, async t => {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "browser_ui.h"
+
 #include <nlohmann/json_fwd.hpp>
 
 #include <array>
@@ -12,6 +14,20 @@
 namespace wave {
 
 class PreviewSession;
+
+enum class MetricsChart : std::size_t {
+    cpu,
+    memory,
+    network,
+    count
+};
+
+struct MetricsTimeRange {
+    std::int64_t from_ms = 0;
+    std::int64_t to_ms = 0;
+
+    bool operator==(const MetricsTimeRange&) const = default;
+};
 
 enum class HostMetric : std::size_t {
     cpu,
@@ -42,6 +58,12 @@ struct HostMetricsTimeline {
     std::int64_t to_ms = 0;
     std::int64_t resolution_ms = 0;
     std::vector<HostMetricPoint> points;
+    bool individual_samples = false;
+};
+
+struct MetricsPlotTarget {
+    CanvasViewport bounds;
+    std::uint32_t item_id;
 };
 
 struct HostMetricsHistoryState {
@@ -56,29 +78,50 @@ struct HostMetricsHistoryState {
 
     Range range = Range::live;
     Range editing = Range::live;
-    std::int64_t from_ms = 0;
-    std::int64_t to_ms = 0;
+    MetricsTimeRange base;
+    std::optional<MetricsPlotTarget> plot_target;
+    std::optional<MetricsTimeRange> zoom;
+    std::optional<MetricsTimeRange> pending_range;
     std::optional<std::int64_t> focused_ms;
     std::optional<std::int64_t> live_last_ms;
     std::optional<std::int64_t> last_recorded_ms;
     double live_last_changed_at = 0;
+    double next_detail_request_at = 0;
     bool stale = false;
     bool recording_paused = false;
-    bool loading = false;
+    bool menu_open = false;
     std::string error;
     std::string range_error;
     std::string plot_description;
+    std::array<int, 2> custom_days{7, 0};
+    std::array<int, 2> editing_days{};
     std::array<char, 32> from_text{};
     std::array<char, 32> to_text{};
     std::optional<HostMetricsTimeline> history;
+    std::optional<HostMetricsTimeline> detail;
 };
+
+using HostMetricsCharts = std::array<HostMetricsHistoryState, static_cast<std::size_t>(MetricsChart::count)>;
 
 bool host_metrics_history_supported(const nlohmann::json& server);
 std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& server);
 std::string host_metrics_local_time(std::int64_t time_ms, bool exact = false);
 std::string host_metrics_axis_time(std::int64_t time_ms, bool date, bool seconds);
-void render_host_metrics_history(HostMetricsHistoryState& state, PreviewSession& session,
-                                 const nlohmann::json& server, bool stacked);
-std::string describe_host_metrics_history(const HostMetricsHistoryState& state, const nlohmann::json& server);
+std::string host_metrics_tooltip_time(MetricsTimeRange range, bool raw_sample = false);
+void update_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session,
+                               const nlohmann::json& server);
+MetricsTimeRange host_metrics_viewport(const HostMetricsHistoryState& state, const HostMetricsTimeline* live);
+MetricsTimeRange host_metrics_zoom_bounds(const HostMetricsHistoryState& state,
+                                          const HostMetricsTimeline* live);
+MetricsTimeRange clamp_host_metrics_zoom(MetricsTimeRange bounds, MetricsTimeRange selection);
+const HostMetricsTimeline* host_metrics_timeline(const HostMetricsHistoryState& state,
+                                                 const HostMetricsTimeline* live);
+void zoom_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session,
+                             const HostMetricsTimeline* live, MetricsTimeRange zoom);
+void reset_host_metrics_zoom(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session);
+void render_host_metrics_menu(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session,
+                              float width);
+std::string host_metrics_chart_notice(const HostMetricsHistoryState& state);
+std::string describe_host_metrics_history(const HostMetricsCharts& charts, const nlohmann::json& server);
 
 } // namespace wave

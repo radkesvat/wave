@@ -235,7 +235,7 @@ adapter or format change before that release can use it.
    release. Wave reports a conflict if a published correction changes a
    selected or installed release's package descriptors.
 4. In an isolated deployment, click **Check for updates** and confirm
-   that the new release appears in **Target version**. With the core stopped,
+   that the new release appears in **Target core version**. With the core stopped,
    select it and click **Change core version**. Verify the archive installation,
    selected release, and reloaded settings and config forms before starting
    the new core.

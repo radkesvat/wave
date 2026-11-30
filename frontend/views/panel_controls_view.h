@@ -59,8 +59,6 @@ struct PanelControlsState {
     bool remove_has_unsaved_changes = false;
     std::optional<std::uint64_t> request_id;
     std::optional<bool> request_accepted;
-    std::optional<std::uint64_t> reboot_resume_request;
-    std::string reboot_resume_error;
     std::optional<RestoreProposal> restore_proposal;
     std::string restore_error;
     bool restore_applied = false;
@@ -71,8 +69,7 @@ void render_create_config_menu(PanelControlsState& state, const PreviewSession& 
 void render_config_header(PanelControlsState& state, PreviewSession& session, const nlohmann::json& config,
                           int config_id, bool dirty, bool narrow);
 bool config_action_pending(const PanelControlsState& state, int config_id);
-float panel_controls_height(const PanelControlsState& state, const PreviewSession& session, float width,
-                            bool compact);
+float panel_controls_height(const PreviewSession& session, float width, bool compact);
 void render_panel_controls(PanelControlsState& state, PreviewSession& session, float width, bool compact);
 void render_panel_control_dialog(PanelControlsState& state, PreviewSession& session,
                                  std::map<int, ConfigWorkspaceState>& workspaces);

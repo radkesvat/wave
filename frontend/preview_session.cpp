@@ -86,10 +86,11 @@ EM_JS(void, cancel_workspace_http, (), {
 
 EM_JS_DEPS(request_metrics_history_http, "malloc,free");
 EM_JS(void, request_metrics_history_http,
-      (PreviewSession* session, double from_ms, double to_ms, int buckets, int raw_only), {
-    Module['metricsHistoryRequest']?.abort();
+      (PreviewSession* session, size_t chart, double from_ms, double to_ms, int buckets, int raw_only), {
+    const requests = Module['metricsHistoryRequests'] || (Module['metricsHistoryRequests'] = new Map());
+    requests.get(chart)?.abort();
     const controller = new AbortController();
-    Module['metricsHistoryRequest'] = controller;
+    requests.set(chart, controller);
     const params = new URLSearchParams({ from_ms, to_ms, buckets });
     if (raw_only) params.set('raw', '1');
     const deadline = setTimeout(() => controller.abort(), 15000);
@@ -110,21 +111,22 @@ EM_JS(void, request_metrics_history_http,
         } catch {} finally {
             clearTimeout(deadline);
         }
-        if (Module['metricsHistoryRequest'] !== controller) return;
-        Module['metricsHistoryRequest'] = null;
+        if (requests.get(chart) !== controller) return;
+        requests.delete(chart);
         const data = bytes?.length ? _malloc(bytes.length) : 0;
         if (data) HEAPU8.set(bytes, data);
         try {
-            Module['_wave_metrics_history_reply'](session, status, data, data ? bytes.length : 0);
+            Module['_wave_metrics_history_reply'](session, chart, status, data, data ? bytes.length : 0);
         } finally {
             _free(data);
         }
     })();
 });
 
-EM_JS(void, cancel_metrics_history_http, (), {
-    const request = Module['metricsHistoryRequest'];
-    Module['metricsHistoryRequest'] = null;
+EM_JS(void, cancel_metrics_history_http, (size_t chart), {
+    const requests = Module['metricsHistoryRequests'];
+    const request = requests?.get(chart);
+    requests?.delete(chart);
     request?.abort();
 });
 
@@ -148,37 +150,47 @@ bool valid_snapshot(const Json& data)
 
 void PreviewSession::start_for_sign_in(std::string_view session_id)
 {
-    cancel_metrics_history();
+    cancel_all_metrics_history();
     sign_in_id_ = session_id;
     start();
 }
 
-bool PreviewSession::request_metrics_history(std::int64_t from_ms, std::int64_t to_ms, int buckets,
-                                             bool raw_only)
+bool PreviewSession::request_metrics_history(MetricsChart chart, std::int64_t from_ms, std::int64_t to_ms,
+                                             int buckets, bool raw_only)
 {
     if (!ready() || sign_in_id_.empty()) {
         return false;
     }
-    metrics_history_reply_.reset();
-    request_metrics_history_http(this, static_cast<double>(from_ms), static_cast<double>(to_ms), buckets,
-                                 raw_only);
+    const auto channel = static_cast<std::size_t>(chart);
+    metrics_history_replies_[channel].reset();
+    request_metrics_history_http(this, channel, static_cast<double>(from_ms), static_cast<double>(to_ms),
+                                 buckets, raw_only);
     return true;
 }
 
-void PreviewSession::receive_metrics_history(int status, std::string_view payload)
+void PreviewSession::receive_metrics_history(MetricsChart chart, int status, std::string_view payload)
 {
-    metrics_history_reply_ = MetricsHistoryReply{status, std::string(payload)};
+    metrics_history_replies_[static_cast<std::size_t>(chart)] =
+        MetricsHistoryReply{status, std::string(payload)};
 }
 
-std::optional<MetricsHistoryReply> PreviewSession::take_metrics_history_reply()
+std::optional<MetricsHistoryReply> PreviewSession::take_metrics_history_reply(MetricsChart chart)
 {
-    return std::exchange(metrics_history_reply_, std::nullopt);
+    return std::exchange(metrics_history_replies_[static_cast<std::size_t>(chart)], std::nullopt);
 }
 
-void PreviewSession::cancel_metrics_history()
+void PreviewSession::cancel_metrics_history(MetricsChart chart)
 {
-    cancel_metrics_history_http();
-    metrics_history_reply_.reset();
+    const auto channel = static_cast<std::size_t>(chart);
+    cancel_metrics_history_http(channel);
+    metrics_history_replies_[channel].reset();
+}
+
+void PreviewSession::cancel_all_metrics_history()
+{
+    for (std::size_t channel = 0; channel < metrics_history_replies_.size(); ++channel) {
+        cancel_metrics_history(static_cast<MetricsChart>(channel));
+    }
 }
 
 void PreviewSession::start(bool keep_snapshot)
@@ -710,9 +722,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_workspace_http_reply(wave::PreviewSess
     session->receive_http(status, payload ? std::string_view(payload, length) : std::string_view{});
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void wave_metrics_history_reply(wave::PreviewSession* session, int status,
+extern "C" EMSCRIPTEN_KEEPALIVE void wave_metrics_history_reply(wave::PreviewSession* session,
+                                                                std::size_t channel, int status,
                                                                 const char* payload, std::size_t length)
 {
-    session->receive_metrics_history(status,
-                                     payload ? std::string_view(payload, length) : std::string_view{});
+    if (channel < static_cast<std::size_t>(wave::MetricsChart::count)) {
+        session->receive_metrics_history(static_cast<wave::MetricsChart>(channel), status,
+                                         payload ? std::string_view(payload, length) : std::string_view{});
+    }
 }

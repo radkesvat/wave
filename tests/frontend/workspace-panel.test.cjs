@@ -64,23 +64,44 @@ async function versionControls(page) {
     return { pickerY, pickerBottom: picker[1], checkY, changeY: checkY + (checkY - pickerY) };
 }
 
-test('changes the reboot resume preference only on acknowledgement and shows the last boot outcome', async () => {
+test('changes reboot resume from Panel settings without taking space from Server Status', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     const data = fixture('running');
     const outcome = 'Wave resumed WaterWall after the host booted at 2026-11-30 07:42 UTC.';
     const resume = { enabled: false, status: 'resumed', message: outcome, booted_at: '2026-11-30T07:42:00Z' };
-    data.server.core.reboot_resume = resume;
     const preview = await mockPreview(page, data);
-    const toggleResume = async () => {
-        const [title] = await verticalRuns(page, 510, 245, 650, [43, 39, 48], 14);
-        assert.ok(title, 'Expected the Panel Controls title.');
-        await click(page, 681, title[1] + 122);
-    };
+    const controlsTitle = () => verticalRuns(page, 510, 230, 650, [43, 39, 48], 14);
     try {
         await page.goto(workspace.url);
-        await status(page, /Resume WaterWall after reboot off\./);
-        await status(page, `Panel Controls. WaterWall core running. Resume WaterWall after reboot off.`);
+        await status(page, /Panel Controls\. WaterWall core running\. Target core version 1\.6\.0\./);
+        const titleRows = await controlsTitle();
+        assert.ok(titleRows.length, 'Expected the Panel Controls title.');
+        data.server.core.reboot_resume = resume;
+        data.server.cpu_percent = 27;
+        await preview.broadcast();
+        await status(page, /CPU 27\.0%/);
+        const description = await page.locator('#canvas').getAttribute('aria-label');
+        assert.doesNotMatch(description, /Resume WaterWall after reboot/);
+        assert.match(description, /Server Information\..*Core version 1\.6\.0\..*Panel Controls\./);
+        assert.equal(description.match(/Core version 1\.6\.0\./g).length, 1);
+        assert.deepEqual(await controlsTitle(), titleRows, 'Reboot settings do not take space in Panel Controls.');
+
+        await openView(page, 'Settings');
+        await status(page, /Panel tab\..*WaterWall startup\. Resume WaterWall after reboot off\./);
         await status(page, outcome);
+        const [tlsOutline] = await horizontalRuns(page, 101, 200, 550, [61, 58, 67], 250);
+        assert.ok(tlsOutline, 'Expected the TLS card.');
+        const [tlsCard, startupCard] = await verticalRuns(page, tlsOutline[1] - 2, 100, 400, [31, 27, 34], 20);
+        assert.ok(tlsCard && startupCard, 'Expected WaterWall startup in the TLS column.');
+        // The pane interiors are separated by the 5 px card spacing and two 1 px borders.
+        assert.equal(startupCard[0] - tlsCard[1], 7, 'WaterWall startup sits immediately below TLS.');
+        const [startupOutline] = await horizontalRuns(page, startupCard[0] - 1, 200, 550, [61, 58, 67], 250);
+        assert.deepEqual(startupOutline, tlsOutline, 'The cards align at both edges.');
+
+        const switchX = 247;
+        const [switchRow] = await verticalRuns(page, switchX, startupCard[0], startupCard[1], [43, 39, 48], 14);
+        assert.ok(switchRow, 'Expected the WaterWall startup switch.');
+        const toggleResume = () => click(page, switchX, (switchRow[0] + switchRow[1]) / 2);
 
         await toggleResume();
         const enable = await preview.action(0);
@@ -95,8 +116,10 @@ test('changes the reboot resume preference only on acknowledgement and shows the
         await toggleResume();
         const retry = await preview.action(1);
         assertRequest(retry.request, { action: 'set_core_reboot_resume', enabled: true });
+        await openView(page, 'Server Status');
         resume.enabled = true;
         retry.reply();
+        await openView(page, 'Settings');
         await status(page, /Resume WaterWall after reboot on\./);
         await status(page, outcome);
 
@@ -188,12 +211,39 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
     }
 });
 
-async function metricsRangeButton(page, x) {
+async function metricsCardHeader(page, chart) {
     await page.mouse.move(0, 0);
     await settleCanvas(page);
-    const [row] = await verticalRuns(page, 203, 61, 140, [69, 64, 79], 16);
-    assert.ok(row, 'Expected the metrics range toolbar.');
-    await click(page, x, (row[0] + row[1]) / 2);
+    const narrow = page.viewportSize().width === portrait.width;
+    const scanX = narrow ? 92 : chart === 'CPU' ? 260 : 900;
+    const rows = await verticalRuns(page, scanX, narrow ? 270 : 60, narrow ? 500 : 550, [43, 39, 48], 14);
+    const row = rows[chart === 'Host Network' ? 1 : 0];
+    assert.ok(row, `Expected the ${chart} card header.`);
+    const right = narrow ? 369 : chart === 'CPU' ? 716 : 1246;
+    return { top: row[0], bottom: row[1], right };
+}
+
+async function chooseMetricsRange(page, chart, label, touch = false) {
+    const header = await metricsCardHeader(page, chart);
+    const activate = touch ? (x, y) => page.touchscreen.tap(x, y) : (x, y) => click(page, x, y);
+    await activate(header.right - 32, (header.top + header.bottom) / 2);
+    await status(page, new RegExp(`${chart} range menu\\. Live\\. Last 24 hours\\. Last 7 days\\. Last 30 days\\. Custom range\\.`));
+    const description = await page.locator('#canvas').getAttribute('aria-label');
+    const menuStart = description.indexOf(`${chart} range menu.`) + `${chart} range menu.`.length;
+    const available = description.slice(menuStart).split('.').map(text => text.trim());
+    const choices = [
+        'Live', 'Last 24 hours', 'Last 7 days', 'Last 30 days', 'Custom range',
+        'Inspect samples', 'Refresh', 'Reset zoom', 'Reset zoom (unavailable)',
+    ].filter(option => available.includes(option));
+    assert.deepEqual(available.slice(0, choices.length), choices, 'The menu lists options in visual order.');
+    assert.ok(!available.includes('Zoom in') && !available.includes('Zoom out'),
+        'The range menu leaves zooming to the mouse.');
+    const index = choices.indexOf(label);
+    assert.ok(index >= 0, `Expected ${label} in the ${chart} range menu.`);
+    const historyIndex = choices.indexOf('Inspect samples');
+    const separators = (historyIndex >= 0 && index >= historyIndex ? 6 : 0)
+        + (label.startsWith('Reset zoom') ? 6 : 0);
+    await activate(header.right - 50, header.bottom + 15 + index * 29 + separators);
 }
 
 async function metricsRangeDialogBounds(page) {
@@ -214,6 +264,48 @@ async function submitMetricsRange(page) {
     await click(page, 840, bottom - 25);
 }
 
+const customMetricsDialog = /Custom metrics range\. From \(days ago\)\. To \(days ago\)\. Use 0 for now\./;
+
+async function customMetricsInputRow(page) {
+    const { top, bottom } = await dialogFrame(page, 300);
+    const x = page.viewportSize().width / 2 - 133;
+    const [field] = await verticalRuns(page, x, top + 45, bottom - 50, [13, 11, 14], 15);
+    assert.ok(field, 'Expected a days-ago field.');
+    return (field[0] + field[1]) / 2;
+}
+
+async function submitCustomMetricsRange(page, activate = (x, y) => click(page, x, y)) {
+    const { bottom } = await dialogFrame(page, 300);
+    await activate(page.viewportSize().width / 2 + 105, bottom - 25);
+}
+
+async function observeMetricsHistory(page) {
+    const calls = [];
+    const events = new EventEmitter();
+    const endpoint = new URL('metrics/history', workspace.url).pathname;
+    await page.route(url => url.pathname === endpoint, route => {
+        calls.push(route);
+        events.emit('history');
+    });
+    async function historyCall(index, expected) {
+        const signal = AbortSignal.timeout(timeout);
+        while (index >= calls.length) {
+            await once(events, 'history', { signal }).catch(error => {
+                throw new Error(`Expected metrics history request ${index + 1}; got ${calls.length}.`, { cause: error });
+            });
+        }
+        const route = calls[index];
+        const request = route.request();
+        assert.equal(request.method(), 'GET');
+        if (expected) {
+            assert.deepEqual(Object.fromEntries(new URL(request.url()).searchParams),
+                Object.fromEntries(Object.entries(expected).map(([key, value]) => [key, String(value)])));
+        }
+        return route;
+    }
+    return { calls, historyCall };
+}
+
 test('views dated host metrics and inspects a raw range using local date inputs', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, timezoneId: 'America/New_York' });
     const now = Date.UTC(2026, 1, 1, 12);
@@ -227,37 +319,26 @@ test('views dated host metrics and inspects a raw range using local date inputs'
         history_breaks: [true, false, false],
     });
     await mockPreview(page, data);
-    const calls = [];
-    const events = new EventEmitter();
-    const endpoint = new URL('metrics/history', workspace.url).pathname;
-    await page.route(url => url.pathname === endpoint, route => {
-        calls.push(route);
-        events.emit('history');
-    });
-    async function historyCall(index, expected) {
-        const signal = AbortSignal.timeout(timeout);
-        while (index >= calls.length) await once(events, 'history', { signal });
-        const route = calls[index];
-        const request = route.request();
-        assert.equal(request.method(), 'GET');
-        assert.deepEqual(Object.fromEntries(new URL(request.url()).searchParams),
-            Object.fromEntries(Object.entries(expected).map(([key, value]) => [key, String(value)])));
-        return route;
-    }
+    const { calls, historyCall } = await observeMetricsHistory(page);
     const point = (start_ms, end_ms, count, continuous) => ({
         start_ms, end_ms, count, continuous, break_before: true,
-        cpu_percent: { min: count === 1 ? 25 : 10, max: count === 1 ? 25 : 40, avg: 25, count },
+        cpu_percent: {
+            min: count === 1 ? 25 : 10,
+            max: count === 1 ? 25 : 40,
+            avg: count === 1 ? 25 : 25.123456789,
+            count,
+        },
         memory_used_gib: null, upload_rate: null, download_rate: null,
     });
 
     try {
         await page.goto(workspace.url);
-        await status(page, /Metrics range: Live\./);
+        await status(page, /CPU\. Metrics range: Live\./);
         assert.equal(calls.length, 0);
-        await metricsRangeButton(page, 365);
+        await chooseMetricsRange(page, 'CPU', 'Last 30 days');
         const month = { from_ms: now - 30 * day, to_ms: now, buckets: 720 };
         const historical = await historyCall(0, month);
-        await status(page, /Metrics range: 30d\..*Loading metrics history\./);
+        await status(page, /CPU\. Metrics range: 30d\..*Loading metrics history\./);
         const first = month.from_ms + day;
         const beforeGap = month.from_ms + 15 * day;
         const afterGap = beforeGap + 9 * 60 * 60 * 1000;
@@ -267,61 +348,503 @@ test('views dated host metrics and inspects a raw range using local date inputs'
             points: [point(first, first + 2000, 4, false), point(beforeGap - 500, beforeGap, 2, true),
                 point(afterGap, afterGap + 500, 2, true), point(last, last + 500, 2, true)],
         } });
-        await status(page, /Metrics range: 30d\..*Jan 02 07:00 to Feb 01 07:00 \(local time\).*Lines show means, shaded bands show minima and maxima, and breaks show missing data/);
-        await page.mouse.move(272, 264);
-        await status(page, /This interval contains gaps in recording\. CPU mean 25%\. Min 10%\. Max 40%\./);
-        await page.mouse.move(400, 240);
+        await status(page, /CPU\. Metrics range: 30d\..*Jan 02 07:00 to Feb 01 07:00 \(local time\).*Lines show means, shaded bands show minima and maxima, and breaks show missing data/);
+        await page.mouse.move(253, 180);
+        await status(page, /This interval contains gaps in recording\. CPU mean 25\.12%\. Min 10%\. Max 40%\./);
+        await page.mouse.move(400, 165);
         await status(page, /No samples were recorded here\./);
-        assert.deepEqual(await horizontalRuns(page, 266, 300, 655, [243, 129, 74], 12), [],
+        assert.deepEqual(await horizontalRuns(page, 182, 300, 655, [243, 129, 74], 12), [],
             'The chart does not draw a line across a recorded gap.');
 
-        const gapX = 482;
-        await page.mouse.move(gapX, 240);
-        await status(page, /2026-01-17 11:.*No samples were recorded here\./);
-        await click(page, gapX, 240);
+        const grid = await horizontalRuns(page, 165, 229, 715, [61, 58, 67]);
+        assert.ok(grid.length >= 2, 'Expected visible CPU grid lines to locate the recording gap.');
+        const plotLeft = grid[0][0];
+        const plotRight = grid.at(-1)[0];
+        const timeX = (time, range) => Math.round(
+            plotLeft + (plotRight - plotLeft) * (time - range.from_ms) / (range.to_ms - range.from_ms));
+        const gapX = timeX((beforeGap + afterGap) / 2, month);
+        await page.mouse.move(gapX, 165);
+        await status(page, /Jan 17, \d{2}:\d{2}:\d{2} No samples were recorded here\./);
+        await click(page, gapX, 165);
         await page.mouse.move(0, 0);
         await settleCanvas(page);
-        assert.deepEqual(await horizontalRuns(page, 240, 475, 490, [81, 165, 246]), [[gapX, gapX + 1]],
+        assert.deepEqual(await horizontalRuns(page, 165, gapX - 6, gapX + 6, [81, 165, 246]), [[gapX, gapX + 1]],
             'The selected time stays in the narrow gap between recorded points.');
 
-        await click(page, 272, 264);
-        await metricsRangeButton(page, 522);
+        await page.mouse.move(253, 180);
+        await settleCanvas(page);
+        await click(page, 253, 180);
+        await chooseMetricsRange(page, 'CPU', 'Inspect samples');
         await status(page, /Inspect samples\. From \(local time\)\. To \(local time\)/);
         await submitMetricsRange(page);
         const selected = first + 1000;
         const inspect = { from_ms: selected - 5 * 60 * 1000, to_ms: selected + 5 * 60 * 1000, buckets: 1200, raw: 1 };
         const raw = await historyCall(1, inspect);
+        const halfSecond = selected + 500;
         await raw.fulfill({ json: {
             from_ms: inspect.from_ms, to_ms: inspect.to_ms, resolution_ms: 500,
-            points: [point(selected, selected, 1, true)],
+            points: [point(halfSecond, halfSecond, 1, true)],
         } });
-        await status(page, /Metrics range: Raw samples\..*Points show recorded samples\. Breaks show missing data/);
+        await status(page, /CPU\. Metrics range: Raw samples\..*Points show recorded samples\. Breaks show missing data/);
+        await page.mouse.move(timeX(halfSecond, inspect), 165);
+        await status(page, /Jan 03, 07:00:01\.5(?!\d).*CPU 25%\./);
 
-        await metricsRangeButton(page, 425);
-        await status(page, /Custom metrics range\. From \(local time\)\. To \(local time\)/);
-        const fields = await metricsRangeInputs(page);
-        await replaceText(page, 650, fields[0], 'invalid');
-        await submitMetricsRange(page);
-        await status(page, /Enter a valid local date and time for each field/);
-        assert.equal(calls.length, 2, 'Invalid dates are not sent to Wave.');
-        const corrected = await metricsRangeInputs(page);
-        await replaceText(page, 650, corrected[0], '2026-01-21 08:15');
-        await replaceText(page, 650, corrected[1], '2026-01-21 08:20');
-        await submitMetricsRange(page);
-        const custom = { from_ms: Date.UTC(2026, 0, 21, 13, 15), to_ms: Date.UTC(2026, 0, 21, 13, 20), buckets: 720 };
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await status(page, /CPU\. Metrics range: Live\./);
+        assert.equal(calls.length, 2, 'Resetting an unzoomed raw range returns to Live without requesting the archive.');
+
+        await chooseMetricsRange(page, 'CPU', 'Custom range');
+        await status(page, customMetricsDialog);
+        await submitCustomMetricsRange(page);
+        const custom = { from_ms: now - 7 * day, to_ms: now, buckets: 720 };
         const dated = await historyCall(2, custom);
-        await dated.fulfill({ json: { from_ms: custom.from_ms, to_ms: custom.to_ms, resolution_ms: 500, points: [] } });
-        await status(page, /Metrics range: Custom\..*Jan 21 08:15 to Jan 21 08:20 \(local time\).*No metrics were recorded in this range/);
+        await dated.fulfill({ json: { from_ms: custom.from_ms, to_ms: custom.to_ms,
+            resolution_ms: Math.ceil(7 * day / custom.buckets), points: [] } });
+        await status(page, /CPU\. Metrics range: Custom\..*Jan 25 07:00 to Feb 01 07:00 \(local time\).*No metrics were recorded in this range/);
 
-        await metricsRangeButton(page, 221);
-        await status(page, /Metrics range: Live\./);
-        assert.equal(calls.length, 3, 'Returning to Live does not request the archive.');
+        await page.mouse.move(timeX(now - 7 * day / 2, custom), 165);
+        await settleCanvas(page);
+        await page.mouse.wheel(0, -75);
+        const zoom = await historyCall(3);
+        const params = new URL(zoom.request().url()).searchParams;
+        const from = Number(params.get('from_ms'));
+        const to = Number(params.get('to_ms'));
+        assert.ok(from > custom.from_ms && to < custom.to_ms && from < to,
+            'Scrolling up requests a smaller interval within the custom range.');
+        await status(page, /CPU\. Metrics range: Custom\. Zoomed range\./);
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await status(page, /CPU\. Metrics range: Live\./);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Zoomed range\./);
+        assert.equal(calls.length, 4, 'Resetting a zoomed custom range returns to Live without requesting the archive.');
     } finally {
         await page.close();
     }
 });
 
-test('round-trips metrics history across the repeated local hour and rejects skipped times', async () => {
+test('zooms and pans the CPU chart with the mouse while other chart ranges stay independent', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const now = Date.UTC(2026, 1, 1, 12);
+    const day = 24 * 60 * 60 * 1000;
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 1500, now - 1000, now - 500],
+        history_breaks: [true, false, false],
+    });
+    await mockPreview(page, data);
+    const { calls, historyCall } = await observeMetricsHistory(page);
+    const month = { from_ms: now - 30 * day, to_ms: now, buckets: 720 };
+    const week = { from_ms: now - 7 * day, to_ms: now, buckets: 720 };
+    const lastDay = { from_ms: now - day, to_ms: now, buckets: 720 };
+    const respond = (route, range, points = []) => route.fulfill({ json: {
+        from_ms: range.from_ms, to_ms: range.to_ms, resolution_ms: day, points,
+    } });
+    const queryOf = route => Object.fromEntries([...new URL(route.request().url()).searchParams]
+        .map(([name, value]) => [name, Number(value)]));
+    const point = time => ({
+        start_ms: time, end_ms: time, count: 1, continuous: true, break_before: false,
+        cpu_percent: { min: 44, max: 44, avg: 44, count: 1 },
+        memory_used_gib: null, upload_rate: null, download_rate: null,
+    });
+
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\..*Memory\. Metrics range: Live\..*Host Network\. Metrics range: Live\./);
+        const headers = [await metricsCardHeader(page, 'CPU'), await metricsCardHeader(page, 'Host Network')];
+        await chooseMetricsRange(page, 'CPU', 'Last 30 days');
+        const cpu = await historyCall(0, month);
+        await chooseMetricsRange(page, 'Memory', 'Last 7 days');
+        const memory = await historyCall(1, week);
+        await respond(memory, week);
+        await status(page, /CPU\. Metrics range: 30d\..*Loading metrics history\..*Memory\. Metrics range: 7d\..*No metrics were recorded in this range\..*Host Network\. Metrics range: Live\./);
+        await respond(cpu, month, [point(month.from_ms + day), point(month.to_ms - day)]);
+        await status(page, /CPU\. Metrics range: 30d\..*Lines show means.*Memory\. Metrics range: 7d\./);
+        assert.deepEqual([await metricsCardHeader(page, 'CPU'), await metricsCardHeader(page, 'Host Network')], headers,
+            'Changing ranges does not move the chart headers.');
+
+        const y = headers[0].bottom + 85;
+        await page.mouse.move(345, y);
+        await settleCanvas(page);
+        await page.mouse.down();
+        await settleCanvas(page);
+        await page.mouse.move(600, y, { steps: 8 });
+        await page.mouse.up();
+        const zoom = await historyCall(2);
+        const zoomed = queryOf(zoom);
+        assert.equal(zoomed.buckets, 720);
+        assert.ok(zoomed.from_ms > month.from_ms && zoomed.to_ms < month.to_ms && zoomed.from_ms < zoomed.to_ms,
+            'A drag queries only the selected subrange.');
+        await respond(zoom, zoomed);
+        await status(page, /CPU\. Metrics range: 30d\..*Zoomed range\..*Memory\. Metrics range: 7d\./);
+
+        await page.mouse.move(468, y);
+        await settleCanvas(page);
+        await page.mouse.down({ button: 'right' });
+        await settleCanvas(page);
+        await page.mouse.move(528, y + 34);
+        await settleCanvas(page);
+        await page.mouse.up({ button: 'right' });
+        const pan = await historyCall(3);
+        const panned = queryOf(pan);
+        assert.ok(panned.from_ms < zoomed.from_ms && panned.to_ms < zoomed.to_ms,
+            'Right-button drag moves the visible time window earlier.');
+        assert.equal(panned.to_ms - panned.from_ms, zoomed.to_ms - zoomed.from_ms,
+            'Panning preserves the width of the time window.');
+        await respond(pan, panned);
+        const emptyCpu = /CPU\. Metrics range: 30d\. Zoomed range\. [^.]+\(local time\)\. No metrics were recorded/;
+        await status(page, emptyCpu);
+
+        await page.mouse.move(468, y);
+        await page.mouse.wheel(0, 75);
+        const wheelOut = await historyCall(4);
+        const widened = queryOf(wheelOut);
+        assert.ok(widened.from_ms < panned.from_ms && widened.to_ms > panned.to_ms,
+            'Scrolling down widens the time window around the pointer.');
+        await respond(wheelOut, widened);
+        await status(page, emptyCpu);
+        await page.mouse.dblclick(468, y, { delay: 30 });
+        await status(page, /CPU\. Metrics range: 30d\..*Lines show means.*Memory\. Metrics range: 7d\./);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Zoomed range\./);
+        assert.equal(calls.length, 5, 'Double-click restores the cached preset data.');
+
+        await page.mouse.wheel(0, -75);
+        const wheel = await historyCall(5);
+        const narrowed = queryOf(wheel);
+        assert.ok(narrowed.from_ms > month.from_ms && narrowed.to_ms < month.to_ms && narrowed.from_ms < narrowed.to_ms,
+            'Scrolling up narrows the active chart around the pointer.');
+        await respond(wheel, narrowed);
+        await status(page, /CPU\. Metrics range: 30d\..*Zoomed range\..*Memory\. Metrics range: 7d\./);
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await status(page, /CPU\. Metrics range: 30d\..*Lines show means.*Memory\. Metrics range: 7d\./);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Zoomed range\./);
+        assert.equal(calls.length, 6, 'The range menu restores the same cached preset data.');
+
+        await chooseMetricsRange(page, 'Host Network', 'Last 24 hours');
+        const network = await historyCall(6, lastDay);
+        const tinyRate = 0.005 / 1024;
+        const networkPoint = time => ({
+            ...point(time),
+            cpu_percent: null,
+            upload_rate: { min: tinyRate, max: tinyRate, avg: tinyRate, count: 1 },
+            download_rate: { min: 0, max: 0, avg: 0, count: 1 },
+        });
+        await respond(network, lastDay, [
+            networkPoint(lastDay.from_ms + day / 4),
+            networkPoint(lastDay.to_ms - day / 4),
+        ]);
+        await status(page, /CPU\. Metrics range: 30d\..*Memory\. Metrics range: 7d\..*Host Network\. Metrics range: 24h\./);
+        await page.mouse.move(headers[1].right - 235, headers[1].bottom + 75);
+        await status(page, /Upload <0\.01 KiB\/s\. Download 0 KiB\/s\./);
+    } finally {
+        await page.close();
+    }
+});
+
+test('keeps detailed readings visible while loading a wider zoomed range', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const now = Date.UTC(2026, 1, 1, 12);
+    const day = 24 * 60 * 60 * 1000;
+    const minute = 60 * 1000;
+    const range = { from_ms: now - day, to_ms: now, buckets: 720 };
+    const time = now - day / 2 + minute;
+    const mixed = { start_ms: time - 55 * 1000, end_ms: time + 55 * 1000, count: 5,
+        continuous: false, break_before: true,
+        cpu_percent: { min: 12, max: 87, avg: 49, count: 5 },
+        memory_used_gib: null, upload_rate: null, download_rate: null };
+    const reading = (time, value, break_before = false) => ({
+        ...mixed, start_ms: time, end_ms: time, count: 1, continuous: true, break_before,
+        cpu_percent: { min: value, max: value, avg: value, count: 1 },
+    });
+    const respond = (route, interval, resolution, points) => route.fulfill({ json: {
+        from_ms: interval.from_ms, to_ms: interval.to_ms, resolution_ms: resolution, points,
+    } });
+    const queryOf = route => Object.fromEntries([...new URL(route.request().url()).searchParams]
+        .map(([name, value]) => [name, Number(value)]));
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 1500, now - 1000, now - 500],
+        history_breaks: [true, false, false],
+    });
+    await mockPreview(page, data);
+    const { historyCall } = await observeMetricsHistory(page);
+
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\./);
+        const y = 165;
+        const grid = await horizontalRuns(page, y, 229, 715, [61, 58, 67]);
+        assert.ok(grid.length >= 2, 'Expected visible CPU grid lines.');
+        const left = grid[0][0];
+        const right = grid.at(-1)[0];
+        const plotX = interval => Math.round(
+            left + (right - left) * (time - interval.from_ms) / (interval.to_ms - interval.from_ms));
+        const assertUntinted = async () => {
+            await page.mouse.move(0, 0);
+            await settleCanvas(page);
+            assert.ok((await horizontalRuns(page, y, left + 18, right - 18, [13, 11, 14], 60)).length,
+                'The plot body keeps its normal background instead of taking the gap color.');
+        };
+        await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
+        await respond(await historyCall(0, range), range, 2 * minute, [mixed]);
+        await status(page, /CPU\. Metrics range: 24h\..*Lines show means/);
+
+        // Zoom to less than one aggregate's width while only summary data is available.
+        let zoomed = range;
+        for (let index = 1; index <= 2; index++) {
+            const x = plotX(zoomed);
+            await page.mouse.move(x - 7, y);
+            await settleCanvas(page);
+            await page.mouse.down();
+            await settleCanvas(page);
+            await page.mouse.move(x + 7, y, { steps: 4 });
+            await page.mouse.up();
+            const request = await historyCall(index);
+            zoomed = queryOf(request);
+            if (index === 1) {
+                await respond(request, zoomed, 2 * minute, [mixed]);
+                await status(page, /CPU\. Metrics range: 24h\. Zoomed range\..*Lines show means/);
+            }
+        }
+        assert.ok(zoomed.from_ms > mixed.start_ms && zoomed.to_ms < mixed.end_ms,
+            'The cached aggregate contains the entire visible interval.');
+        await assertUntinted();
+
+        const samples = [reading(time - 500, 48, true), reading(time, 61), reading(time + 500, 87)];
+        await respond(await historyCall(2), zoomed, 500, samples);
+        await status(page, /CPU\. Metrics range: 24h\. Zoomed range\..*Points show recorded samples/);
+        const x = plotX(zoomed);
+        await page.mouse.move(x, y);
+        await status(page, /CPU 61%\./);
+        await page.mouse.wheel(0, 75);
+        const wider = await historyCall(3);
+        const widest = queryOf(wider);
+        assert.ok(widest.from_ms < zoomed.from_ms && widest.to_ms > zoomed.to_ms,
+            'Wheel zoom expands the detailed interval.');
+        assert.ok(widest.from_ms > mixed.start_ms && widest.to_ms < mixed.end_ms,
+            'The coarse aggregate still covers the expanded interval.');
+        await status(page, /CPU\. Metrics range: 24h\. Zoomed range\..*Loading metrics history\./);
+        await assertUntinted();
+        await page.mouse.move(plotX(widest), y);
+        await status(page, /CPU 61%\./);
+        await page.mouse.move(right - 10, y);
+        await status(page, /Loading readings for this time\./);
+
+        await respond(wider, widest, 500, samples);
+        await status(page, /CPU\. Metrics range: 24h\. Zoomed range\..*Points show recorded samples/);
+    } finally {
+        await page.close();
+    }
+});
+
+test('redraws archive zoom while finer readings load and reuses loaded raw samples', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, timezoneId: 'UTC' });
+    const now = Date.UTC(2026, 1, 1, 12);
+    const day = 24 * 60 * 60 * 1000;
+    const range = { from_ms: now - day, to_ms: now, buckets: 720 };
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 1500, now - 1000, now - 500],
+        history_breaks: [true, false, false],
+    });
+    const queryOf = route => Object.fromEntries([...new URL(route.request().url()).searchParams]
+        .map(([name, value]) => [name, Number(value)]));
+    const point = (start, end, count, value) => ({
+        start_ms: start, end_ms: end, count, continuous: true, break_before: false,
+        cpu_percent: { min: value, max: value, avg: value, count },
+        memory_used_gib: null, upload_rate: null, download_rate: null,
+    });
+    const respond = (route, interval, resolution, points) => route.fulfill({ json: {
+        from_ms: interval.from_ms, to_ms: interval.to_ms, resolution_ms: resolution, points,
+    } });
+    const respondWithSummary = (route, interval) => {
+        const resolution = Math.ceil((interval.to_ms - interval.from_ms) / interval.buckets);
+        const start = Math.round((interval.from_ms + interval.to_ms) / 2);
+        const count = Math.floor(resolution / 500);
+        return respond(route, interval, resolution, [point(start, start + (count - 1) * 500, count, 44)]);
+    };
+    const zoomLabel = /CPU\. Metrics range: 24h\. Zoomed range\. (.*?) \(local time\)\./;
+    const waitForNewRange = async previous => {
+        const result = await page.waitForFunction(([pattern, last]) => {
+            const label = document.querySelector('#canvas').getAttribute('aria-label');
+            const range = label.match(new RegExp(pattern))?.[1];
+            return range && range !== last ? range : null;
+        }, [zoomLabel.source, previous], { timeout });
+        return result.jsonValue();
+    };
+    const timeLabel = ms => {
+        const date = new Date(ms);
+        const day = date.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
+        return `${day} ${date.toISOString().slice(11, 16)}`;
+    };
+    await page.clock.setFixedTime(new Date(now));
+    await mockPreview(page, data);
+    const { calls, historyCall } = await observeMetricsHistory(page);
+    const endpoint = new URL('metrics/history', workspace.url).pathname;
+    const expectNoHistoryRequest = () => assert.rejects(
+        page.waitForRequest(request => new URL(request.url()).pathname === endpoint, { timeout: 500 }),
+        { name: 'TimeoutError' });
+
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\./);
+        const y = 165;
+        const grid = await horizontalRuns(page, y, 229, 715, [61, 58, 67]);
+        assert.ok(grid.length >= 2, 'Expected visible CPU grid lines.');
+        const left = grid[0][0];
+        const right = grid.at(-1)[0];
+        const x = Math.round((left + right) / 2);
+        const select = async width => {
+            await page.mouse.move(x - width / 2, y);
+            await settleCanvas(page);
+            await page.mouse.down();
+            await settleCanvas(page);
+            await page.mouse.move(x + width / 2, y, { steps: 4 });
+            await page.mouse.up();
+        };
+        await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
+        await respondWithSummary(await historyCall(0, range), range);
+        await status(page, /CPU\. Metrics range: 24h\..*Lines show means/);
+        await select(20);
+        const firstSelection = await historyCall(1);
+        await respondWithSummary(firstSelection, queryOf(firstSelection));
+        await status(page, /CPU\. Metrics range: 24h\. Zoomed range\..*Lines show means/);
+        let visible = await waitForNewRange('');
+        await page.mouse.move(x, y);
+        await settleCanvas(page);
+        await page.mouse.wheel(0, -75);
+        const pending = await historyCall(2);
+        visible = await waitForNewRange(visible);
+        for (let i = 0; i < 2; i++) {
+            await page.mouse.wheel(0, -75);
+            visible = await waitForNewRange(visible);
+        }
+        await select(40);
+        visible = await waitForNewRange(visible);
+        await expectNoHistoryRequest();
+        assert.equal(calls.length, 3, 'Wheel and box zoom keep the in-flight request active.');
+
+        const pendingRange = queryOf(pending);
+        await respondWithSummary(pending, pendingRange);
+        const latest = await historyCall(3);
+        const latestRange = queryOf(latest);
+        assert.equal(visible, `${timeLabel(latestRange.from_ms)} to ${timeLabel(latestRange.to_ms)}`,
+            'The next request uses the viewport after the latest gesture.');
+        assert.equal(latestRange.buckets, 1200, 'The viewport is short enough to load individual samples.');
+        const span = latestRange.to_ms - latestRange.from_ms;
+        assert.ok(span <= 600_000, 'The requested range can be returned at raw resolution.');
+        const time = Math.round(latestRange.from_ms + span * (x - left) / (right - left));
+        await respond(latest, latestRange, 500, [point(time, time, 1, 61)]);
+        await status(page, /CPU\. Metrics range: 24h\. Zoomed range\..*Points show recorded samples/);
+        await page.mouse.move(x, y);
+        await status(page, /CPU 61%\./);
+        // Zoom off center to verify the cached reading moves with the time axis.
+        await page.mouse.move(x + 100, y);
+        await settleCanvas(page);
+        await page.mouse.wheel(0, -75);
+        await waitForNewRange(visible);
+        await page.mouse.move(x - 10, y);
+        await status(page, /CPU 61%\./);
+        await expectNoHistoryRequest();
+        assert.equal(calls.length, 4, 'Further zoom uses the loaded samples.');
+    } finally {
+        await page.close();
+    }
+});
+
+test('zooms frozen Live samples locally when the archive is unavailable', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const now = Date.UTC(2026, 1, 1, 12);
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    const times = Array.from({ length: 7 }, (_, index) => now - (7 - index) * 500);
+    Object.assign(data.server, {
+        metrics_recording: false,
+        metrics_last_sample_ms: times.at(-1),
+        metrics_last_recorded_ms: null,
+        history_times_ms: times,
+        history_breaks: [true, false, false, false, false, false, false],
+        cpu_percent: 16,
+        cpu_history: [10, 11, 12, 35, 14, 15, 16],
+    });
+    const preview = await mockPreview(page, data);
+    const endpoint = new URL('metrics/history', workspace.url).pathname;
+    let requests = 0;
+    await page.route(url => url.pathname === endpoint, route => {
+        ++requests;
+        return route.fulfill({ status: 503, json: { error: 'The archive is unavailable.' } });
+    });
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\..*Metrics history recording is paused/);
+        await page.mouse.move(469, 165);
+        await settleCanvas(page);
+        await page.mouse.wheel(0, -75);
+        await status(page, /CPU\. Metrics range: Live\. Zoomed range\..*Points show recorded samples/);
+        await status(page, /CPU 35%\./);
+
+        Object.assign(data.server, {
+            metrics_last_sample_ms: now,
+            history_times_ms: times.map(time => time + 500),
+            cpu_percent: 86,
+            cpu_history: [80, 81, 82, 83, 84, 85, 86],
+        });
+        await preview.broadcast();
+        await status(page, /CPU 86\.0%.*CPU 35%\.|CPU 35%\..*CPU 86\.0%/);
+        await assert.rejects(page.waitForRequest(request => new URL(request.url()).pathname === endpoint,
+            { timeout: 500 }), { name: 'TimeoutError' });
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await status(page, /CPU\. Metrics range: Live\. Metrics history recording is paused/);
+        await page.mouse.move(700, 165);
+        await status(page, /CPU 86%\./);
+        assert.equal(requests, 0, 'Live zoom and reset use local samples.');
+    } finally {
+        await page.close();
+    }
+});
+
+test('zooming with the wheel keeps the panel in place on a short desktop', async () => {
+    const page = await workspace.browser.newPage({ viewport: { ...desktop, height: 500 } });
+    const now = Date.UTC(2026, 1, 1, 12);
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 2500, now - 2000, now - 1500, now - 1000, now - 500],
+        history_breaks: [true, false, false, false, false],
+    });
+    await mockPreview(page, data);
+    const headerRows = () => verticalRuns(page, 260, 60, 140, [43, 39, 48], 14);
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live/);
+        const headers = await headerRows();
+        assert.ok(headers.length, 'Expected a visible CPU header.');
+        await page.mouse.move(0, 0);
+        await settleCanvas(page);
+        const wheelOnChart = deltaY => page.locator('#canvas').dispatchEvent('wheel', {
+            clientX: 440, clientY: 157, deltaY, bubbles: true, cancelable: true,
+        });
+        await wheelOnChart(-75);
+        await status(page, /CPU\. Metrics range: Live\. Zoomed range/);
+        await page.mouse.move(180, 40);
+        await settleCanvas(page);
+        await wheelOnChart(75);
+        await settleCanvas(page);
+        assert.deepEqual(await headerRows(), headers, 'The same wheel event does not also scroll the panel.');
+    } finally {
+        await page.close();
+    }
+});
+
+test('preserves exact sample times and selects custom day offsets across a clock change', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, timezoneId: 'America/New_York' });
     const now = Date.UTC(2026, 10, 1, 6, 5, 0, 789);
     await page.clock.setFixedTime(new Date(now));
@@ -351,42 +874,62 @@ test('round-trips metrics history across the repeated local hour and rejects ski
 
     try {
         await page.goto(workspace.url);
-        await status(page, /Metrics range: Live\./);
-        await metricsRangeButton(page, 365);
-        await status(page, /Metrics range: 30d\..*No metrics were recorded in this range/);
+        await status(page, /CPU\. Metrics range: Live\./);
+        await chooseMetricsRange(page, 'CPU', 'Last 30 days');
+        await status(page, /CPU\. Metrics range: 30d\..*No metrics were recorded in this range/);
         const presetEnd = queries[0].to_ms;
         assert.notEqual(presetEnd % 1000, 0, 'The preset ends on a fractional second.');
-        await metricsRangeButton(page, 522);
+        await chooseMetricsRange(page, 'CPU', 'Inspect samples');
         await status(page, /Inspect samples\. From \(local time\)\. To \(local time\)/);
-        await submitMetricsRange(page);
-        await status(page, /Metrics range: Raw samples\..*Nov 01 01:55 -04:00 to Nov 01 01:05 -05:00.*Choose a shorter range/);
-        assert.deepEqual(queries[1], { from_ms: presetEnd - 10 * 60 * 1000, to_ms: presetEnd, buckets: 1200, raw: 1 });
-
-        await metricsRangeButton(page, 425);
-        await status(page, /Custom metrics range\. From \(local time\)\. To \(local time\)/);
-        const fields = await metricsRangeInputs(page);
-        await replaceText(page, 650, fields[0], '2026-11-01 01:02');
-        await replaceText(page, 650, fields[1], '2026-11-01 01:02 -05:00');
+        await replaceText(page, 650, (await metricsRangeInputs(page))[0], '2026-11-01 01:02');
         await submitMetricsRange(page);
         await status(page, /This local time occurs twice\. Add -04:00 or -05:00 after the time\./);
-        assert.equal(queries.length, 2, 'Ambiguous local times require a UTC offset.');
-
-        const corrected = await metricsRangeInputs(page);
-        await replaceText(page, 650, corrected[0], '2026-11-01 01:02 -04:00');
-        await submitMetricsRange(page);
-        await status(page, /Metrics range: Custom\..*No metrics were recorded in this range/);
-        assert.deepEqual(queries[2], {
-            from_ms: Date.UTC(2026, 10, 1, 5, 2), to_ms: Date.UTC(2026, 10, 1, 6, 2), buckets: 720,
-        });
-
-        await metricsRangeButton(page, 425);
-        await status(page, /Custom metrics range\. From \(local time\)\. To \(local time\)/);
-        const skipped = await metricsRangeInputs(page);
-        await replaceText(page, 650, skipped[0], '2026-03-08 02:15 -05:00');
-        await replaceText(page, 650, skipped[1], '2026-03-08 03:20 -04:00');
+        await replaceText(page, 650, (await metricsRangeInputs(page))[0], '2026-03-08 02:15 -05:00');
         await submitMetricsRange(page);
         await status(page, /Enter a valid local date and time for each field/);
-        assert.equal(queries.length, 3, 'A UTC offset cannot make a skipped local time valid.');
+        assert.equal(queries.length, 1, 'Raw inspection rejects ambiguous and skipped local times.');
+        const milliseconds = String(presetEnd % 1000).padStart(3, '0');
+        await replaceText(page, 650, (await metricsRangeInputs(page))[0], `2026-11-01 01:55:00.${milliseconds} -04:00`);
+        await submitMetricsRange(page);
+        await status(page, /CPU\. Metrics range: Raw samples\..*Nov 01 01:55 -04:00 to Nov 01 01:05 -05:00.*Choose a shorter range/);
+        const rawRange = { from_ms: presetEnd - 10 * 60 * 1000, to_ms: presetEnd, buckets: 1200, raw: 1 };
+        assert.deepEqual(queries[1], rawRange);
+
+        await page.mouse.move(469, 165);
+        await settleCanvas(page);
+        await page.mouse.wheel(0, -75);
+        await status(page, /CPU\. Metrics range: Raw samples\. Zoomed range\..*Choose a shorter range/);
+        const zoomedRaw = queries[2];
+        assert.equal(zoomedRaw.raw, 1);
+        assert.ok(zoomedRaw.from_ms > rawRange.from_ms && zoomedRaw.to_ms < rawRange.to_ms,
+            'Scrolling up requests a smaller interval within the raw range.');
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await status(page, /CPU\. Metrics range: Live\./);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Zoomed range\./);
+        assert.equal(queries.length, 3, 'Resetting a zoomed raw range returns to Live without requesting the archive.');
+
+        const day = 24 * 60 * 60 * 1000;
+        const later = Math.floor(now / 1000) * 1000 + 6 * day;
+        await page.clock.setFixedTime(new Date(later));
+        await chooseMetricsRange(page, 'CPU', 'Custom range');
+        await status(page, customMetricsDialog);
+        const setDays = async (side, value) => {
+            await replaceText(page, desktop.width / 2 + (side === 'from' ? -133 : 35),
+                await customMetricsInputRow(page), value);
+        };
+        await setDays('from', '31');
+        await submitCustomMetricsRange(page);
+        await status(page, /Enter a number from 0 to 30/);
+        await setDays('from', '5');
+        await setDays('to', '5');
+        await submitCustomMetricsRange(page);
+        await status(page, /From must be more days ago than To\./);
+        assert.equal(queries.length, 3, 'Invalid day offsets do not request history.');
+
+        await setDays('from', '10');
+        await submitCustomMetricsRange(page);
+        await status(page, /CPU\. Metrics range: Custom\..*Oct 28 02:05 -04:00 to Nov 02 01:05 -05:00.*No metrics were recorded/);
+        assert.deepEqual(queries[3], { from_ms: later - 10 * day, to_ms: later - 5 * day, buckets: 720 });
     } finally {
         await page.close();
     }
@@ -418,15 +961,27 @@ test('opens history controls on a narrow touchscreen and retries an archive erro
     });
     try {
         await page.goto(workspace.url);
-        await status(page, /Metrics range: Live\./);
-        await page.touchscreen.tap(133, 308);
-        await status(page, /Metrics range: 7d\..*The shared archive is unavailable\./);
-        await page.touchscreen.tap(185, 357);
-        await status(page, /Metrics range: 7d\..*No metrics were recorded in this range\./);
+        await status(page, /CPU\. Metrics range: Live\./);
+        await chooseMetricsRange(page, 'CPU', 'Last 7 days', true);
+        await status(page, /CPU\. Metrics range: 7d\..*The shared archive is unavailable\./);
+        await chooseMetricsRange(page, 'CPU', 'Refresh', true);
+        await status(page, /CPU\. Metrics range: 7d\..*No metrics were recorded in this range\./);
         const week = { from_ms: String(now - 7 * 24 * 60 * 60 * 1000), to_ms: String(now), buckets: '720' };
         assert.deepEqual(queries, [week, week]);
-        await page.touchscreen.tap(75, 357);
+        await chooseMetricsRange(page, 'CPU', 'Custom range', true);
+        await status(page, customMetricsDialog);
+        const tap = (x, y) => page.touchscreen.tap(x, y);
+        await tap(portrait.width / 2 - 21, await customMetricsInputRow(page));
+        await submitCustomMetricsRange(page, tap);
+        await status(page, /CPU\. Metrics range: Custom\..*No metrics were recorded in this range/);
+        assert.deepEqual(queries[2], { ...week, from_ms: String(now - 8 * 24 * 60 * 60 * 1000) });
+        await chooseMetricsRange(page, 'CPU', 'Inspect samples', true);
         await status(page, /Inspect samples\. From \(local time\)\. To \(local time\)/);
+        const { bottom } = await dialogFrame(page, 300);
+        await tap(portrait.width / 2, bottom - 25);
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom', true);
+        await status(page, /CPU\. Metrics range: Live\./);
+        assert.equal(queries.length, 3, 'Resetting an unzoomed custom range returns to Live without requesting the archive.');
     } finally {
         await page.close();
     }
@@ -877,7 +1432,7 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
     try {
         await page.goto(workspace.url);
         await openView(page, 'Server Status');
-        await status(page, /WaterWall core missing\. Core version 1\.6\.0\. Target version 1\.6\.0\./);
+        await status(page, /WaterWall core missing\. Target core version 1\.6\.0\./);
 
         await press('install');
         const install = await preview.action(0);
@@ -896,7 +1451,7 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
         core.error = installationError + '\nCheck the installation logs.'.repeat(24);
         data.logs.push({ source: 'panel', ts: '09:41:04', level: 'error', message: core.error });
         await preview.broadcast();
-        await status(page, /WaterWall core missing\. Core version/);
+        await status(page, /WaterWall core missing\. Target core version/);
         await expectLoggedOnce(page, installationError);
         await progressIndicator.waitFor({ state: 'hidden', timeout });
 
@@ -1111,7 +1666,7 @@ test('checks for WaterWall releases and switches core versions only after stoppi
     try {
         await page.goto(workspace.url);
         await openView(page, 'Server Status');
-        await status(page, /WaterWall core running\. Core version 1\.6\.0\. Target version 1\.6\.0\./);
+        await status(page, /WaterWall core running\. Target core version 1\.6\.0\./);
         await preview.broadcast({ schematic_revision: initialRevision });
         const running = await versionControls(page);
         await click(page, 525, running.checkY);
@@ -1136,7 +1691,7 @@ test('checks for WaterWall releases and switches core versions only after stoppi
         await page.getByRole('img', { name: /Checking for updates\./ }).waitFor({ state: 'hidden', timeout });
         await click(page, 590, running.pickerY);
         await click(page, 590, running.pickerBottom + 58);
-        await status(page, /Core version 1\.6\.0\. Target version 1\.6\.1\..*Stop WaterWall before changing its version\./);
+        await status(page, /Target core version 1\.6\.1\..*Stop WaterWall before changing its version\./);
         await click(page, 525, running.changeY);
         assert.equal(preview.actions.length, 1, 'Running WaterWall blocks an update.');
         assert.equal(await page.locator('#panel-controls').evaluate(controls => controls.inert), false);
@@ -1168,7 +1723,7 @@ test('checks for WaterWall releases and switches core versions only after stoppi
         data.logs.push({ source: 'panel', ts: '09:41:04', level: 'error', message: failure });
         await preview.broadcast();
         await expectLoggedOnce(page, failure);
-        await status(page, /Core version 1\.6\.0\. Target version 1\.6\.1\./);
+        await status(page, /Server Information\..*Core version 1\.6\.0\..*Panel Controls\..*Target core version 1\.6\.1\./);
         await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
 
         const failed = await versionControls(page);
@@ -1188,7 +1743,7 @@ test('checks for WaterWall releases and switches core versions only after stoppi
         await preview.broadcast({
             schematic_revision: updatedRevision, schematic: { ...workspace.waterwallSchematic, version: newVersion },
         });
-        await status(page, /WaterWall core stopped\. Core version 1\.6\.1\. Target version 1\.6\.1\./);
+        await status(page, /WaterWall core stopped\. Target core version 1\.6\.1\./);
         await status(page, /Server Information\..*Core version 1\.6\.1\. Latest core 1\.6\.1\./);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Core update available\./);
         await page.waitForFunction(() => !document.getElementById('panel-controls').inert);

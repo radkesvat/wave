@@ -7,6 +7,7 @@
 
 #include <emscripten.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <ctime>
@@ -24,11 +25,17 @@ using theme::Color;
 constexpr std::int64_t sample_ms = 500;
 constexpr std::int64_t minute_ms = 60'000;
 constexpr std::int64_t day_ms = 24 * 60 * minute_ms;
+constexpr int history_days = 30;
 constexpr int history_buckets = 720;
 constexpr int raw_buckets = 1200;
 constexpr auto inspect_duration_ms = sample_ms * raw_buckets;
+constexpr std::int64_t minimum_zoom_ms = 2 * sample_ms;
+constexpr double detail_request_interval_ms = 100;
 constexpr char range_title[] = "Custom metrics range";
 constexpr char inspect_title[] = "Inspect samples";
+constexpr char from_days_label[] = "From (days ago)";
+constexpr char to_days_label[] = "To (days ago)";
+constexpr char custom_range_help[] = "Use 0 for now.";
 constexpr char loading_label[] = "Loading metrics history.";
 constexpr char empty_label[] = "No metrics were recorded in this range.";
 constexpr char aggregate_help[] =
@@ -37,6 +44,19 @@ constexpr char raw_help[] = "Points show recorded samples. Breaks show missing d
 constexpr char date_input_hint[] = "YYYY-MM-DD HH:MM:SS ±HH:MM";
 constexpr std::array metric_names{"cpu_percent", "memory_used_gib", "upload_rate", "download_rate"};
 constexpr std::array live_names{"cpu_history", "memory_history", "upload_history", "download_history"};
+constexpr std::array chart_names{"CPU", "Memory", "Host Network"};
+constexpr std::string_view zoom_help =
+    "Scroll or left-drag to zoom. Right-drag to pan. Double-click to reset.";
+
+struct Preset {
+    Range range;
+    const char* label;
+    std::int64_t duration_ms;
+};
+
+constexpr std::array presets{Preset{Range::day, "Last 24 hours", day_ms},
+                             Preset{Range::week, "Last 7 days", 7 * day_ms},
+                             Preset{Range::month, "Last 30 days", history_days * day_ms}};
 
 std::optional<std::int64_t> timestamp(const Json& value)
 {
@@ -183,6 +203,13 @@ std::int64_t now_ms()
         .count();
 }
 
+MetricsTimeRange days_ago_range(const std::array<int, 2>& days)
+{
+    const auto now = now_ms();
+    const auto [from, to] = days;
+    return {now - from * day_ms, now - to * day_ms};
+}
+
 const char* range_label(Range range)
 {
     switch (range) {
@@ -212,7 +239,7 @@ std::optional<HostMetricsTimeline> decode_history(const Json& result, std::int64
         points.size() > raw_buckets) {
         return {};
     }
-    HostMetricsTimeline timeline{from, to, *resolution, {}};
+    HostMetricsTimeline timeline{from, to, *resolution, {}, *resolution == sample_ms};
     timeline.points.reserve(points.size());
     for (const auto& item : points) {
         const auto start = timestamp(field(item, "start_ms"));
@@ -228,6 +255,7 @@ std::optional<HostMetricsTimeline> decode_history(const Json& result, std::int64
         }
         auto& point = timeline.points.emplace_back(
             HostMetricPoint{*start, *end, *count, separate.get<bool>(), continuous.get<bool>(), {}});
+        timeline.individual_samples &= *count == 1 && *start == *end;
         for (std::size_t index = 0; index < metric_names.size(); ++index) {
             const auto& metric = field(item, metric_names[index]);
             if (metric.is_null()) {
@@ -246,50 +274,96 @@ std::optional<HostMetricsTimeline> decode_history(const Json& result, std::int64
     return timeline;
 }
 
-void begin_history(HostMetricsHistoryState& state, PreviewSession& session, Range range, std::int64_t from,
-                   std::int64_t to)
+MetricsTimeRange timeline_range(const HostMetricsTimeline* timeline)
 {
-    state.range = range;
-    state.from_ms = from;
-    state.to_ms = to;
-    state.focused_ms.reset();
-    state.history.reset();
+    return timeline ? MetricsTimeRange{timeline->from_ms, timeline->to_ms} : MetricsTimeRange{};
+}
+
+bool covers(MetricsTimeRange range, MetricsTimeRange view)
+{
+    return range.from_ms <= view.from_ms && range.to_ms >= view.to_ms;
+}
+
+bool overlaps(MetricsTimeRange range, MetricsTimeRange view)
+{
+    return range.from_ms < view.to_ms && range.to_ms > view.from_ms;
+}
+
+bool needs_zoom_detail(const HostMetricsHistoryState& state)
+{
+    if (!state.zoom || state.range == Range::live || !state.error.empty()) {
+        return false;
+    }
+    const auto already_loaded = [&](const std::optional<HostMetricsTimeline>& data) {
+        if (!data) {
+            return false;
+        }
+        const auto range = timeline_range(&*data);
+        return range == *state.zoom || (data->individual_samples && covers(range, *state.zoom));
+    };
+    return !already_loaded(state.detail) && !already_loaded(state.history);
+}
+
+bool loading_history(const HostMetricsHistoryState& state)
+{
+    return state.pending_range.has_value() || needs_zoom_detail(state);
+}
+
+void request_history(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session)
+{
+    const auto range = state.zoom.value_or(state.base);
+    const auto [from, to] = range;
     state.error.clear();
-    const bool raw_only = range == Range::inspect;
-    state.loading =
-        session.request_metrics_history(from, to, raw_only ? raw_buckets : history_buckets, raw_only);
-    if (!state.loading) {
+    const bool raw_only = state.range == Range::inspect;
+    const int buckets =
+        raw_only || (state.zoom && to - from <= inspect_duration_ms) ? raw_buckets : history_buckets;
+    if (session.request_metrics_history(chart, from, to, buckets, raw_only)) {
+        state.pending_range = range;
+        if (state.zoom) {
+            state.next_detail_request_at = emscripten_get_now() + detail_request_interval_ms;
+        }
+    } else {
+        session.cancel_metrics_history(chart);
+        state.pending_range.reset();
         state.error = "The metrics connection is unavailable.";
     }
 }
 
-void update_history(HostMetricsHistoryState& state, PreviewSession& session, const Json& server)
+void request_zoom_detail(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session)
 {
-    const auto last_sample = timestamp(field(server, "metrics_last_sample_ms"));
-    const auto now = emscripten_get_now();
-    if (last_sample != state.live_last_ms) {
-        state.live_last_ms = last_sample;
-        state.live_last_changed_at = now;
+    // Let useful in-flight readings arrive during a gesture. Then fetch the latest view at a bounded rate.
+    if (needs_zoom_detail(state) && emscripten_get_now() >= state.next_detail_request_at &&
+        (!state.pending_range || !overlaps(*state.pending_range, *state.zoom))) {
+        request_history(state, chart, session);
     }
-    state.stale = !session.ready() || (last_sample && now - state.live_last_changed_at > 3000);
-    state.recording_paused = session.ready() && !bool_field(server, "metrics_recording");
-    state.last_recorded_ms = server.contains("metrics_last_recorded_ms")
-                                 ? timestamp(field(server, "metrics_last_recorded_ms"))
-                                 : last_sample;
-    auto reply = session.take_metrics_history_reply();
-    if (!reply || !state.loading) {
-        return;
+}
+
+void choose_range(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session, Range range,
+                  MetricsTimeRange bounds = {})
+{
+    session.cancel_metrics_history(chart);
+    state.range = range;
+    state.base = bounds;
+    state.focused_ms.reset();
+    state.zoom.reset();
+    state.pending_range.reset();
+    state.next_detail_request_at = 0;
+    state.history.reset();
+    state.detail.reset();
+    state.error.clear();
+    if (range != Range::live) {
+        request_history(state, chart, session);
     }
-    state.loading = false;
-    const auto result = Json::parse(reply->contents, nullptr, false);
-    if (reply->status == 200) {
-        state.history = decode_history(result, state.from_ms, state.to_ms, state.range == Range::inspect);
-        if (state.history) {
-            return;
-        }
-    }
-    state.error =
-        string_field(result, "error", "Wave could not load metrics history. Try refreshing the range.");
+}
+
+bool menu_reset_returns_to_live(Range range)
+{
+    return range == Range::custom || range == Range::inspect;
+}
+
+bool can_reset_from_menu(const HostMetricsHistoryState& state)
+{
+    return state.zoom.has_value() || menu_reset_returns_to_live(state.range);
 }
 
 std::string archive_notice(const HostMetricsHistoryState& state)
@@ -316,27 +390,26 @@ std::string live_notice(const HostMetricsHistoryState& state)
 
 std::string history_notice(const HostMetricsHistoryState& state)
 {
-    if (state.loading) {
+    if (loading_history(state)) {
         return loading_label;
     }
     if (!state.error.empty()) {
         return state.error;
     }
-    if (!state.history || state.history->points.empty()) {
+    const auto* history = host_metrics_timeline(state, nullptr);
+    if (!history || history->points.empty()) {
         return empty_label;
     }
-    const bool aggregates =
-        state.history->resolution_ms > sample_ms ||
-        std::ranges::any_of(state.history->points, [](const auto& point) { return point.count > 1; });
-    return aggregates ? aggregate_help : raw_help;
+    return history->individual_samples ? raw_help : aggregate_help;
 }
 
 std::string range_description(const HostMetricsHistoryState& state)
 {
-    auto from = host_metrics_local_time(state.from_ms);
-    auto to = host_metrics_local_time(state.to_ms);
-    const auto from_offset = utc_offset(state.from_ms);
-    const auto to_offset = utc_offset(state.to_ms);
+    const auto [start, end] = state.zoom.value_or(state.base);
+    auto from = host_metrics_local_time(start);
+    auto to = host_metrics_local_time(end);
+    const auto from_offset = utc_offset(start);
+    const auto to_offset = utc_offset(end);
     if (from_offset != to_offset) {
         from += ' ' + from_offset;
         to += ' ' + to_offset;
@@ -353,78 +426,97 @@ void open_range_dialog(HostMetricsHistoryState& state, Range range)
 {
     state.editing = range;
     state.range_error.clear();
-    const auto now = now_ms();
-    auto from = state.range == Range::live ? now - day_ms : state.from_ms;
-    auto to = state.range == Range::live ? now : state.to_ms;
     if (range == Range::inspect) {
-        to = std::clamp(state.focused_ms.value_or(to) + inspect_duration_ms / 2, inspect_duration_ms, now);
-        from = to - inspect_duration_ms;
+        const auto end = state.zoom.value_or(state.base).to_ms;
+        const auto to = std::clamp(state.focused_ms.value_or(end) + inspect_duration_ms / 2,
+                                   inspect_duration_ms, now_ms());
+        fill(state.from_text, format_range_input(to - inspect_duration_ms));
+        fill(state.to_text, format_range_input(to));
+    } else {
+        state.editing_days = state.custom_days;
     }
-    fill(state.from_text, format_range_input(from));
-    fill(state.to_text, format_range_input(to));
     ImGui::OpenPopup(dialog_title(range));
 }
 
-void render_range_dialog(HostMetricsHistoryState& state, PreviewSession& session)
+void edit_days_ago(const char* id, int& days)
+{
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputInt(id, &days, 1, 1, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_ParseEmptyRefVal);
+}
+
+void render_range_dialog(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session)
 {
     if (state.editing == Range::live) {
         return;
     }
-    Dialog popup(dialog_title(state.editing), 510, {{"Cancel"}, {"Show range", !session.ready()}});
+    const bool custom = state.editing == Range::custom;
+    Dialog popup(dialog_title(state.editing), custom ? 350 : 510,
+                 {{"Cancel"}, {"Show range", !session.ready()}});
     if (!popup) {
         return;
     }
-    if (state.editing == Range::inspect) {
+    auto& [from_days, to_days] = state.editing_days;
+    if (custom) {
+        constexpr auto table_flags =
+            ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_SizingStretchSame;
+        if (ImGui::BeginTable("Day range", 2, table_flags)) {
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(from_days_label);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(to_days_label);
+            ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, 8);
+            ImGui::TableNextColumn();
+            edit_days_ago("##from-days", from_days);
+            ImGui::TableNextColumn();
+            edit_days_ago("##to-days", to_days);
+            ImGui::PopStyleVar();
+            ImGui::EndTable();
+        }
+        wrapped(custom_range_help, Color::secondary_text);
+    } else {
         wrapped("Choose up to 10 minutes to see individual readings.");
+        edit("From (local time)", state.from_text, date_input_hint);
+        edit("To (local time)", state.to_text, date_input_hint);
     }
-    edit("From (local time)", state.from_text, date_input_hint);
-    edit("To (local time)", state.to_text, date_input_hint);
     if (!state.range_error.empty()) {
         wrapped(state.range_error, Color::error);
     }
     const auto action = popup.footer();
     if (action == 1) {
-        const auto [from, from_error] = parse_local_time(state.from_text.data());
-        const auto [to, to_error] = parse_local_time(state.to_text.data());
-        if (!from_error.empty() || !to_error.empty()) {
-            state.range_error = !from_error.empty() ? from_error : to_error;
-            return;
+        if (custom) {
+            if (from_days < 0 || from_days > history_days || to_days < 0 || to_days > history_days) {
+                state.range_error = "Enter a number from 0 to 30 for each field.";
+                return;
+            }
+            if (from_days <= to_days) {
+                state.range_error = "From must be more days ago than To.";
+                return;
+            }
+            state.custom_days = state.editing_days;
+            choose_range(state, chart, session, Range::custom, days_ago_range(state.custom_days));
+        } else {
+            const auto [from, from_error] = parse_local_time(state.from_text.data());
+            const auto [to, to_error] = parse_local_time(state.to_text.data());
+            if (!from_error.empty() || !to_error.empty()) {
+                state.range_error = !from_error.empty() ? from_error : to_error;
+                return;
+            }
+            if (!from || !to || *to <= *from) {
+                state.range_error =
+                    "Enter a valid local date and time for each field. To must be after From.";
+                return;
+            }
+            if (*to - *from > inspect_duration_ms) {
+                state.range_error = "Choose 10 minutes or less to see individual readings.";
+                return;
+            }
+            choose_range(state, chart, session, Range::inspect, {*from, *to});
         }
-        if (!from || !to || *to <= *from) {
-            state.range_error = "Enter a valid local date and time for each field. To must be after From.";
-            return;
-        }
-        if (state.editing == Range::inspect && *to - *from > inspect_duration_ms) {
-            state.range_error = "Choose 10 minutes or less to see individual readings.";
-            return;
-        }
-        if (*to - *from > 30 * day_ms) {
-            state.range_error = "Choose a range of 30 days or less.";
-            return;
-        }
-        begin_history(state, session, state.editing, *from, *to);
     }
     if (action >= 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         ImGui::CloseCurrentPopup();
         state.editing = Range::live;
     }
-}
-
-bool range_button(const char* label, bool selected, float height, bool first)
-{
-    const auto right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-    if (!first &&
-        right - ImGui::GetItemRectMax().x >= button_width(label) + ImGui::GetStyle().ItemSpacing.x) {
-        ImGui::SameLine();
-    }
-    if (selected) {
-        ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::accent));
-    }
-    const bool pressed = theme::button(label, {0, height});
-    if (selected) {
-        ImGui::PopStyleColor();
-    }
-    return pressed;
 }
 
 } // namespace
@@ -441,7 +533,7 @@ std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& serve
         return {};
     }
     const auto& breaks = array_field(server, "history_breaks");
-    HostMetricsTimeline timeline{0, 0, sample_ms, {}};
+    HostMetricsTimeline timeline{0, 0, sample_ms, {}, true};
     for (std::size_t row = times.size() - std::min(times.size(), status_history_capacity); row < times.size();
          ++row) {
         const auto time = timestamp(times[row]);
@@ -470,6 +562,10 @@ std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& serve
     if (timeline.to_ms == timeline.from_ms) {
         timeline.from_ms = std::max<std::int64_t>(0, timeline.to_ms - sample_ms);
     }
+    if (!timeline.points.empty()) {
+        // History requests exclude their end timestamp.
+        ++timeline.to_ms;
+    }
     return timeline;
 }
 
@@ -490,84 +586,311 @@ std::string host_metrics_axis_time(std::int64_t time_ms, bool date, bool seconds
     return time_string(time_ms, seconds ? "%H:%M:%S" : "%H:%M");
 }
 
-void render_host_metrics_history(HostMetricsHistoryState& state, PreviewSession& session, const Json& server,
-                                 bool stacked)
+std::string host_metrics_tooltip_time(MetricsTimeRange range, bool raw_sample)
 {
-    if (!host_metrics_history_supported(server)) {
-        return;
-    }
-    update_history(state, session, server);
-    const float height = stacked ? 44.f : 0.f;
-    if (range_button("Live", state.range == Range::live, height, true)) {
-        session.cancel_metrics_history();
-        state.range = Range::live;
-        state.loading = false;
-        state.focused_ms.reset();
-    }
-    constexpr std::array ranges{std::pair{Range::day, day_ms}, std::pair{Range::week, 7 * day_ms},
-                                std::pair{Range::month, 30 * day_ms}};
-    ImGui::BeginDisabled(!session.ready());
-    for (const auto [range, period] : ranges) {
-        if (range_button(range_label(range), state.range == range, height, false)) {
-            const auto to = now_ms();
-            begin_history(state, session, range, to - period, to);
+    const auto [from, to] = range;
+    const bool show_fraction = raw_sample || (from != to && from / 1000 == to / 1000);
+    const auto clock = [show_fraction](std::int64_t time_ms) {
+        auto label = time_string(time_ms, "%H:%M:%S");
+        if (show_fraction && time_ms % 1000 != 0) {
+            auto fraction = std::format(".{:03}", time_ms % 1000);
+            fraction.erase(fraction.find_last_not_of('0') + 1);
+            label += fraction;
         }
-    }
-    if (range_button("Custom", state.range == Range::custom, height, false)) {
-        open_range_dialog(state, Range::custom);
-    }
-    if (state.range != Range::live) {
-        if (range_button(inspect_title, state.range == Range::inspect, height, false)) {
-            open_range_dialog(state, Range::inspect);
+        return label;
+    };
+    const auto from_date = time_string(from, "%b %d");
+    auto label = std::format("{}, {}", from_date, clock(from));
+    const auto from_offset = utc_offset(from);
+    if (from == to) {
+        if (raw_sample) {
+            label += ' ' + from_offset;
         }
-        if (range_button("Refresh", false, height, false)) {
-            const auto time = now_ms();
-            const bool preset =
-                state.range == Range::day || state.range == Range::week || state.range == Range::month;
-            const auto to = preset ? time : state.to_ms;
-            begin_history(state, session, state.range, to - (state.to_ms - state.from_ms), to);
-        }
+        return label;
     }
-    ImGui::EndDisabled();
-    if (state.range == Range::live) {
-        if (const auto notice = live_notice(state); !notice.empty()) {
-            wrapped(notice, Color::warning);
-        }
-    } else {
-        wrapped(range_description(state), Color::secondary_text);
-        wrapped(history_notice(state), state.error.empty() ? Color::secondary_text : Color::error);
-        if (const auto notice = archive_notice(state); !notice.empty()) {
-            wrapped(notice, Color::warning);
-        }
+
+    const auto to_date = time_string(to, "%b %d");
+    auto end = clock(to);
+    if (to_date != from_date) {
+        end = std::format("{}, {}", to_date, end);
     }
-    render_range_dialog(state, session);
-    ImGui::Spacing();
+    const auto to_offset = utc_offset(to);
+    if (to_offset != from_offset) {
+        label += ' ' + from_offset;
+        end += ' ' + to_offset;
+    }
+    return label + " – " + end;
 }
 
-std::string describe_host_metrics_history(const HostMetricsHistoryState& state, const Json& server)
+void update_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session,
+                               const Json& server)
+{
+    const auto last_sample = timestamp(field(server, "metrics_last_sample_ms"));
+    const auto now = emscripten_get_now();
+    if (last_sample != state.live_last_ms) {
+        state.live_last_ms = last_sample;
+        state.live_last_changed_at = now;
+    }
+    state.stale = !session.ready() || (last_sample && now - state.live_last_changed_at > 3000);
+    state.recording_paused = session.ready() && !bool_field(server, "metrics_recording");
+    state.last_recorded_ms = server.contains("metrics_last_recorded_ms")
+                                 ? timestamp(field(server, "metrics_last_recorded_ms"))
+                                 : last_sample;
+    state.plot_description.clear();
+    state.menu_open = false;
+    if (const auto reply = session.take_metrics_history_reply(chart); reply && state.pending_range) {
+        const auto requested = *std::exchange(state.pending_range, std::nullopt);
+        const auto viewport = state.zoom.value_or(state.base);
+        const auto result = Json::parse(reply->contents, nullptr, false);
+        auto timeline = reply->status == 200 ? decode_history(result, requested.from_ms, requested.to_ms,
+                                                              state.range == Range::inspect)
+                                             : std::nullopt;
+        if (timeline) {
+            if (requested == state.base) {
+                state.history = std::move(timeline);
+            } else if (overlaps(requested, viewport)) {
+                const bool keep_detail =
+                    state.detail && covers(timeline_range(&*state.detail), viewport) &&
+                    (!covers(requested, viewport) || state.detail->resolution_ms < timeline->resolution_ms);
+                if (requested == viewport || !keep_detail) {
+                    state.detail = std::move(timeline);
+                }
+            }
+        } else if (requested == viewport) {
+            state.error = string_field(result, "error",
+                                       "Wave could not load metrics history. Try refreshing the range.");
+        }
+    }
+    request_zoom_detail(state, chart, session);
+}
+
+MetricsTimeRange host_metrics_viewport(const HostMetricsHistoryState& state, const HostMetricsTimeline* live)
+{
+    return state.zoom.value_or(host_metrics_zoom_bounds(state, live));
+}
+
+MetricsTimeRange host_metrics_zoom_bounds(const HostMetricsHistoryState& state,
+                                          const HostMetricsTimeline* live)
+{
+    return state.zoom || state.range != Range::live ? state.base : timeline_range(live);
+}
+
+MetricsTimeRange clamp_host_metrics_zoom(MetricsTimeRange bounds, MetricsTimeRange selection)
+{
+    const auto max_span = bounds.to_ms - bounds.from_ms;
+    if (max_span <= minimum_zoom_ms) {
+        return bounds;
+    }
+    const auto span = std::clamp(selection.to_ms - selection.from_ms, minimum_zoom_ms, max_span);
+    const auto from = std::clamp(selection.from_ms, bounds.from_ms, bounds.to_ms - span);
+    return {from, from + span};
+}
+
+const HostMetricsTimeline* host_metrics_timeline(const HostMetricsHistoryState& state,
+                                                 const HostMetricsTimeline* live)
+{
+    if (state.zoom && state.detail) {
+        const auto& detail = *state.detail;
+        const auto range = timeline_range(&detail);
+        if (covers(range, *state.zoom) || (loading_history(state) && overlaps(range, *state.zoom))) {
+            return &detail;
+        }
+    }
+    if (!state.zoom && state.range == Range::live) {
+        return live;
+    }
+    return state.history ? &*state.history : nullptr;
+}
+
+void reset_host_metrics_zoom(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session)
+{
+    if (!state.zoom) {
+        return;
+    }
+    session.cancel_metrics_history(chart);
+    state.zoom.reset();
+    state.pending_range.reset();
+    state.next_detail_request_at = 0;
+    state.detail.reset();
+    state.focused_ms.reset();
+    state.error.clear();
+    if (state.range == Range::live) {
+        state.history.reset();
+    } else if (!state.history) {
+        request_history(state, chart, session);
+    }
+}
+
+void zoom_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session,
+                             const HostMetricsTimeline* live, MetricsTimeRange zoom)
+{
+    const auto base = host_metrics_zoom_bounds(state, live);
+    if (zoom == base) {
+        reset_host_metrics_zoom(state, chart, session);
+        return;
+    }
+    if (state.zoom == zoom) {
+        return;
+    }
+    if (!state.zoom && state.range == Range::live && live) {
+        state.base = base;
+        state.history = *live;
+    }
+    state.zoom = zoom;
+    state.error.clear();
+    request_zoom_detail(state, chart, session);
+    if (state.focused_ms && (*state.focused_ms < zoom.from_ms || *state.focused_ms > zoom.to_ms)) {
+        state.focused_ms.reset();
+    }
+}
+
+void render_host_metrics_menu(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session,
+                              float width)
+{
+    ImGui::SetNextItemWidth(width);
+    constexpr auto limit = std::numeric_limits<float>::max();
+    ImGui::SetNextWindowSizeConstraints({170, 0}, {limit, limit});
+    const auto notice =
+        state.range == Range::live && !state.zoom ? live_notice(state) : archive_notice(state);
+    if (!notice.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::warning));
+    }
+    const auto* label = state.zoom                      ? "Zoomed"
+                        : state.range == Range::inspect ? "Raw"
+                                                        : range_label(state.range);
+    state.menu_open = ImGui::BeginCombo("##metrics-range", label, ImGuiComboFlags_HeightLargest);
+    if (!notice.empty()) {
+        ImGui::PopStyleColor();
+    }
+
+    auto dialog = Range::live;
+    if (state.menu_open) {
+        constexpr ImVec2 row{0, 24};
+        if (ImGui::Selectable("Live", state.range == Range::live && !state.zoom, 0, row)) {
+            choose_range(state, chart, session, Range::live);
+        }
+        ImGui::BeginDisabled(!session.ready());
+        for (const auto& preset : presets) {
+            if (ImGui::Selectable(preset.label, state.range == preset.range, 0, row)) {
+                const auto to = now_ms();
+                choose_range(state, chart, session, preset.range, {to - preset.duration_ms, to});
+            }
+        }
+        if (ImGui::Selectable("Custom range", state.range == Range::custom, 0, row)) {
+            dialog = Range::custom;
+        }
+        if (state.range != Range::live || state.zoom) {
+            ImGui::Separator();
+            if (ImGui::Selectable(inspect_title, state.range == Range::inspect, 0, row)) {
+                dialog = Range::inspect;
+            }
+            if (state.range != Range::live && ImGui::Selectable("Refresh", false, 0, row)) {
+                const auto preset = std::ranges::find(presets, state.range, &Preset::range);
+                if (!state.zoom && preset != presets.end()) {
+                    const auto to = now_ms();
+                    choose_range(state, chart, session, state.range, {to - preset->duration_ms, to});
+                } else if (!state.zoom && state.range == Range::custom) {
+                    choose_range(state, chart, session, Range::custom, days_ago_range(state.custom_days));
+                } else {
+                    request_history(state, chart, session);
+                }
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::accent));
+        const auto reset_flags =
+            can_reset_from_menu(state) ? ImGuiSelectableFlags_None : ImGuiSelectableFlags_Disabled;
+        if (ImGui::Selectable("Reset zoom", false, reset_flags, row)) {
+            if (menu_reset_returns_to_live(state.range)) {
+                choose_range(state, chart, session, Range::live);
+            } else {
+                reset_host_metrics_zoom(state, chart, session);
+            }
+        }
+        ImGui::PopStyleColor();
+        ImGui::EndCombo();
+    } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && begin_status_tooltip()) {
+        if (state.range != Range::live || state.zoom) {
+            text(range_description(state));
+            ImGui::TextColored(theme::rgba(Color::secondary_text), "%s", history_notice(state).c_str());
+        }
+        if (!notice.empty()) {
+            ImGui::TextColored(theme::rgba(Color::warning), "%s", notice.c_str());
+        }
+        ImGui::TextColored(theme::rgba(Color::secondary_text), "%s", zoom_help.data());
+        end_status_tooltip();
+    }
+    if (dialog != Range::live) {
+        open_range_dialog(state, dialog);
+    }
+    render_range_dialog(state, chart, session);
+}
+
+std::string host_metrics_chart_notice(const HostMetricsHistoryState& state)
+{
+    if (state.range == Range::live && !state.zoom) {
+        return state.stale || !state.live_last_ms ? live_notice(state) : std::string{};
+    }
+    if (!state.error.empty()) {
+        return state.error;
+    }
+    const auto* data = host_metrics_timeline(state, nullptr);
+    if (loading_history(state)) {
+        return !data ? loading_label : "";
+    }
+    return data && !data->points.empty() ? "" : empty_label;
+}
+
+std::string describe_host_metrics_history(const HostMetricsCharts& charts, const Json& server)
 {
     if (!host_metrics_history_supported(server)) {
         return {};
     }
-    auto result = std::format("Metrics range: {}.", range_label(state.range));
-    if (state.range == Range::live) {
-        if (const auto notice = live_notice(state); !notice.empty()) {
-            result += ' ' + notice;
+    std::string description;
+    for (std::size_t i = 0; i < charts.size(); ++i) {
+        const auto& state = charts[i];
+        if (!description.empty()) {
+            description += ' ';
         }
-    } else {
-        result += std::format(" {}. {}", range_description(state), history_notice(state));
-        if (const auto notice = archive_notice(state); !notice.empty()) {
-            result += ' ' + notice;
+        description += std::format("{}. Metrics range: {}.", chart_names[i], range_label(state.range));
+        if (state.zoom) {
+            description += " Zoomed range.";
+        }
+        if (state.range == Range::live && !state.zoom) {
+            if (const auto notice = live_notice(state); !notice.empty()) {
+                description += ' ' + notice;
+            }
+        } else {
+            description += std::format(" {}. {}", range_description(state), history_notice(state));
+            if (const auto notice = archive_notice(state); !notice.empty()) {
+                description += ' ' + notice;
+            }
+        }
+        if (state.menu_open) {
+            description +=
+                std::format(" {} range menu. Live. Last 24 hours. Last 7 days. Last 30 days. Custom range.",
+                            chart_names[i]);
+            if (state.range != Range::live || state.zoom) {
+                description += " Inspect samples.";
+            }
+            if (state.range != Range::live) {
+                description += " Refresh.";
+            }
+            description += can_reset_from_menu(state) ? " Reset zoom." : " Reset zoom (unavailable).";
+        }
+        if (state.editing == Range::custom) {
+            description += std::format(" {}. {}. {}. {} Show range. {}", range_title, from_days_label,
+                                       to_days_label, custom_range_help, state.range_error);
+        } else if (state.editing == Range::inspect) {
+            description += std::format(" {}. From (local time). To (local time). Show range. {}",
+                                       inspect_title, state.range_error);
+        }
+        if (!state.plot_description.empty()) {
+            description += ' ' + state.plot_description;
         }
     }
-    if (state.editing != Range::live) {
-        result += std::format(" {}. From (local time). To (local time). Show range. {}",
-                              dialog_title(state.editing), state.range_error);
-    }
-    if (!state.plot_description.empty()) {
-        result += ' ' + state.plot_description;
-    }
-    return result;
+    return description;
 }
 
 } // namespace wave

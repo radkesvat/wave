@@ -64,7 +64,7 @@ struct PanelState {
     CanvasViewport console{};
     CanvasViewport config_nav_scroll_bounds{};
     PanelControlsState panel_controls;
-    HostMetricsHistoryState host_metrics;
+    HostMetricsCharts host_metrics;
     float stacked_server_status_height = 0;
     bool navigation_open = true;
     bool menu_open = false;

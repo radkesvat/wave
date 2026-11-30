@@ -343,6 +343,54 @@ test('protects dated UTC history and aggregates a month without inventing sample
     assert.deepEqual((await panel.history(first + day, to - day)).points, []);
 });
 
+test('uses indexed minutes in an unaligned history range and reads raw data for edges and missing index entries', linuxOnly, async t => {
+    const { root, open } = await metricsFixture(t);
+    const first = (Math.floor(Date.now() / day) - 1) * day;
+    const from = first + 30_000;
+    const to = first + 270_000;
+    const readings = [
+        [29_500, 90], [30_000, 1], [59_500, 2], [89_500, 3], [90_000, 5],
+        [150_000, 7], [210_000, 9], [269_500, 11], [270_000, 90],
+    ].map(([offset, cpu]) => sample(first + offset, false, [cpu, null, null, null]));
+    const rows = readings.map(reading => `${JSON.stringify(reading)}\n`);
+    const offsets = [0];
+    for (const row of rows) offsets.push(offsets.at(-1) + Buffer.byteLength(row));
+    function rollup(begin, end, continuous = true) {
+        const values = readings.slice(begin, end).map(reading => reading.cpu_percent);
+        return {
+            raw_begin: offsets[begin], raw_end: offsets[end],
+            start_ms: readings[begin].time_ms, end_ms: readings[end - 1].time_ms,
+            count: values.length, break_before: false, continuous,
+            cpu_percent: minuteSeries(Math.min(...values), Math.max(...values),
+                values.reduce((sum, value) => sum + value, 0), values.length),
+            memory_used_gib: null, upload_rate: null, download_rate: null,
+        };
+    }
+    const archive = join(root, 'archive');
+    const file = archiveFile(first);
+    await mkdir(archive, { mode: 0o700 });
+    const index = [rollup(0, 3, false), rollup(3, 5), { ...rollup(6, 7), continuous: null }, rollup(7, 9)];
+    // Simulate damaged raw rows after a valid index was written. Their offsets stay intact.
+    for (const row of [3, 4]) rows[row] = ' '.repeat(rows[row].length - 1) + '\n';
+    await writeFile(join(archive, file), rows.join(''), { mode: 0o600 });
+    await writeFile(join(archive, file.replace('.ndjson', '.minutes.ndjson')),
+        index.map(entry => JSON.stringify(entry)).join('\n') + '\n', { mode: 0o600 });
+
+    const panel = await open('/unaligned-history');
+    await panel.start();
+    const history = await panel.history(from, to, 4);
+    assert.equal(history.from_ms, from);
+    assert.equal(history.to_ms, to);
+    assert.deepEqual(history.points.map(point => point.cpu_percent), [
+        aggregate(1, 5, 2.75, 4), aggregate(7, 7, 7, 1), aggregate(9, 9, 9, 1), aggregate(11, 11, 11, 1),
+    ]);
+    assert.equal(history.resolution_ms, 120_000);
+    assert.equal(history.points[0].start_ms, from);
+    assert.equal(history.points.at(-1).end_ms, to - 500);
+    assert.equal(history.points[0].continuous, false);
+    assert.ok(history.points.slice(1).every(point => point.break_before));
+});
+
 test('requires a shorter raw range when more than 1200 readings fit in ten minutes', linuxOnly, async t => {
     const { root, open } = await metricsFixture(t);
     const from = Date.now() - 3_600_000;

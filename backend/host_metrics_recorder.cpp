@@ -620,6 +620,8 @@ class ArchiveWriter {
 };
 
 struct Buckets {
+    static constexpr auto minute_ms = duration_cast<Milliseconds>(minutes{1}).count();
+
     explicit Buckets(HostMetricsRange request)
         : first(milliseconds_since_epoch(request.from)), last(milliseconds_since_epoch(request.to)),
           raw_only(request.raw_only),
@@ -627,10 +629,17 @@ struct Buckets {
           resolution(std::max(sample_interval.count(),
                               (last - first + static_cast<std::int64_t>(request.buckets) - 1) /
                                   static_cast<std::int64_t>(request.buckets))),
+          first_minute(first / minute_ms),
+          minute_count(resolution >= minute_ms ? (last - 1) / minute_ms - first_minute + 1 : 0),
           groups(request.buckets) {}
 
     std::size_t index(std::int64_t time) const
     {
+        if (minute_count) {
+            // Distribute whole UTC minutes so only the request edges can split an indexed minute.
+            const auto minute = static_cast<std::size_t>(time / minute_ms - first_minute);
+            return minute * groups.size() / static_cast<std::size_t>(minute_count);
+        }
         return static_cast<std::size_t>((time - first) / resolution);
     }
 
@@ -669,7 +678,9 @@ struct Buckets {
                 previous = point.end;
             }
         }
-        return {{"from_ms", first}, {"to_ms", last}, {"resolution_ms", raw ? sample_interval.count() : resolution},
+        const auto count = static_cast<std::int64_t>(groups.size());
+        const auto width = minute_count ? (minute_count + count - 1) / count * minute_ms : resolution;
+        return {{"from_ms", first}, {"to_ms", last}, {"resolution_ms", raw ? sample_interval.count() : width},
                 {"points", std::move(points)}};
     }
 
@@ -679,6 +690,8 @@ struct Buckets {
     bool raw;
     bool raw_limit_exceeded = false;
     std::int64_t resolution;
+    std::int64_t first_minute;
+    std::int64_t minute_count;
     std::vector<Point> groups;
     std::vector<Point> samples;
 };

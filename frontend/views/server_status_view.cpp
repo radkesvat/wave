@@ -112,9 +112,16 @@ StatusScale traffic_scale(const StatusSamples& samples)
     return traffic_scale(largest_sample(samples.download, largest_sample(samples.upload, current_peak)));
 }
 
-double largest_timeline_sample(const HostMetricsTimeline& timeline, HostMetric metric, double peak = 0)
+double largest_timeline_sample(const HostMetricsTimeline* timeline, MetricsTimeRange viewport,
+                               HostMetric metric, double peak = 0)
 {
-    for (const auto& point : timeline.points) {
+    if (!timeline) {
+        return peak;
+    }
+    for (const auto& point : timeline->points) {
+        if (point.start_ms > viewport.to_ms || point.end_ms < viewport.from_ms) {
+            continue;
+        }
         const auto& values = point.values[static_cast<std::size_t>(metric)];
         if (values) {
             peak = std::max(peak, values->max);
@@ -237,7 +244,7 @@ float title_band_height()
 }
 
 bool begin_card(const char* title, ImVec2 pos, ImVec2 size, std::string_view help = {},
-                ImVec2 padding = card_padding)
+                ImVec2 padding = card_padding, bool chart_menu = false)
 {
     ImGui::SetCursorScreenPos(pos);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
@@ -261,7 +268,8 @@ bool begin_card(const char* title, ImVec2 pos, ImVec2 size, std::string_view hel
         const float label_width = text_width(title);
         const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
         const float marker_width = help.empty() ? 0 : gap + text_width(view::help_marker_label);
-        const float label_x = child.x + std::floor((width - label_width - marker_width) * 0.5f);
+        const float label_x =
+            child.x + (chart_menu ? card_padding.x : std::floor((width - label_width - marker_width) * 0.5f));
         draw_text(draw, {label_x, child.y + 5}, Color::primary_text, title);
         if (!help.empty()) {
             ImGui::SetCursorScreenPos({label_x + label_width + gap, child.y + 5});
@@ -282,21 +290,60 @@ void chart_card(const char* title, ImVec2 pos, ImVec2 size, const StatusTicks& t
     ImGui::EndChild();
 }
 
-void timeline_chart_card(const char* title, ImVec2 pos, ImVec2 size, const StatusTicks& ticks,
-                         float left_gutter, StatusScale scale, const HostMetricsTimeline& timeline,
-                         HostMetricsHistoryState& history, std::initializer_list<TimelineSeries> series,
-                         std::string_view help = {})
+void draw_chart_notice(const std::string& notice, ImVec2 plot, ImVec2 size, bool error)
 {
-    if (begin_card(title, pos, size, help, chart_padding)) {
+    if (notice.empty()) {
+        return;
+    }
+    constexpr ImVec2 padding{10, 6};
+    ImGui::PushFont(nullptr, theme::annotation_font_size);
+    const float wrap = std::max(1.f, std::min(320.f, size.x - 4 * padding.x));
+    const auto text_size = ImGui::CalcTextSize(notice.c_str(), nullptr, false, wrap);
+    const ImVec2 text_pos{plot.x + (size.x - text_size.x) * .5f, plot.y + (size.y - text_size.y) * .5f};
+    auto& draw = *ImGui::GetWindowDrawList();
+    draw.AddRectFilled({text_pos.x - padding.x, text_pos.y - padding.y},
+                       {text_pos.x + text_size.x + padding.x, text_pos.y + text_size.y + padding.y},
+                       packed(Color::pane), theme::pane_radius);
+    draw.AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_pos,
+                 packed(error ? Color::error : Color::secondary_text), notice.c_str(), nullptr, wrap);
+    ImGui::PopFont();
+}
+
+void timeline_chart_card(const char* title, ImVec2 pos, ImVec2 size, const StatusTicks& ticks,
+                         float left_gutter, StatusScale scale, const HostMetricsTimeline* live,
+                         HostMetricsHistoryState& history, MetricsChart chart, PreviewSession& session,
+                         std::initializer_list<TimelineSeries> series, std::string_view help = {})
+{
+    if (begin_card(title, pos, size, help, chart_padding, true)) {
+        const auto plot = ImGui::GetCursorScreenPos();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{6, 2});
+        const float menu_width =
+            std::ceil(std::max(text_width("Custom"), text_width("Zoomed")) + ImGui::GetFrameHeight() + 12);
+        ImGui::SetCursorScreenPos(
+            {pos.x + size.x - menu_width - 6,
+             pos.y + std::floor((title_band_height() - ImGui::GetFrameHeight()) * .5f)});
+        render_host_metrics_menu(history, chart, session, menu_width);
+        ImGui::PopStyleVar();
+        ImGui::SetCursorScreenPos(plot);
+
+        const auto viewport = host_metrics_viewport(history, live);
+        const auto* timeline = host_metrics_timeline(history, live);
+        const HostMetricsTimeline empty;
+        const ImVec2 plot_size{ImGui::GetContentRegionAvail().x,
+                               std::max(minimum_plot_height, ImGui::GetContentRegionAvail().y)};
         auto interaction = render_status_timeline(
-            ticks, left_gutter, scale, std::max(minimum_plot_height, ImGui::GetContentRegionAvail().y),
-            timeline, series, history.focused_ms);
-        if (interaction.selection_ms) {
+            ticks, left_gutter, scale, plot_size.y, timeline ? *timeline : empty, series, history.focused_ms,
+            viewport, host_metrics_zoom_bounds(history, live), history.zoom.has_value());
+        history.plot_target = interaction.plot_target;
+        if (interaction.reset_zoom) {
+            reset_host_metrics_zoom(history, chart, session);
+        } else if (interaction.zoom) {
+            zoom_host_metrics_chart(history, chart, session, live, *interaction.zoom);
+        } else if (interaction.selection_ms) {
             history.focused_ms = interaction.selection_ms;
         }
-        if (!interaction.tooltip.empty()) {
-            history.plot_description = std::move(interaction.tooltip);
-        }
+        history.plot_description = std::move(interaction.tooltip);
+        draw_chart_notice(host_metrics_chart_notice(history), plot, plot_size, !history.error.empty());
     }
     ImGui::EndChild();
 }
@@ -312,29 +359,42 @@ bool server_status_has_columns(float content_width, float font_size)
     return content_width >= 2 * 320 * font_size / theme::secondary_font_size + gutter;
 }
 
-float render_server_status(const Json& server, PanelControlsState& controls, HostMetricsHistoryState& history,
+float render_server_status(const Json& server, PanelControlsState& controls, HostMetricsCharts& history,
                            PreviewSession& session, bool stacked)
 {
     const StatusSamples samples(server);
-    const bool historical =
-        host_metrics_history_supported(server) && history.range != HostMetricsHistoryState::Range::live;
-    const auto live = historical ? std::nullopt : live_host_metrics(server);
-    const HostMetricsTimeline empty_history{history.from_ms, history.to_ms, 0, {}};
-    const auto* timeline =
-        historical ? (history.history ? &*history.history : &empty_history) : (live ? &*live : nullptr);
-    history.plot_description.clear();
+    const bool timestamped = host_metrics_history_supported(server);
+    const auto live = timestamped ? live_host_metrics(server) : std::nullopt;
+    const auto* live_timeline = live ? &*live : nullptr;
+    if (timestamped) {
+        for (std::size_t chart = 0; chart < history.size(); ++chart) {
+            update_host_metrics_chart(history[chart], static_cast<MetricsChart>(chart), session, server);
+        }
+    }
+    const auto historical = [](const HostMetricsHistoryState& chart) {
+        return chart.range != HostMetricsHistoryState::Range::live || chart.zoom.has_value();
+    };
+    auto& cpu_history = history[static_cast<std::size_t>(MetricsChart::cpu)];
+    auto& memory_history = history[static_cast<std::size_t>(MetricsChart::memory)];
+    auto& network_history = history[static_cast<std::size_t>(MetricsChart::network)];
+    const auto memory_bounds = host_metrics_viewport(memory_history, live_timeline);
+    const auto network_bounds = host_metrics_viewport(network_history, live_timeline);
+    const auto* memory_timeline = host_metrics_timeline(memory_history, live_timeline);
+    const auto* network_timeline = host_metrics_timeline(network_history, live_timeline);
     constexpr StatusScale cpu_scale{"%", 100};
     const double capacity = samples.memory_capacity.value_or(0);
     const auto memory_ceiling =
         capacity > 0 ? capacity
                      : largest_sample(samples.memory, std::max(1.0, samples.memory_now.value_or(0)));
-    const StatusScale memory_scale{
-        "GiB",
-        historical ? largest_timeline_sample(*timeline, HostMetric::memory, memory_ceiling) : memory_ceiling};
+    const StatusScale memory_scale{"GiB", historical(memory_history)
+                                              ? largest_timeline_sample(memory_timeline, memory_bounds,
+                                                                        HostMetric::memory, memory_ceiling)
+                                              : memory_ceiling};
     const auto network_scale =
-        historical
-            ? traffic_scale(largest_timeline_sample(*timeline, HostMetric::upload,
-                                                    largest_timeline_sample(*timeline, HostMetric::download)))
+        historical(network_history)
+            ? traffic_scale(largest_timeline_sample(
+                  network_timeline, network_bounds, HostMetric::upload,
+                  largest_timeline_sample(network_timeline, network_bounds, HostMetric::download)))
             : traffic_scale(samples);
     const auto cpu_ticks = status_ticks(cpu_scale.ceiling);
     const auto memory_ticks = status_ticks(memory_scale.ceiling);
@@ -357,8 +417,7 @@ float render_server_status(const Json& server, PanelControlsState& controls, Hos
     float memory_height = chart_minimum_height;
     float traffic_height = chart_minimum_height;
     float info_height = card_frame_height + information.height;
-    float controls_height =
-        card_frame_height + panel_controls_height(controls, session, controls_body, !stacked);
+    float controls_height = card_frame_height + panel_controls_height(session, controls_body, !stacked);
     if (!stacked) {
         const float top_minimum = chart_minimum_height;
         const float bottom_minimum = std::max({info_height, controls_height, traffic_height});
@@ -374,14 +433,16 @@ float render_server_status(const Json& server, PanelControlsState& controls, Hos
     const float controls_x = stacked ? start.x : start.x + information_width + gutter;
     const float controls_y = stacked ? info_y + info_height + gutter : info_y;
     const float traffic_y = stacked ? controls_y + controls_height + gutter : info_y;
-    if (timeline) {
+    if (timestamped) {
         timeline_chart_card(
-            "CPU", start, {left_width, cpu_height}, cpu_ticks, axis_gutter, cpu_scale, *timeline, history,
-            {{HostMetric::cpu, "CPU", Color::accent, historical ? "CPU" : samples.cpu_value()}});
-        timeline_chart_card(
-            "Memory", {right_x, memory_y}, {right_width, memory_height}, memory_ticks, axis_gutter,
-            memory_scale, *timeline, history,
-            {{HostMetric::memory, "Memory", Color::info, historical ? "Memory" : samples.memory_value()}});
+            "CPU", start, {left_width, cpu_height}, cpu_ticks, axis_gutter, cpu_scale, live_timeline,
+            cpu_history, MetricsChart::cpu, session,
+            {{HostMetric::cpu, "CPU", Color::accent, historical(cpu_history) ? "CPU" : samples.cpu_value()}});
+        timeline_chart_card("Memory", {right_x, memory_y}, {right_width, memory_height}, memory_ticks,
+                            axis_gutter, memory_scale, live_timeline, memory_history, MetricsChart::memory,
+                            session,
+                            {{HostMetric::memory, "Memory", Color::info,
+                              historical(memory_history) ? "Memory" : samples.memory_value()}});
     } else {
         chart_card("CPU", start, {left_width, cpu_height}, cpu_ticks, axis_gutter, cpu_scale,
                    {{samples.cpu, "CPU", Color::accent, samples.cpu_value()}});
@@ -396,14 +457,17 @@ float render_server_status(const Json& server, PanelControlsState& controls, Hos
         render_panel_controls(controls, session, controls_body, !stacked);
     }
     ImGui::EndChild();
-    if (timeline) {
+    if (timestamped) {
         timeline_chart_card(
             "Host Network", {right_x, traffic_y}, {right_width, traffic_height}, traffic_ticks, axis_gutter,
-            network_scale, *timeline, history,
+            network_scale, live_timeline, network_history, MetricsChart::network, session,
             {{HostMetric::upload, "Upload", Color::info,
-              historical ? "Upload" : traffic_reading("Upload", samples.upload_now, network_scale)},
+              historical(network_history) ? "Upload"
+                                          : traffic_reading("Upload", samples.upload_now, network_scale)},
              {HostMetric::download, "Download", Color::accent,
-              historical ? "Download" : traffic_reading("Download", samples.download_now, network_scale)}},
+              historical(network_history)
+                  ? "Download"
+                  : traffic_reading("Download", samples.download_now, network_scale)}},
             traffic_help);
     } else {
         chart_card("Host Network", {right_x, traffic_y}, {right_width, traffic_height}, traffic_ticks,

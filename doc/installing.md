@@ -49,11 +49,12 @@ The manager command goes in `/usr/local/bin` by default. Set `XDG_BIN_HOME`
 to use another root-controlled directory. The installer prints the full
 command path if that directory is outside your `PATH`. Systemd starts each
 enabled instance after a reboot. `--no-start` defers the initial start.
-In **Server Status → Panel Controls**, enable **Resume WaterWall after reboot**
-to have Wave start the last launched configuration on a new host boot. Use
-**Stop core** before planned maintenance if WaterWall should stay stopped
-afterward. The same panel shows whether WaterWall resumed or why the attempt
-failed. [WaterWall lifecycle and reboot resume](building.md#panel-controls-and-versioning)
+New installations enable **Resume WaterWall after reboot**. When you leave
+WaterWall running, Wave attempts to start the last launched configuration
+after a new host boot. Manage the preference and see the latest boot result
+under **Settings → Panel → WaterWall startup**. Use **Stop core** before
+planned maintenance if WaterWall should stay stopped afterward.
+[WaterWall lifecycle and reboot resume](building.md#panel-controls-and-versioning)
 
 Installed Wave instances on the host share the Server Status history in
 `/var/lib/wave/metrics/`. One backend holds the recorder lock in

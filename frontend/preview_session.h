@@ -1,10 +1,13 @@
 #pragma once
 
 #include "users_roster.h"
+#include "views/host_metrics_history.h"
 
 #include <emscripten/websocket.h>
 #include <nlohmann/json.hpp>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -52,10 +55,12 @@ class PreviewSession {
     void stop();
     void update();
     void receive_http(int status, std::string_view payload);
-    bool request_metrics_history(std::int64_t from_ms, std::int64_t to_ms, int buckets, bool raw_only);
-    void receive_metrics_history(int status, std::string_view payload);
-    std::optional<MetricsHistoryReply> take_metrics_history_reply();
-    void cancel_metrics_history();
+    bool request_metrics_history(MetricsChart chart, std::int64_t from_ms, std::int64_t to_ms, int buckets,
+                                 bool raw_only);
+    void receive_metrics_history(MetricsChart chart, int status, std::string_view payload);
+    std::optional<MetricsHistoryReply> take_metrics_history_reply(MetricsChart chart);
+    void cancel_metrics_history(MetricsChart chart);
+    void cancel_all_metrics_history();
     std::optional<std::uint64_t> submit(nlohmann::json request, double timeout_ms = 0);
     std::optional<PreviewReply> take_reply(std::optional<std::uint64_t>& request_id);
     void abandon(std::optional<std::uint64_t>& request_id);
@@ -122,7 +127,8 @@ class PreviewSession {
     std::string sign_in_id_;
     std::string http_workspace_id_;
     std::optional<std::uint64_t> http_request_;
-    std::optional<MetricsHistoryReply> metrics_history_reply_;
+    std::array<std::optional<MetricsHistoryReply>, static_cast<std::size_t>(MetricsChart::count)>
+        metrics_history_replies_;
     double next_http_poll_ = 0;
     bool http_fallback_ = false;
     bool schematic_changed_ = false;

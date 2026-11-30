@@ -36,7 +36,10 @@ struct TimelineSeries {
 };
 
 struct TimelineInteraction {
+    std::optional<MetricsPlotTarget> plot_target;
     std::optional<std::int64_t> selection_ms;
+    std::optional<MetricsTimeRange> zoom;
+    bool reset_zoom = false;
     std::string tooltip;
 };
 
@@ -44,6 +47,8 @@ using StatusTicks = std::array<std::string, 5>;
 
 std::optional<double> status_metric(const nlohmann::json& value);
 std::string format_status_reading(double value, std::string_view unit);
+bool begin_status_tooltip();
+void end_status_tooltip();
 StatusTicks status_ticks(double ceiling);
 float status_axis_gutter(const StatusTicks& ticks);
 void render_status_plot(const StatusTicks& ticks, float left_gutter, StatusScale scale, float height,
@@ -51,6 +56,7 @@ void render_status_plot(const StatusTicks& ticks, float left_gutter, StatusScale
 TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_gutter, StatusScale scale,
                                            float height, const HostMetricsTimeline& timeline,
                                            std::initializer_list<TimelineSeries> series,
-                                           std::optional<std::int64_t> selected_ms);
+                                           std::optional<std::int64_t> selected_ms, MetricsTimeRange viewport,
+                                           MetricsTimeRange bounds, bool zoomed);
 
 } // namespace wave

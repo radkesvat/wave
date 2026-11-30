@@ -183,6 +183,11 @@ void apply_theme(wave::theme::Appearance appearance)
 }
 
 struct Application {
+    struct MetricsWheel {
+        ImGuiID plot_id;
+        unsigned int event_id;
+    };
+
     SDL_Window* window = nullptr;
     SDL_GLContext gl_context = nullptr;
     EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webgl_context = 0;
@@ -200,6 +205,7 @@ struct Application {
     int minimum_height = 0;
     wave::PreviewSession session;
     wave::PanelState panel;
+    std::optional<MetricsWheel> metrics_wheel;
     std::string workspace_session_id;
     std::string displayed_description;
     std::vector<wave::PanelConfigItem> displayed_config_links;
@@ -392,11 +398,11 @@ struct Application {
                 panel.about = {};
                 session.abandon(panel.panel_controls.updates.request_id);
                 session.abandon(panel.panel_controls.request_id);
-                session.abandon(panel.panel_controls.reboot_resume_request);
                 panel.panel_controls = {};
-                session.cancel_metrics_history();
+                session.cancel_all_metrics_history();
                 panel.host_metrics = {};
                 wave::clear_workspace_backup_request();
+                session.abandon(panel.settings.reboot_resume.request);
                 panel.settings = {};
                 theme_choice.reset();
                 session.abandon(theme_request);
@@ -516,6 +522,15 @@ struct Application {
         ImGui_ImplSDL2_NewFrame();
         auto& io = ImGui::GetIO();
         io.DisplayFramebufferScale = {drawable_width / io.DisplaySize.x, drawable_height / io.DisplaySize.y};
+        if (metrics_wheel) {
+            const auto& events = ImGui::GetCurrentContext()->InputEventsQueue;
+            if (events.empty() || events.front().EventId > metrics_wheel->event_id) {
+                metrics_wheel.reset();
+            } else {
+                // ImGui may defer the wheel event to a later frame after processing the pointer move.
+                ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, metrics_wheel->plot_id);
+            }
+        }
         ImGui::NewFrame();
         const auto previous_preset = panel.appearance.preset;
         wave::render_panel(panel, session, browser_viewport, browser_panel_focus());
@@ -626,6 +641,32 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool wave_zoom_node_graph(float x, float y, floa
     auto* config = application.panel.config_workspace();
     return config && config->selected.kind == wave::ConfigWorkspaceTab::Kind::nodes &&
            !wave::panel_tool_window_at(application.panel, x, y) && config->nodes.zoom_at(x, y, steps);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE bool wave_zoom_metrics_chart(float x, float y, float steps)
+{
+    const auto& panel = application.panel;
+    if (panel.entry.page != wave::EntryPage::workspace || panel.page != wave::PanelPage::server ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+        wave::panel_tool_window_at(panel, x, y)) {
+        return false;
+    }
+    const auto in_plot = [x, y](const wave::HostMetricsHistoryState& chart) {
+        const auto& target = chart.plot_target;
+        return target && x >= target->bounds.left && x < target->bounds.left + target->bounds.width &&
+               y >= target->bounds.top && y < target->bounds.top + target->bounds.height;
+    };
+    const auto chart = std::ranges::find_if(panel.host_metrics, in_plot);
+    if (chart == panel.host_metrics.end()) {
+        return false;
+    }
+    auto& events = ImGui::GetCurrentContext()->InputEventsQueue;
+    const int queued = events.Size;
+    wave_scroll_panel(x, y, 0, steps);
+    if (events.Size > queued && events.back().Type == ImGuiInputEventType_MouseWheel) {
+        application.metrics_wheel = {chart->plot_target->item_id, events.back().EventId};
+    }
+    return true;
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE bool wave_scroll_window_at(float x, float y)

@@ -874,7 +874,6 @@ void render_view(PanelState& state, PreviewSession& session, bool narrow, bool s
             ImGui::EndDisabled();
             ImGui::Spacing();
         }
-        render_host_metrics_history(state.host_metrics, session, server, stacked_status);
         const float banner_height = ImGui::GetCursorScreenPos().y - start;
         const float height =
             render_server_status(server, state.panel_controls, state.host_metrics, session, stacked_status);
@@ -884,7 +883,8 @@ void render_view(PanelState& state, PreviewSession& session, bool narrow, bool s
         break;
     }
     case PanelPage::settings:
-        render_settings(state.settings, state.auth, session, narrow);
+        render_settings(state.settings, state.auth, session, narrow,
+                        state.panel_controls.request_id.has_value());
         break;
     case PanelPage::console:
         state.console = render_console();
@@ -980,11 +980,15 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
     state.config_nav_scroll_bounds = {};
     state.settings.scroll_bounds = {};
     state.settings.core.scroll_bounds = {};
+    for (auto& chart : state.host_metrics) {
+        chart.plot_target.reset();
+    }
     const bool in_workspace = state.entry.page == EntryPage::workspace;
     if (in_workspace) {
         sync_configs(state, session);
         update_about(state.about, session);
         update_panel_controls(state.panel_controls, session);
+        update_settings(state.settings, session);
         update_logs_view(state.logs, session);
     }
     const ImVec2 viewport = ImGui::GetIO().DisplaySize;
@@ -1069,7 +1073,7 @@ std::string describe_workspace_page(const PanelState& state, const PreviewSessio
             description += ' ' + draft_recovery_message(*recovery) + " Open failed draft.";
         }
     } else if (state.page == PanelPage::settings) {
-        description += ' ' + describe_settings(state.settings, state.auth);
+        description += ' ' + describe_settings(state.settings, state.auth, session);
     } else if (state.page == PanelPage::about) {
         description += ' ' + describe_about(state.about, session);
     } else if (state.page == PanelPage::config) {

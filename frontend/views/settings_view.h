@@ -36,6 +36,11 @@ struct PanelPortDraft {
     bool confirming = false;
 };
 
+struct RebootResumeSettings {
+    std::optional<std::uint64_t> request;
+    std::string error;
+};
+
 struct SettingsViewState {
     enum class Tab {
         panel,
@@ -48,6 +53,7 @@ struct SettingsViewState {
     SessionSettingsDraft sessions;
     TlsSettingsDraft tls;
     PanelPortDraft port;
+    RebootResumeSettings reboot_resume;
     std::optional<std::string> base_path;
     std::string administrator;
     std::array<char, 65> admin_username{};
@@ -55,7 +61,10 @@ struct SettingsViewState {
     std::array<char, 257> new_password{};
 };
 
-void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession& session, bool narrow);
-std::string describe_settings(const SettingsViewState& state, const AuthSession& auth);
+void update_settings(SettingsViewState& state, PreviewSession& session);
+void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession& session, bool narrow,
+                     bool core_request_pending);
+std::string describe_settings(const SettingsViewState& state, const AuthSession& auth,
+                              const PreviewSession& session);
 
 } // namespace wave

@@ -375,17 +375,32 @@ decimal GB. Stacked virtual interfaces can count traffic on more than one link.
 [Linux procfs](https://docs.kernel.org/filesystems/proc.html), [Linux interface statistics](https://docs.kernel.org/networking/statistics.html)
 
 CPU and network rates become available after the first sampling interval.
-The **Live** charts show up to 19 recent samples. Select **24h**, **7d**,
-**30d**, or **Custom** above the charts to see a date range. Wave records
-UTC timestamps and displays them in the browser's local time zone.
-Long ranges show averages and min/max ranges. Use **Inspect samples** to
-see individual half-second readings around a point. Missing readings and
-interruptions in recording leave gaps in the charts.
+The **Live** charts show up to 19 recent samples. Use the range menu in a
+chart's header to change that chart to **Last 24 hours**, **Last 7 days**,
+**Last 30 days**, or a **Custom range**. Wave stores UTC timestamps and
+displays them in the browser's local time zone. Long ranges show averages
+and min/max bands. A slim marker along the bottom of the chart marks gaps
+between recorded intervals.
 
-The date fields show local time with its UTC offset. When editing a time that
-occurs twice during a daylight-saving fall-back, include the offset for the
-occurrence you want. For example, `2026-11-01 01:05:00 -04:00` and
-`2026-11-01 01:05:00 -05:00` select times an hour apart in New York.
+Scroll over a chart to zoom around the pointer, or drag with the left mouse
+button to select a time window. Drag with the right mouse button to pan
+through the selected range. Double-click a zoomed chart to return to its
+selected range. **Reset zoom** at the bottom of the range menu returns
+**Custom** ranges and **Raw** sample views to **Live** and restores the
+selected range for other modes. The chart redraws as you zoom or pan, using
+loaded readings while Wave fetches finer detail. Live zoom and zooming within
+loaded individual samples use the readings already in the chart. Chart tooltips
+use up to two decimal places and show positive values below 0.01 as `<0.01`.
+To request individual half-second readings, select a point and choose
+**Inspect samples** from that chart's range menu.
+
+For a **Custom range**, enter how many days ago each end should be, from 0 to
+30. Use 0 for now. Each day is 24 elapsed hours. Wave uses the current time
+when you apply the range or refresh its unzoomed view.
+
+The **Inspect samples** date fields show local time with its UTC offset. When
+editing a time that occurs twice during a daylight-saving fall-back, include
+the offset for the occurrence you want.
 
 If Wave cannot use the recorder lock or read a fresh shared snapshot, it
 samples locally for the **Live** charts and reports history recording as
@@ -398,7 +413,10 @@ Unix milliseconds. The start is inclusive and the end is exclusive.
 Requests cover up to 30 days. The optional `buckets` parameter defaults to
 720 and accepts values from 1 through 1200. Short ranges return the
 original samples when they fit. Longer ranges return bounded summaries
-with sample counts, timestamp bounds, and continuity information.
+with sample counts, timestamp bounds, and continuity information. When the
+requested resolution is one minute or coarser, summary buckets group whole
+UTC minutes. The request still clips the first and last buckets to the exact
+time range, and `resolution_ms` reports the maximum bucket width.
 Pass `raw=1` for individual samples only, with a range of up to 10 minutes.
 For raw requests, `buckets` is the maximum number of samples in the reply.
 If the range exceeds that count, Wave returns HTTP 422 and asks for a shorter
@@ -461,8 +479,8 @@ that omits `input_window`, the browser limits the WebSocket's outgoing buffer.
 Wave and WaterWall have independent versions. **Server Information** shows
 the running Wave version, the selected WaterWall version, and the latest known
 version of each. A warning-colored dot marks a newer version. The selected
-WaterWall version also appears in **Panel Controls**, **Settings → Core**, and
-**Version information**. The backend uses one active WaterWall schematic.
+WaterWall version also appears in **Settings → Core** and **Version
+information**. The backend uses one active WaterWall schematic.
 When `wave-db.json` lacks `waterwall_version`, startup selects 1.6.0 and
 saves it after validating its schematic. Wave reuses the saved selection on
 later starts.
@@ -491,7 +509,7 @@ cached releases and writes the error to **Logs**.
 See the [schematic authoring guide](waterwall-schematics.md).
 
 Save open edits and stop WaterWall before switching. In **Panel Controls**,
-choose a **Target version**, click **Change core version**, and confirm. Wave reuses
+choose a **Target core version**, click **Change core version**, and confirm. Wave reuses
 an installed binary or downloads the matching WaterWall archive and verifies
 its SHA-256 before selecting the release. If installation fails, Wave keeps
 the previous selection and writes the error to **Logs**. A successful switch
@@ -551,15 +569,16 @@ running, stop it to reinstall.
 Packaged systemd installations launch WaterWall as root, which can bind
 privileged ports.
 
-**Resume WaterWall after reboot** in Panel Controls is off by default. When
-enabled, Wave makes one automatic start attempt after a new Linux boot if the
-operator left WaterWall running. The attempt uses the settings and ordered
-configuration files from the last launch, including a draft that was applied
-successfully. Wave remembers a launch after the process stays up for five
-seconds. Pending drafts and edits saved for a future launch do not take effect.
-If a launch file is missing or has changed, Wave reports that in Server Status
-and leaves WaterWall stopped. Server Status reports a successful resume after
-the same five-second check and includes the host boot time in UTC.
+**Resume WaterWall after reboot** under **Settings → Panel → WaterWall startup**
+is on by default for new installations. When enabled, Wave makes one automatic
+start attempt after a new Linux boot if the operator left WaterWall running.
+The attempt uses the settings and ordered configuration files from the last
+launch, including a draft that was applied successfully. Wave remembers a
+launch after the process stays up for five seconds. Pending drafts and edits
+saved for a future launch do not take effect. If a launch file is missing or
+has changed, Wave leaves WaterWall stopped and reports the reason under
+**WaterWall startup**. After the five-second check, the card reports a
+successful resume and the host boot time in UTC.
 
 **Stop core** clears the intent to resume. A Wave restart or WaterWall exit in
 the same Linux boot does not trigger an automatic start. Restoring a workspace

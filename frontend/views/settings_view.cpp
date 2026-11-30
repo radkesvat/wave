@@ -1,6 +1,7 @@
 #include "settings_view.h"
 
 #include "auth_session.h"
+#include "browser_ui.h"
 #include "dialog.h"
 #include "panel_base_path.h"
 #include "session_settings.h"
@@ -26,6 +27,9 @@ constexpr char tls_restart_notice[] = "Restart Wave to apply the saved TLS setti
 constexpr char tls_unavailable[] = "TLS settings are unavailable on this backend.";
 constexpr char port_dialog_title[] = "Change panel port";
 constexpr char port_error[] = "Enter a whole number from 1 to 65535 for the panel port.";
+constexpr char reboot_resume_label[] = "Resume WaterWall after reboot";
+constexpr char reboot_resume_help[] = "Wave resumes WaterWall after a host reboot if you left it running. "
+                                      "New installations enable this setting.";
 
 EM_JS(bool, panel_uses_https, (), { return location.protocol === 'https:'; });
 
@@ -385,7 +389,80 @@ void render_base_path_settings(SettingsViewState& state, AuthSession& auth)
     }
 }
 
-void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewSession& session, bool narrow)
+const Json& reboot_resume_snapshot(const PreviewSession& session)
+{
+    return field(field(field(session.data(), "server"), "core"), "reboot_resume");
+}
+
+std::string_view reboot_resume_outcome(const Json& resume)
+{
+    if (const auto message = string_field(resume, "message"); !message.empty()) {
+        return message;
+    }
+    const auto status = string_field(resume, "status");
+    if (status == "starting") {
+        return "Wave is resuming WaterWall after the host reboot.";
+    }
+    if (status == "resumed") {
+        return "Wave resumed WaterWall after the host reboot.";
+    }
+    if (status == "failed") {
+        return "Wave could not resume WaterWall after the host reboot.";
+    }
+    if (status == "kept_stopped") {
+        return "Wave kept WaterWall stopped after the host reboot.";
+    }
+    return {};
+}
+
+Color reboot_resume_outcome_color(const Json& resume)
+{
+    const auto status = string_field(resume, "status");
+    if (status == "failed") {
+        return Color::error;
+    }
+    if (status == "resumed") {
+        return Color::success;
+    }
+    return status == "starting" ? Color::info : Color::secondary_text;
+}
+
+void render_reboot_resume(RebootResumeSettings& state, PreviewSession& session, const Json& resume,
+                          bool core_request_pending)
+{
+    const bool enabled = bool_field(resume, "enabled");
+    ImGui::BeginDisabled(!session.ready() || core_request_pending || backup_request_pending() ||
+                         state.request.has_value());
+    const bool toggled =
+        toggle_switch(reboot_resume_label, {48, std::max(26.0f, ImGui::GetFrameHeight())}, {42, 22}, enabled);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s", reboot_resume_help);
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    wrapped(reboot_resume_label);
+    ImGui::SetItemTooltip("%s", reboot_resume_help);
+    if (toggled) {
+        state.error.clear();
+        state.request = session.submit({{"action", "set_core_reboot_resume"}, {"enabled", !enabled}}, 5000);
+        if (!state.request) {
+            state.error = "The workspace connection is unavailable.";
+        }
+    }
+    if (state.request) {
+        draw_busy_spinner(ImGui::GetTextLineHeight());
+        ImGui::SameLine();
+        wrapped(busy_description, Color::secondary_text);
+    }
+    if (const auto outcome = reboot_resume_outcome(resume); !outcome.empty()) {
+        wrapped(outcome, reboot_resume_outcome_color(resume));
+    }
+    if (!state.error.empty()) {
+        wrapped(state.error, Color::error);
+    }
+}
+
+void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewSession& session, bool narrow,
+                           bool core_request_pending)
 {
     constexpr float min_column_width = 300;
     constexpr float max_card_width = 348;
@@ -420,17 +497,30 @@ void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewS
         return visible;
     };
 
-    if (session.status() != PreviewStatus::loading || state.tls.request) {
+    const auto& resume = reboot_resume_snapshot(session);
+    const bool show_startup = field(resume, "enabled").is_boolean();
+    const bool show_tls = session.status() != PreviewStatus::loading || state.tls.request.has_value();
+    if (show_tls || show_startup) {
         next_column();
-        if (begin_card("TLS")) {
-            if (session.ready()) {
-                render_tls_settings(state.tls, field(field(session.data(), "settings"), "tls"), narrow);
-            } else {
-                show_settings_connection(session);
+        ImGui::BeginGroup();
+        if (show_tls) {
+            if (begin_card("TLS")) {
+                if (session.ready()) {
+                    render_tls_settings(state.tls, field(field(session.data(), "settings"), "tls"), narrow);
+                } else {
+                    show_settings_connection(session);
+                }
+                render_tls_dialog(state.tls, session);
             }
-            render_tls_dialog(state.tls, session);
+            ImGui::EndChild();
         }
-        ImGui::EndChild();
+        if (show_startup) {
+            if (begin_card("WaterWall startup")) {
+                render_reboot_resume(state.reboot_resume, session, resume, core_request_pending);
+            }
+            ImGui::EndChild();
+        }
+        ImGui::EndGroup();
     }
     next_column();
     if (begin_card("Administrator")) {
@@ -465,7 +555,17 @@ void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewS
 
 } // namespace
 
-void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession& session, bool narrow)
+void update_settings(SettingsViewState& state, PreviewSession& session)
+{
+    auto& resume = state.reboot_resume;
+    if (auto reply = session.take_reply(resume.request); reply && !reply->ok()) {
+        resume.error =
+            reply->message.empty() ? "Wave did not confirm the reboot setting." : std::move(reply->message);
+    }
+}
+
+void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession& session, bool narrow,
+                     bool core_request_pending)
 {
     update_core_settings(state.core, session);
     update_session_settings(state.sessions, session);
@@ -495,7 +595,7 @@ void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession
                 state.scroll_bounds = {position.x, position.y, size.x, size.y};
             }
             if (tab == Tab::panel) {
-                render_panel_settings(state, auth, session, narrow);
+                render_panel_settings(state, auth, session, narrow, core_request_pending);
             } else {
                 render_core_settings(state.core, session);
             }
@@ -506,7 +606,8 @@ void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession
     ImGui::EndTabBar();
 }
 
-std::string describe_settings(const SettingsViewState& state, const AuthSession& auth)
+std::string describe_settings(const SettingsViewState& state, const AuthSession& auth,
+                              const PreviewSession& session)
 {
     if (state.tab == SettingsViewState::Tab::core) {
         return "Core tab. " + describe_core_settings(state.core);
@@ -555,7 +656,19 @@ std::string describe_settings(const SettingsViewState& state, const AuthSession&
             description += ' ' + auth.error();
         }
     }
-    if (tls.request || sessions.request || port.request ||
+    const auto& resume = reboot_resume_snapshot(session);
+    if (field(resume, "enabled").is_boolean()) {
+        description += std::format(" WaterWall startup. {} {}. {}", reboot_resume_label,
+                                   bool_field(resume, "enabled") ? "on" : "off", reboot_resume_help);
+        if (const auto outcome = reboot_resume_outcome(resume); !outcome.empty()) {
+            description += ' ';
+            description += outcome;
+        }
+        if (!state.reboot_resume.error.empty()) {
+            description += ' ' + state.reboot_resume.error;
+        }
+    }
+    if (tls.request || sessions.request || port.request || state.reboot_resume.request ||
         (auth.pending() && (auth.action() == AuthSession::Action::update_administrator ||
                             auth.action() == AuthSession::Action::base_path))) {
         description += std::string(" ") + busy_description;

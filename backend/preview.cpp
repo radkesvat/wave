@@ -595,7 +595,7 @@ class Preview {
         }
         host_.update(data_["server"]);
         log("info", "Wave started.");
-        load_core_reboot_resume(schematic_field(stored, "core_reboot_resume"));
+        load_core_reboot_resume(stored);
         sync_core();
         for (auto& worker : roster_workers_) {
             worker = std::jthread([this](std::stop_token stop) { poll_users_rosters(stop); });
@@ -2186,9 +2186,12 @@ class Preview {
         finish_reboot_resume("failed", "Automatic WaterWall start failed because " + std::move(reason) + '.');
     }
 
-    void load_core_reboot_resume(const Json& stored)
+    void load_core_reboot_resume(const Json& database)
     {
-        core_reboot_resume_["enabled"] = schematic_field(stored, "enabled") == true;
+        const auto& stored = schematic_field(database, "core_reboot_resume");
+        if (database.contains("core_reboot_resume")) {
+            core_reboot_resume_["enabled"] = schematic_field(stored, "enabled") == true;
+        }
         if (host_boot_.id.empty()) {
             if (core_reboot_resume_["enabled"] == true) {
                 core_reboot_resume_["outcome"] = reboot_outcome(
@@ -3990,7 +3993,7 @@ class Preview {
     std::optional<DraftRestart> draft_restart_;
     bool draft_journal_error_ = false;
     const HostBoot host_boot_ = read_host_boot();
-    Json core_reboot_resume_ = {{"enabled", false}};
+    Json core_reboot_resume_ = {{"enabled", true}};
     struct PendingLaunchRecord {
         Json plan;
         std::optional<std::chrono::steady_clock::time_point> observe_until;
