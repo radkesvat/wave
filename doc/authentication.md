@@ -177,10 +177,11 @@ The sign-in background stays still when the browser requests reduced motion.
 
 Go to **Settings → Panel → Administrator** to change the username or password,
 or to set, replace, re-enable, or remove the shortcut. Enter your current
-password and leave **New password** blank to keep it. Draw the same pattern
-twice when enrolling or replacing it. Passwords created under an earlier
-policy still work at sign-in. **Save administrator** revokes all sessions and
-returns you to sign-in.
+password and leave **New password** blank to keep it. Use the **(?)** hints
+beside **New password** and **Pattern sign-in** for password requirements and
+pattern sign-in limits. Draw the same pattern twice when enrolling or
+replacing it. Passwords created under an earlier policy still work at sign-in.
+**Save administrator** revokes all sessions and returns you to sign-in.
 
 ## Verify HTTPS before DNS
 
@@ -265,7 +266,9 @@ rate limit return HTTP 429 with `Retry-After` in seconds. A locked pattern
 returns HTTP 423.
 
 `GET /panel/api/auth/sign-in` advertises `pattern_state` (`unavailable`,
-`available`, or `locked`) and `password_configured` before sign-in.
+`available`, or `locked`), `password_configured`, and the saved `theme`
+preset before sign-in. Wave uses `default` when the saved preset is missing
+or invalid.
 `POST /panel/api/auth/admin` takes `username` and `current_password`.
 Omit `password` or send an empty string to keep the current password.
 Omit `pattern` to keep it, send JSON null to remove it, or send a new pattern

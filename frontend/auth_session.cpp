@@ -33,9 +33,11 @@ EM_JS(void, read_sign_in_options, (AuthSession* session), {
         signal: AbortSignal.timeout(5000),
     }).then(response => response.ok ? response.json() : null).then(data => {
         const pattern = typeof data?.pattern_state === 'string' ? stringToNewUTF8(data.pattern_state) : 0;
-        Module['_wave_auth_sign_in_options'](session, pattern, data?.password_configured !== false);
+        const preset = typeof data?.theme === 'string' ? stringToNewUTF8(data.theme) : 0;
+        Module['_wave_auth_sign_in_options'](session, pattern, data?.password_configured !== false, preset);
+        _free(preset);
         _free(pattern);
-    }).catch(() => Module['_wave_auth_sign_in_options'](session, 0, 1));
+    }).catch(() => Module['_wave_auth_sign_in_options'](session, 0, 1, 0));
 });
 
 EM_JS(void, send_auth_request, (AuthSession* session, const char* path_value, const char* json), {
@@ -254,11 +256,12 @@ void AuthSession::request_failed(int status, int retry_seconds)
     }
 }
 
-void AuthSession::set_sign_in_options(PatternState pattern, bool password_configured)
+void AuthSession::set_sign_in_options(PatternState pattern, bool password_configured, theme::Preset preset)
 {
     checking_sign_in_options_ = false;
     pattern_state_ = pattern;
     password_configured_ = password_configured;
+    sign_in_theme_ = preset;
 }
 
 void AuthSession::set_identity(const char* username, const char* session_id, PatternState pattern,
@@ -278,9 +281,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_auth_request_failed(wave::AuthSession*
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_auth_sign_in_options(wave::AuthSession* session,
-                                                               const char* pattern, int password_configured)
+                                                               const char* pattern, int password_configured,
+                                                               const char* preset)
 {
-    session->set_sign_in_options(wave::decode_pattern_state(pattern), password_configured != 0);
+    const auto theme =
+        wave::theme::parse_preset(preset ? preset : "").value_or(wave::theme::Preset::standard);
+    session->set_sign_in_options(wave::decode_pattern_state(pattern), password_configured != 0, theme);
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_auth_identity(wave::AuthSession* session, const char* username,

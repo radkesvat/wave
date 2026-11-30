@@ -435,6 +435,10 @@ struct Application {
 
     void update_theme_preference()
     {
+        if (panel.entry.page == wave::EntryPage::sign_in) {
+            panel.appearance.preset = panel.auth.sign_in_theme();
+            return;
+        }
         if (panel.entry.page != wave::EntryPage::workspace) {
             return;
         }

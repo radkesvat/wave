@@ -1,5 +1,7 @@
 #pragma once
 
+#include "panel_theme.h"
+
 #include <nlohmann/json_fwd.hpp>
 
 #include <string>
@@ -38,7 +40,8 @@ class AuthSession {
     void start();
     void submit(Action action, const nlohmann::json& input);
     void request_failed(int status, int retry_seconds);
-    void set_sign_in_options(PatternState pattern, bool password_configured);
+    void set_sign_in_options(PatternState pattern, bool password_configured,
+                             theme::Preset preset = theme::Preset::standard);
     void set_identity(const char* username, const char* session_id, PatternState pattern,
                       bool password_configured);
 
@@ -86,11 +89,16 @@ class AuthSession {
     {
         return password_configured_;
     }
+    theme::Preset sign_in_theme() const
+    {
+        return sign_in_theme_;
+    }
 
   private:
     Page page_ = Page::checking;
     Action action_ = Action::sign_in;
     PatternState pattern_state_ = PatternState::unavailable;
+    theme::Preset sign_in_theme_ = theme::Preset::standard;
     bool password_configured_ = true;
     bool checking_sign_in_options_ = false;
     bool pending_ = false;

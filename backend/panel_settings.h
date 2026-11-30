@@ -40,6 +40,7 @@ class PanelDatabase {
     std::unique_ptr<httplib::Server> make_listener(const PanelSettings& settings) const;
     int session_expiry_days() const;
     void save_session_expiry_days(int days);
+    theme::Preset theme_preset() const;
     void save_theme(theme::Preset preset);
     void save_donation(std::string_view answer, std::string_view answered_at);
     bool claim_waterwall_install();

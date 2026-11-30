@@ -307,7 +307,8 @@ test('requires the existing administrator to sign in before recovering the base 
     assert.equal(await (await request(`${bootstrapPath}/sign-in`)).text(), fixture.index);
     const options = await request(`${bootstrapPath}/api/auth/sign-in`);
     assert.equal(options.status, 200);
-    assert.deepEqual(await options.json(), { pattern_state: 'unavailable', password_configured: true });
+    assert.deepEqual(await options.json(), { pattern_state: 'unavailable', password_configured: true,
+        theme: 'default' });
     assert.equal((await post(basePathEndpoint, selection)).status, 401);
     assert.equal((await post(basePathEndpoint, selection, { Cookie: 'wave_session=invalid' })).status, 401);
     await assertNotFound(await post(`${bootstrapPath}/api/auth/setup`, credentials));
@@ -1642,10 +1643,18 @@ test('attempts first-run installation once and lets an authenticated administrat
         assert.equal((await invoked()).length, 2, 'Deleting the executable leaves installation up to the administrator.');
     });
 
-test('persists the panel theme and leaves saved settings intact on invalid choices', async t => {
+test('persists the panel theme, serves it before sign-in, and rejects invalid choices', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     assert.equal(JSON.parse(await readFile(fixture.database, 'utf8')).theme, undefined);
     await fixture.start();
+    const { request } = panelClient(fixture.origin);
+    const assertSignInTheme = async expected => {
+        const response = await request(`${fixture.basePath}/api/auth/sign-in`);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        assert.equal((await response.json()).theme, expected);
+    };
+    await assertSignInTheme('default');
     const session = await fixtureSession(fixture);
     const { socket, initial } = await connectPreview(t, fixture.origin, session);
     assert.equal(initial.settings.theme, 'default');
@@ -1656,6 +1665,7 @@ test('persists the panel theme and leaves saved settings intact on invalid choic
         assert.equal(applied.ok, true, applied.feedback);
         assert.equal(applied.data.settings.theme, theme);
         assert.deepEqual(JSON.parse(await readFile(fixture.database, 'utf8')), { ...original, theme });
+        await assertSignInTheme(theme);
     }
 
     const saved = await readFile(fixture.database, 'utf8');
@@ -1676,6 +1686,7 @@ test('persists the panel theme and leaves saved settings intact on invalid choic
     await fixture.start();
     const restarted = await connectPreview(t, fixture.origin, session);
     assert.equal(restarted.initial.settings.theme, 'darker');
+    await assertSignInTheme('darker');
 });
 
 test('persists donation tiers and reminds donors 30 days after their latest response', async t => {

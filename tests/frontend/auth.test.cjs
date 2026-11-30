@@ -51,12 +51,12 @@ async function visibleInputs(page, top, bottom, x = 780) {
     return positions;
 }
 
-async function entryDialogBottom(page) {
+async function entryDialogBottom(page, borderColor = [138, 132, 149]) {
     await settleCanvas(page);
     const { width, height } = page.viewportSize();
     const y = 110;
     const outline = await matchingPixels(page, { x: Math.floor(width / 2), y, width: 1, height: height - y },
-        [138, 132, 149]);
+        borderColor);
     assert.ok(outline.length >= 2, 'Expected the entry dialog outline.');
     return y + outline.at(-1) + 1;
 }
@@ -162,10 +162,10 @@ async function actionLeftOfInput(page, field) {
     return left + 5;
 }
 
-async function activateEntryAction(page, { fromRight = 42, dialogWidth = 500 } = {}) {
+async function activateEntryAction(page, { fromRight = 42, dialogWidth = 500, borderColor } = {}) {
     const { width } = page.viewportSize();
     const right = (width + Math.min(width - 24, dialogWidth)) / 2 - 12;
-    await clickAt(page, right - fromRight, await entryDialogBottom(page) - 25);
+    await clickAt(page, right - fromRight, await entryDialogBottom(page, borderColor) - 25);
 }
 
 function waitForSignIn(page) {
@@ -682,6 +682,44 @@ const patternGesture = [0, 3, 10, 14, 9, 13];
 const alternateGesture = [0, 3, 10, 14, 9, 5];
 const encodedPattern = '0123ae9d';
 
+test('uses the saved panel theme for pattern and password sign-in in a fresh browser context', async t => {
+    assert.ok(process.env.WAVE_SITE_DIR, 'Set WAVE_SITE_DIR to a built Wave frontend.');
+    const fixture = await authFixture(t, process.env.WAVE_SITE_DIR, { encrypted: false });
+    await fixture.start();
+    const panel = fixture.origin + fixture.basePath + '/';
+    const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport });
+    const post = (action, data) => page.request.post(panel + 'api/auth/' + action, {
+        headers: { Origin: fixture.origin, 'X-Wave-CSRF': '1' }, data, timeout,
+    });
+    const credentials = { username: 'fixture-theme', password: 'fixture theme passphrase 4Dk#8' };
+    assert.equal((await post('setup', { ...credentials, pattern: encodedPattern })).status(), 201);
+    assert.equal((await post('sign-in', credentials)).status(), 204);
+    const socket = page.waitForEvent('websocket', {
+        predicate: ws => new URL(ws.url()).pathname === fixture.basePath + '/ws/workspace', timeout,
+    });
+    await page.goto(panel);
+    await waitForStatus(page, /Wave Server Status.*CPU/);
+    const saved = (await socket).waitForEvent('framereceived', {
+        predicate: ({ payload }) => typeof payload === 'string' && JSON.parse(payload).action === 'apply_theme',
+        timeout,
+    });
+    await selectPanelTheme(page, 'Light');
+    const reply = JSON.parse((await saved).payload);
+    assert.equal(reply.ok, true, reply.feedback);
+    assert.equal(reply.data.settings.theme, 'light');
+
+    const visitor = await browser.newPage({ viewport });
+    await visitor.goto(panel);
+    await waitForStatus(visitor, /^Sign in to Wave\. Pattern sign-in\./);
+    await waitForTheme(visitor, 'f0f2f7');
+    const borderColor = [104, 113, 137];
+    await activateEntryAction(visitor, { dialogWidth: patternSignInDialogWidth, fromRight: 180, borderColor });
+    await waitForStatus(visitor, /^Sign in to Wave\.(?! Pattern sign-in\.)/);
+    await entryDialogBottom(visitor, borderColor);
+});
+
 test('offers optional pattern setup after password and signs in with pattern or fallback', async t => {
     assert.ok(process.env.WAVE_SITE_DIR, 'Set WAVE_SITE_DIR to a built Wave frontend.');
     const fixture = await authFixture(t, process.env.WAVE_SITE_DIR, { encrypted: false });
@@ -825,16 +863,27 @@ test('enables and removes an optional pattern in Panel settings while keeping th
     await page.keyboard.press('Enter');
     await waitForStatus(page, /Panel tab\. Administrator settings.*Pattern sign-in off\./);
 
-    const [, currentPassword, , patternOptions] = await visibleInputs(page, 110, 700, 850);
-    assert.ok(currentPassword && patternOptions, 'Expected current password and pattern options in the administrator card.');
+    const [, currentPassword, newPassword, patternOptions] = await visibleInputs(page, 110, 700, 850);
+    assert.ok(currentPassword && newPassword && patternOptions, 'Expected the password fields and pattern options.');
+    assert.equal(patternOptions.y - newPassword.y, newPassword.y - currentPassword.y,
+        'The password requirements leave no extra text between fields.');
+    const actionX = await actionLeftOfInput(page, currentPassword);
+    const hoverHelp = async (field, description) => {
+        const hint = page.getByRole('img', { name: description });
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), description);
+        await page.mouse.move(actionX + 104, field.y - 28);
+        await hint.waitFor({ timeout });
+        await page.mouse.move(0, 0);
+        await hint.waitFor({ state: 'hidden', timeout });
+    };
+    await hoverHelp(newPassword, /Use at least 6 characters.*Symbols are optional\./);
     const password = 'fixture core test passphrase 4Kq7v';
     await fillInput(page, currentPassword, password);
     await clickAt(page, patternOptions.x, patternOptions.y);
     await settleCanvas(page);
     await clickAt(page, patternOptions.x, patternOptions.y + 57);
     await waitForStatus(page, /Pattern enrollment\. Draw the same pattern twice to confirm it\./);
-    await settleCanvas(page);
-    const actionX = await actionLeftOfInput(page, currentPassword);
+    await hoverHelp(patternOptions, /Sign in with your pattern alone.*five pattern attempts per minute.*After 30 consecutive failed attempts/);
     await drawPattern(page, patternGesture);
     await waitForStatus(page, /Repeat the pattern or use Reset\./);
     await drawPattern(page, patternGesture);

@@ -575,11 +575,7 @@ class Preview {
         const auto active = database_->settings();
         data_["settings"]["panel_port"] = active.listen_port;
         data_["settings"]["tls"] = panel_tls_settings(stored.value("tls", Json::object()), active.tls);
-        const auto saved_theme = stored.find("theme");
-        const auto* key = saved_theme == stored.end() ? nullptr : saved_theme->get_ptr<const std::string*>();
-        const auto preset = key ? theme::parse_preset(*key).value_or(theme::Preset::standard)
-                                : theme::Preset::standard;
-        data_["settings"]["theme"] = theme::preset_key(preset);
+        data_["settings"]["theme"] = theme::preset_key(database_->theme_preset());
         if (const auto donation = stored.find("donation"); donation != stored.end()) {
             donation_ = read_donation(*donation);
         }

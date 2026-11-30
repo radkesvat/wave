@@ -541,6 +541,9 @@ test('backs up and restores Wave panel settings and administrator credentials wi
     assert.notEqual(after.auth.jwt_key, JSON.parse(before).auth.jwt_key);
     assert.equal((await call(destination, '/api/session', { session: destinationSession })).status, 404);
     const restored = { ...destination, basePath: newPath };
+    const options = await call(restored, '/api/auth/sign-in');
+    assert.equal(options.status, 200);
+    assert.equal((await options.json()).theme, 'light');
     for (const session of [sourceSession, destinationSession, peer]) {
         assert.equal((await call(restored, '/api/session', { session })).status, 401);
     }

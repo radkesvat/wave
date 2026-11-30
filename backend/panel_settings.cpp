@@ -424,6 +424,13 @@ fs::path database_directory(const char* executable, const fs::path& site_dir)
     return directory;
 }
 
+theme::Preset read_theme_preset(const Json& contents)
+{
+    const auto saved = contents.find("theme");
+    const auto* key = saved == contents.end() ? nullptr : saved->get_ptr<const std::string*>();
+    return key ? theme::parse_preset(*key).value_or(theme::Preset::standard) : theme::Preset::standard;
+}
+
 struct LoadedDatabase {
     Json contents;
     PanelSettings settings;
@@ -508,6 +515,7 @@ struct PanelDatabase::Impl {
         contents = std::move(loaded.contents);
         settings = std::move(loaded.settings);
         session_expiry_days = loaded.session_expiry_days;
+        theme_preset = read_theme_preset(contents);
     }
 
     DatabaseWriteLock lock_write()
@@ -560,6 +568,7 @@ struct PanelDatabase::Impl {
     std::string base_path;
     std::function<void(const PanelSettings&, std::string_view)> listener_observer;
     int session_expiry_days = default_session_expiry_days;
+    theme::Preset theme_preset = theme::Preset::standard;
     bool listener_restart_pending = false;
 };
 
@@ -711,10 +720,19 @@ void PanelDatabase::save_session_expiry_days(int days)
     impl_->session_expiry_days = days;
 }
 
+theme::Preset PanelDatabase::theme_preset() const
+{
+    std::lock_guard lock(impl_->write_mutex);
+    return impl_->theme_preset;
+}
+
 void PanelDatabase::save_theme(theme::Preset preset)
 {
-    const Json value = theme::preset_key(preset);
-    impl_->save_fields({{"theme", value}});
+    const auto lock = impl_->lock_write();
+    auto current = impl_->read_existing();
+    current["theme"] = theme::preset_key(preset);
+    impl_->save(current);
+    impl_->theme_preset = preset;
 }
 
 void PanelDatabase::save_donation(std::string_view answer, std::string_view answered_at)
@@ -790,10 +808,6 @@ Json PanelDatabase::capture_panel_backup() const
             tls[key] = *field;
         }
     }
-    const auto saved_theme = saved.find("theme");
-    const auto preset = saved_theme != saved.end() && saved_theme->is_string()
-                            ? theme::parse_preset(saved_theme->get_ref<const std::string&>())
-                            : std::nullopt;
     Json donation;
     if (const auto item = saved.find("donation"); item != saved.end() && item->is_object()) {
         const auto answer = item->find("answer");
@@ -807,7 +821,7 @@ Json PanelDatabase::capture_panel_backup() const
             {"listen", {{"host", listen.at("host")}, {"port", listen.at("port")}}},
             {"tls", std::move(tls)},
             {"session_expiry_days", saved.value("session_expiry_days", default_session_expiry_days)},
-            {"theme", theme::preset_key(preset.value_or(theme::Preset::standard))},
+            {"theme", theme::preset_key(read_theme_preset(saved))},
             {"donation", std::move(donation)}};
 }
 
@@ -908,6 +922,7 @@ void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& res
     impl_->save(current);
     impl_->base_path = std::move(path);
     impl_->session_expiry_days = expiry;
+    impl_->theme_preset = read_theme_preset(current);
     impl_->publish_listener();
 }
 

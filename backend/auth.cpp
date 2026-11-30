@@ -412,7 +412,9 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
             return reject(res, 413);
         }
         if (read && suffix == sign_in_route) {
-            res.set_content(sign_in_options_data(store->sign_in_options()).dump(), "application/json");
+            auto options = sign_in_options_data(store->sign_in_options());
+            options["theme"] = theme::preset_key(database->theme_preset());
+            res.set_content(options.dump(), "application/json");
             return Decision::Handled;
         }
         return Decision::Unhandled;

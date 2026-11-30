@@ -94,9 +94,9 @@ canvas with no additional asset requests.
 
 Choose **Menu → Theme** to switch between **Default**, **Light**, **Classic**,
 **Dark**, and **Darker**. The choice applies to the workspace, charts, node
-graph, scrollbars, and terminal. Wave saves the preset automatically as
-`theme` in `wave-db.json` and restores it when a browser opens the authenticated
-workspace. Open workspaces receive the saved preset automatically.
+graph, scrollbars, terminal, and both sign-in forms. Wave saves the preset
+automatically as `theme` in `wave-db.json`. New visits to sign-in load that
+preset, and open workspaces receive updates automatically.
 **High contrast** strengthens boundaries, secondary text, and keyboard focus
 for the current page with any theme.
 

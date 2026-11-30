@@ -30,6 +30,9 @@ constexpr char port_error[] = "Enter a whole number from 1 to 65535 for the pane
 constexpr char reboot_resume_label[] = "Resume WaterWall after reboot";
 constexpr char reboot_resume_help[] = "Wave resumes WaterWall after a host reboot if you left it running. "
                                       "New installations enable this setting.";
+const std::string administrator_password_help =
+    std::string(new_password_requirements) +
+    " Wave checks new passwords for common words and predictable patterns.";
 
 EM_JS(bool, panel_uses_https, (), { return location.protocol === 'https:'; });
 
@@ -207,13 +210,12 @@ void render_administrator_settings(SettingsViewState& state, AuthSession& auth)
     }
 
     edit("New password", state.new_password, needs_password ? "Required" : "Optional",
-         ImGuiInputTextFlags_Password,
-         "Wave checks new passwords for common words and predictable patterns.");
-    wrapped(new_password_requirements, Color::secondary_text);
+         ImGuiInputTextFlags_Password, administrator_password_help);
 
     ImGui::TextUnformatted("Pattern sign-in");
-    help_marker(needs_password ? "Set a password to add a fallback for this account. Wave will then lock "
-                                 "pattern sign-in after 30 consecutive failed attempts."
+    help_marker(needs_password ? "Sign in with your pattern alone. Wave allows five pattern attempts per "
+                                 "minute. Set a password to add a fallback for this account. Wave will then "
+                                 "lock pattern sign-in after 30 consecutive failed attempts."
                                : pattern_sign_in_help);
     if (pattern_locked) {
         wrapped("Pattern sign-in is locked. Use your password and set a pattern to re-enable it.",
@@ -252,7 +254,6 @@ void render_administrator_settings(SettingsViewState& state, AuthSession& auth)
 
     const bool enrolling_pattern = state.pattern_change == PatternChange::enroll;
     if (enrolling_pattern) {
-        wrapped(pattern_sign_in_help, Color::secondary_text);
         render_pattern_enrollment(state.new_pattern);
     }
 
@@ -717,8 +718,6 @@ std::string describe_settings(const SettingsViewState& state, const AuthSession&
         description += " Pattern enrollment.";
         description += ' ';
         description += state.new_pattern.description();
-        description += ' ';
-        description += pattern_sign_in_help;
     }
     const auto& tls = state.tls;
     if (bool_field(tls.source, "supported")) {
