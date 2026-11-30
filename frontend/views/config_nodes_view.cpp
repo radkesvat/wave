@@ -2024,8 +2024,8 @@ void render_version_bar(State& state, PreviewSession& session, bool narrow)
         start_preflight(state, session);
     }
     ImGui::EndDisabled();
-    if (right - ImGui::GetItemRectMax().x >= group_gap + button_width(discard_draft_title)) {
-        ImGui::SameLine(0.f, group_gap);
+    if (right - ImGui::GetItemRectMax().x >= button_space(discard_draft_title)) {
+        ImGui::SameLine();
     }
     ImGui::BeginDisabled(!can_discard_draft(state, session));
     ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::error));
