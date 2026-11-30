@@ -1,5 +1,6 @@
 #pragma once
 
+#include "host_metrics_history.h"
 #include "theme.h"
 
 #include <array>
@@ -27,6 +28,18 @@ struct StatusScale {
     double multiplier = 1;
 };
 
+struct TimelineSeries {
+    HostMetric metric;
+    const char* name;
+    theme::Color color;
+    std::string legend;
+};
+
+struct TimelineInteraction {
+    std::optional<std::int64_t> selection_ms;
+    std::string tooltip;
+};
+
 using StatusTicks = std::array<std::string, 5>;
 
 std::optional<double> status_metric(const nlohmann::json& value);
@@ -35,5 +48,9 @@ StatusTicks status_ticks(double ceiling);
 float status_axis_gutter(const StatusTicks& ticks);
 void render_status_plot(const StatusTicks& ticks, float left_gutter, StatusScale scale, float height,
                         std::initializer_list<StatusSeries> series);
+TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_gutter, StatusScale scale,
+                                           float height, const HostMetricsTimeline& timeline,
+                                           std::initializer_list<TimelineSeries> series,
+                                           std::optional<std::int64_t> selected_ms);
 
 } // namespace wave

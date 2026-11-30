@@ -1,6 +1,7 @@
 #include "auth.h"
 #include "auth_store.h"
 #include "console.h"
+#include "host_metrics_recorder.h"
 #include "local_cli.h"
 #include "panel_settings.h"
 #include "preview.h"
@@ -46,6 +47,7 @@ struct Options {
     bool check_tls = false;
     std::filesystem::path check_schematic;
     std::filesystem::path ready_file;
+    std::filesystem::path metrics_root;
 };
 
 bool parse_options(int argc, char* argv[], Options& options)
@@ -56,7 +58,8 @@ bool parse_options(int argc, char* argv[], Options& options)
             options.check_tls = true;
             continue;
         }
-        if (option != "--site-dir" && option != "--check-schematic" && option != "--ready-file") {
+        if (option != "--site-dir" && option != "--check-schematic" && option != "--ready-file" &&
+            option != "--metrics-root") {
             if (option.starts_with("--")) {
                 std::cerr << "Unknown option: " << option.substr(0, option.find('=')) << '\n';
             } else {
@@ -75,6 +78,8 @@ bool parse_options(int argc, char* argv[], Options& options)
             options.check_schematic = value;
         } else if (option == "--ready-file") {
             options.ready_file = value;
+        } else if (option == "--metrics-root") {
+            options.metrics_root = value;
         } else {
             options.site_dir = value;
         }
@@ -86,6 +91,19 @@ bool parse_options(int argc, char* argv[], Options& options)
     if (!options.ready_file.empty() && (options.check_tls || !options.check_schematic.empty())) {
         std::cerr << "--ready-file requires starting the Wave listener.\n";
         return false;
+    }
+    if (options.metrics_root.empty()) {
+        return true;
+    }
+    if (!options.metrics_root.is_absolute()) {
+        std::cerr << "--metrics-root requires an absolute path.\n";
+        return false;
+    }
+    for (const auto& component : options.metrics_root) {
+        if (component == "." || component == "..") {
+            std::cerr << "--metrics-root requires a path without '.' or '..' components.\n";
+            return false;
+        }
     }
     return true;
 }
@@ -178,7 +196,8 @@ int main(int argc, char* argv[])
     }
     Options options;
     if (!parse_options(argc, argv, options)) {
-        std::cerr << "Usage: wave-backend [--site-dir PATH] [--check-tls | --check-schematic PATH]\n"
+        std::cerr << "Usage: wave-backend [--site-dir PATH] [--metrics-root PATH] "
+                     "[--check-tls | --check-schematic PATH]\n"
                      "       wave-backend --version\n";
         return EXIT_FAILURE;
     }
@@ -268,6 +287,9 @@ int main(int argc, char* argv[])
             }
             return restart;
         };
+        const auto metrics_paths = options.metrics_root.empty()
+                                       ? wave::default_host_metrics_paths()
+                                       : wave::HostMetricsPaths{options.metrics_root / "run", options.metrics_root / "archive"};
         preview = wave::make_preview_routes(store, database, prepare_restart, [&](wave::PanelListenerRestart restart) {
             // Preview accepts one restart at a time. The main thread joins the request workers
             // before consuming the replacement listener.
@@ -283,7 +305,7 @@ int main(int argc, char* argv[])
                     next.listener->stop();
                 }
             }
-        }, !options.ready_file.empty());
+        }, !options.ready_file.empty(), metrics_paths);
         configure_workspace_routes(*server, store, database, preview);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

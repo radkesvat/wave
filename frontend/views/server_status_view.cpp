@@ -94,10 +94,8 @@ double largest_sample(const Json& samples, double peak)
     return peak;
 }
 
-StatusScale traffic_scale(const StatusSamples& samples)
+StatusScale traffic_scale(double peak)
 {
-    const double current_peak = std::max(samples.upload_now.value_or(0), samples.download_now.value_or(0));
-    const double peak = largest_sample(samples.download, largest_sample(samples.upload, current_peak));
     if (peak == 0) {
         return {"MiB/s", 0.25};
     }
@@ -106,6 +104,23 @@ StatusScale traffic_scale(const StatusSamples& samples)
     const double rate = peak * multiplier;
     const double increment = rate >= 4 ? 4 : std::pow(10.0, std::floor(std::log10(rate)));
     return {use_kib ? "KiB/s" : "MiB/s", increment * std::ceil(rate / increment), multiplier};
+}
+
+StatusScale traffic_scale(const StatusSamples& samples)
+{
+    const double current_peak = std::max(samples.upload_now.value_or(0), samples.download_now.value_or(0));
+    return traffic_scale(largest_sample(samples.download, largest_sample(samples.upload, current_peak)));
+}
+
+double largest_timeline_sample(const HostMetricsTimeline& timeline, HostMetric metric, double peak = 0)
+{
+    for (const auto& point : timeline.points) {
+        const auto& values = point.values[static_cast<std::size_t>(metric)];
+        if (values) {
+            peak = std::max(peak, values->max);
+        }
+    }
+    return peak;
 }
 
 std::string traffic_reading(std::string_view name, std::optional<double> value, StatusScale scale)
@@ -267,6 +282,29 @@ void chart_card(const char* title, ImVec2 pos, ImVec2 size, const StatusTicks& t
     ImGui::EndChild();
 }
 
+void timeline_chart_card(const char* title, ImVec2 pos, ImVec2 size, const StatusTicks& ticks,
+                         float left_gutter, StatusScale scale, const HostMetricsTimeline& timeline,
+                         HostMetricsHistoryState& history, std::initializer_list<TimelineSeries> series,
+                         std::string_view help = {})
+{
+    if (begin_card(title, pos, size, help, chart_padding)) {
+        auto interaction = render_status_timeline(
+            ticks, left_gutter, scale, std::max(minimum_plot_height, ImGui::GetContentRegionAvail().y),
+            timeline, series, history.focused_ms);
+        if (interaction.selection_ms) {
+            history.focused_ms = interaction.selection_ms;
+        }
+        if (!interaction.tooltip.empty()) {
+            history.plot_description = std::move(interaction.tooltip);
+        }
+    }
+    ImGui::EndChild();
+}
+
+constexpr std::string_view traffic_help =
+    "Upload and download combine traffic across the host interfaces visible to Wave, excluding "
+    "loopback. The chart shows transfer rates in KiB/s or MiB/s.";
+
 } // namespace
 
 bool server_status_has_columns(float content_width, float font_size)
@@ -274,16 +312,30 @@ bool server_status_has_columns(float content_width, float font_size)
     return content_width >= 2 * 320 * font_size / theme::secondary_font_size + gutter;
 }
 
-float render_server_status(const Json& server, PanelControlsState& controls, PreviewSession& session,
-                           bool stacked)
+float render_server_status(const Json& server, PanelControlsState& controls, HostMetricsHistoryState& history,
+                           PreviewSession& session, bool stacked)
 {
     const StatusSamples samples(server);
+    const bool historical =
+        host_metrics_history_supported(server) && history.range != HostMetricsHistoryState::Range::live;
+    const auto live = historical ? std::nullopt : live_host_metrics(server);
+    const HostMetricsTimeline empty_history{history.from_ms, history.to_ms, 0, {}};
+    const auto* timeline =
+        historical ? (history.history ? &*history.history : &empty_history) : (live ? &*live : nullptr);
+    history.plot_description.clear();
     constexpr StatusScale cpu_scale{"%", 100};
     const double capacity = samples.memory_capacity.value_or(0);
+    const auto memory_ceiling =
+        capacity > 0 ? capacity
+                     : largest_sample(samples.memory, std::max(1.0, samples.memory_now.value_or(0)));
     const StatusScale memory_scale{
-        "GiB", capacity > 0 ? capacity
-                            : largest_sample(samples.memory, std::max(1.0, samples.memory_now.value_or(0)))};
-    const auto network_scale = traffic_scale(samples);
+        "GiB",
+        historical ? largest_timeline_sample(*timeline, HostMetric::memory, memory_ceiling) : memory_ceiling};
+    const auto network_scale =
+        historical
+            ? traffic_scale(largest_timeline_sample(*timeline, HostMetric::upload,
+                                                    largest_timeline_sample(*timeline, HostMetric::download)))
+            : traffic_scale(samples);
     const auto cpu_ticks = status_ticks(cpu_scale.ceiling);
     const auto memory_ticks = status_ticks(memory_scale.ceiling);
     const auto traffic_ticks = status_ticks(network_scale.ceiling);
@@ -322,10 +374,20 @@ float render_server_status(const Json& server, PanelControlsState& controls, Pre
     const float controls_x = stacked ? start.x : start.x + information_width + gutter;
     const float controls_y = stacked ? info_y + info_height + gutter : info_y;
     const float traffic_y = stacked ? controls_y + controls_height + gutter : info_y;
-    chart_card("CPU", start, {left_width, cpu_height}, cpu_ticks, axis_gutter, cpu_scale,
-               {{samples.cpu, "CPU", Color::accent, samples.cpu_value()}});
-    chart_card("Memory", {right_x, memory_y}, {right_width, memory_height}, memory_ticks, axis_gutter,
-               memory_scale, {{samples.memory, "Memory", Color::info, samples.memory_value()}});
+    if (timeline) {
+        timeline_chart_card(
+            "CPU", start, {left_width, cpu_height}, cpu_ticks, axis_gutter, cpu_scale, *timeline, history,
+            {{HostMetric::cpu, "CPU", Color::accent, historical ? "CPU" : samples.cpu_value()}});
+        timeline_chart_card(
+            "Memory", {right_x, memory_y}, {right_width, memory_height}, memory_ticks, axis_gutter,
+            memory_scale, *timeline, history,
+            {{HostMetric::memory, "Memory", Color::info, historical ? "Memory" : samples.memory_value()}});
+    } else {
+        chart_card("CPU", start, {left_width, cpu_height}, cpu_ticks, axis_gutter, cpu_scale,
+                   {{samples.cpu, "CPU", Color::accent, samples.cpu_value()}});
+        chart_card("Memory", {right_x, memory_y}, {right_width, memory_height}, memory_ticks, axis_gutter,
+                   memory_scale, {{samples.memory, "Memory", Color::info, samples.memory_value()}});
+    }
     if (begin_card("Server Information", {start.x, info_y}, {information_width, info_height})) {
         draw_information(info, information);
     }
@@ -334,14 +396,24 @@ float render_server_status(const Json& server, PanelControlsState& controls, Pre
         render_panel_controls(controls, session, controls_body, !stacked);
     }
     ImGui::EndChild();
-    chart_card("Host Network", {right_x, traffic_y}, {right_width, traffic_height}, traffic_ticks,
-               axis_gutter, network_scale,
-               {{samples.upload, "Upload", Color::info,
-                 traffic_reading("Upload", samples.upload_now, network_scale)},
-                {samples.download, "Download", Color::accent,
-                 traffic_reading("Download", samples.download_now, network_scale)}},
-               "Upload and download combine traffic across the host interfaces visible to Wave, excluding "
-               "loopback. The chart shows transfer rates in KiB/s or MiB/s.");
+    if (timeline) {
+        timeline_chart_card(
+            "Host Network", {right_x, traffic_y}, {right_width, traffic_height}, traffic_ticks, axis_gutter,
+            network_scale, *timeline, history,
+            {{HostMetric::upload, "Upload", Color::info,
+              historical ? "Upload" : traffic_reading("Upload", samples.upload_now, network_scale)},
+             {HostMetric::download, "Download", Color::accent,
+              historical ? "Download" : traffic_reading("Download", samples.download_now, network_scale)}},
+            traffic_help);
+    } else {
+        chart_card("Host Network", {right_x, traffic_y}, {right_width, traffic_height}, traffic_ticks,
+                   axis_gutter, network_scale,
+                   {{samples.upload, "Upload", Color::info,
+                     traffic_reading("Upload", samples.upload_now, network_scale)},
+                    {samples.download, "Download", Color::accent,
+                     traffic_reading("Download", samples.download_now, network_scale)}},
+                   traffic_help);
+    }
     return traffic_y + traffic_height - start.y;
 }
 

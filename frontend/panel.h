@@ -6,6 +6,7 @@
 #include "views/config_workspace_view.h"
 #include "views/console_view.h"
 #include "views/entry_view.h"
+#include "views/host_metrics_history.h"
 #include "views/logs_view.h"
 #include "views/panel_controls_view.h"
 #include "views/settings_view.h"
@@ -63,6 +64,7 @@ struct PanelState {
     CanvasViewport console{};
     CanvasViewport config_nav_scroll_bounds{};
     PanelControlsState panel_controls;
+    HostMetricsHistoryState host_metrics;
     float stacked_server_status_height = 0;
     bool navigation_open = true;
     bool menu_open = false;

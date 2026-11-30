@@ -19,7 +19,10 @@ as a root systemd service.
    among `/opt/wave`, `/opt/wave2`, `/opt/wave3`, and so on. A custom absolute
    path must have an existing parent on persistent storage outside other Wave
    installations. Choose a root-owned directory tree, such as `/opt`, that
-   only root can write. The installer uses `sudo` when run as a regular user.
+   only root can write. The installer reserves `/var/lib/wave/metrics/` and
+   `/run/wave/` for the shared recorder, so paths that overlap these
+   directories are unavailable for new installations. The installer uses
+   `sudo` when run as a regular user.
 3. Choose a port. The installer suggests the first available port
    starting at `2045`. Each running instance needs its own port.
 4. Start Wave when prompted, then open the complete setup URL from your browser.
@@ -51,6 +54,29 @@ to have Wave start the last launched configuration on a new host boot. Use
 **Stop core** before planned maintenance if WaterWall should stay stopped
 afterward. The same panel shows whether WaterWall resumed or why the attempt
 failed. [WaterWall lifecycle and reboot resume](building.md#panel-controls-and-versioning)
+
+Installed Wave instances on the host share the Server Status history in
+`/var/lib/wave/metrics/`. One backend holds the recorder lock in
+`/run/wave/metrics.lock` and samples every 500 ms. A backend checks the lock
+at startup, including after an update, and retries every five minutes while
+another backend owns it. Wave appends one JSON object per reading to files
+named by UTC date. The panel serves the last 30 days, and the recorder
+removes daily files once they are entirely outside that range. Stopping or
+uninstalling an instance leaves the shared history in place. If no backend
+is recording, the charts show the gap when collection resumes.
+[Server Status graphs](building.md#server-status-history)
+
+If an older installation contains either shared directory, Wave keeps Live
+readings available and pauses history recording. The manager refuses to
+update, revert, or uninstall that instance while shared metrics files are
+inside it. To move the installation, export a workspace backup and stop all
+Wave backends. Move the dated `.ndjson` and `.minutes.ndjson` files to a
+private root-owned directory outside the installation. Move `metrics.lock`,
+`latest.json`, and `.latest.tmp` aside if they exist inside the installation.
+Wave recreates these runtime files. After uninstalling the old instance,
+put the dated files back under `/var/lib/wave/metrics/`, install in a
+directory such as `/opt/wave`, and restore the workspace before starting
+WaterWall.
 
 The installer also accepts flags for automated or offline use. Download the
 release's `install.sh`, `SHA256SUMS`, and the ZIP for your architecture to the

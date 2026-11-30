@@ -89,6 +89,7 @@ add_executable(wave
     views/donation_face.cpp
     views/panel_controls_view.cpp
     views/entry_view.cpp
+    views/host_metrics_history.cpp
     views/logs_view.cpp
     views/server_status_plot.cpp
     views/server_status_view.cpp

@@ -104,7 +104,8 @@ Access route_access(std::string_view route, std::string_view method, bool bootst
     if (std::ranges::find(websocket_routes, route) != std::end(websocket_routes)) {
         return Access::websocket;
     }
-    return route == "/api/session" || route == backup_download_route || route == workspace_http_route
+    return route == "/api/session" || route == backup_download_route || route == workspace_http_route ||
+                   route == metrics_history_route
                ? Access::authenticated
                : Access::missing;
 }

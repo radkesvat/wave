@@ -210,6 +210,7 @@ release_operation() (
         fail 'The instance database is still in use.'
         return 1
     fi
+    check_shared_metrics || return 1
     if [[ $operation == update ]]; then
         release_backup && release_install_candidate || return 1
     fi

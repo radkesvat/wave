@@ -280,6 +280,18 @@ status=$(manage "$first_name" status)
 [[ $status == *"http://127.0.0.1:$first_port/"* ]] || fail 'Status did not report the listening URL.'
 check_setup "$first_install" "$first_port"
 
+for reserved in /var/lib/wave /var/lib/wave/metrics "/run/wave/$second_name"; do
+    if message=$(bash "$assets/install.sh" --from-dir "$assets" --version "$tag" --yes \
+            --path "$reserved" --port "$first_port" --no-start 2>&1); then
+        fail "The installer accepted reserved metrics path $reserved."
+    fi
+    [[ $message == *'outside the shared Wave metrics path'* ]] || fail "$message"
+done
+if message=$(XDG_BIN_HOME=/run/wave install_wave "$assets" "$second_name" "$first_port" --no-start 2>&1); then
+    fail 'The installer allowed an installed command inside the shared metrics directory.'
+fi
+[[ $message == *'outside the shared Wave metrics path'* ]] || fail "$message"
+
 if install_wave "$assets" "$first_name/$second_name" "$second_port" --no-start; then
     fail 'The installer allowed one Wave instance inside another.'
 fi

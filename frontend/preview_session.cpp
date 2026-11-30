@@ -84,6 +84,50 @@ EM_JS(void, cancel_workspace_http, (), {
     request?.abort();
 });
 
+EM_JS_DEPS(request_metrics_history_http, "malloc,free");
+EM_JS(void, request_metrics_history_http,
+      (PreviewSession* session, double from_ms, double to_ms, int buckets, int raw_only), {
+    Module['metricsHistoryRequest']?.abort();
+    const controller = new AbortController();
+    Module['metricsHistoryRequest'] = controller;
+    const params = new URLSearchParams({ from_ms, to_ms, buckets });
+    if (raw_only) params.set('raw', '1');
+    const deadline = setTimeout(() => controller.abort(), 15000);
+    (async () => {
+        let status = 0;
+        let bytes;
+        try {
+            const response = await fetch(Module['basePath'] + '/metrics/history?' + params, {
+                mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+                signal: controller.signal,
+            });
+            status = response.status;
+            const limit = 2 * 1024 * 1024;
+            if (Number(response.headers.get('Content-Length')) <= limit) {
+                const body = await response.arrayBuffer();
+                if (body.byteLength <= limit) bytes = new Uint8Array(body);
+            }
+        } catch {} finally {
+            clearTimeout(deadline);
+        }
+        if (Module['metricsHistoryRequest'] !== controller) return;
+        Module['metricsHistoryRequest'] = null;
+        const data = bytes?.length ? _malloc(bytes.length) : 0;
+        if (data) HEAPU8.set(bytes, data);
+        try {
+            Module['_wave_metrics_history_reply'](session, status, data, data ? bytes.length : 0);
+        } finally {
+            _free(data);
+        }
+    })();
+});
+
+EM_JS(void, cancel_metrics_history_http, (), {
+    const request = Module['metricsHistoryRequest'];
+    Module['metricsHistoryRequest'] = null;
+    request?.abort();
+});
+
 EM_JS(void, reload_workspace_session, (), {
     if (!Module['panelLocationPending']()) location.reload();
 });
@@ -104,8 +148,37 @@ bool valid_snapshot(const Json& data)
 
 void PreviewSession::start_for_sign_in(std::string_view session_id)
 {
+    cancel_metrics_history();
     sign_in_id_ = session_id;
     start();
+}
+
+bool PreviewSession::request_metrics_history(std::int64_t from_ms, std::int64_t to_ms, int buckets,
+                                             bool raw_only)
+{
+    if (!ready() || sign_in_id_.empty()) {
+        return false;
+    }
+    metrics_history_reply_.reset();
+    request_metrics_history_http(this, static_cast<double>(from_ms), static_cast<double>(to_ms), buckets,
+                                 raw_only);
+    return true;
+}
+
+void PreviewSession::receive_metrics_history(int status, std::string_view payload)
+{
+    metrics_history_reply_ = MetricsHistoryReply{status, std::string(payload)};
+}
+
+std::optional<MetricsHistoryReply> PreviewSession::take_metrics_history_reply()
+{
+    return std::exchange(metrics_history_reply_, std::nullopt);
+}
+
+void PreviewSession::cancel_metrics_history()
+{
+    cancel_metrics_history_http();
+    metrics_history_reply_.reset();
 }
 
 void PreviewSession::start(bool keep_snapshot)
@@ -635,4 +708,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_workspace_http_reply(wave::PreviewSess
                                                              const char* payload, std::size_t length)
 {
     session->receive_http(status, payload ? std::string_view(payload, length) : std::string_view{});
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void wave_metrics_history_reply(wave::PreviewSession* session, int status,
+                                                                const char* payload, std::size_t length)
+{
+    session->receive_metrics_history(status,
+                                     payload ? std::string_view(payload, length) : std::string_view{});
 }

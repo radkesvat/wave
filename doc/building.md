@@ -212,6 +212,13 @@ to `127.0.0.1`. Wave uses HTTP when TLS is disabled in the database.
 ./build/backend-release/wave-backend
 ```
 
+Unprivileged backends that use the same state directory share the archive in
+`$XDG_STATE_HOME/wave/metrics/` and the recorder lock and live snapshot in
+`$XDG_STATE_HOME/wave/run/`. When `XDG_STATE_HOME` is unset or relative, Wave
+uses `~/.local/state/`. Pass `--metrics-root /absolute/path` to use a separate
+`run/` and `archive/` for local testing. Use an absolute path without `.` or
+`..` components.
+
 The Logs pane shows panel activity alongside WaterWall's Core, DNS, Network,
 and Internal messages. The five source checkboxes control what appears in the
 list and what **Copy** includes. The pane also provides search and auto-scroll.
@@ -352,9 +359,13 @@ enabled. The reply includes the new address in `result.https_url`. When
 disabling, the backend retains the saved paths. The legacy `apply_settings`
 action still updates the sample values used by preview backups.
 
+#### Server Status history
+
 Wave samples Linux CPU, RAM, and network counters twice per second,
-including when browsers are disconnected. CPU shows aggregate busy time
-since the previous reading on a 0–100% scale. Memory shows
+including when browsers are disconnected. One running Wave backend records
+the host's samples. Other installed instances on the same host read the
+shared history. CPU shows aggregate busy time since the previous reading on
+a 0–100% scale. Memory shows
 `MemTotal - MemAvailable` against total usable RAM in GiB. Host Network uses
 receive and transmit byte counters from non-loopback interfaces visible to
 Wave. It calculates rates from counter changes on matching interfaces over
@@ -364,9 +375,34 @@ decimal GB. Stacked virtual interfaces can count traffic on more than one link.
 [Linux procfs](https://docs.kernel.org/filesystems/proc.html), [Linux interface statistics](https://docs.kernel.org/networking/statistics.html)
 
 CPU and network rates become available after the first sampling interval.
-Unavailable readings appear as gaps after a chart has data. The charts keep
-up to 19 samples in memory and draw the latest one at **Now**. Hover over
-a plot for its sample values. History starts fresh when Wave restarts.
+The **Live** charts show up to 19 recent samples. Select **24h**, **7d**,
+**30d**, or **Custom** above the charts to see a date range. Wave records
+UTC timestamps and displays them in the browser's local time zone.
+Long ranges show averages and min/max ranges. Use **Inspect samples** to
+see individual half-second readings around a point. Missing readings and
+interruptions in recording leave gaps in the charts.
+
+The date fields show local time with its UTC offset. When editing a time that
+occurs twice during a daylight-saving fall-back, include the offset for the
+occurrence you want. For example, `2026-11-01 01:05:00 -04:00` and
+`2026-11-01 01:05:00 -05:00` select times an hour apart in New York.
+
+If Wave cannot use the recorder lock or read a fresh shared snapshot, it
+samples locally for the **Live** charts and reports history recording as
+paused. A follower returns to the shared readings when a fresh snapshot is
+available again.
+
+The authenticated `GET /panel/metrics/history` endpoint serves history
+separately from the live workspace. Pass `from_ms` and `to_ms` as UTC
+Unix milliseconds. The start is inclusive and the end is exclusive.
+Requests cover up to 30 days. The optional `buckets` parameter defaults to
+720 and accepts values from 1 through 1200. Short ranges return the
+original samples when they fit. Longer ranges return bounded summaries
+with sample counts, timestamp bounds, and continuity information.
+Pass `raw=1` for individual samples only, with a range of up to 10 minutes.
+For raw requests, `buckets` is the maximum number of samples in the reply.
+If the range exceeds that count, Wave returns HTTP 422 and asks for a shorter
+range. The **Inspect samples** view requests raw data with a limit of 1200.
 
 The authenticated `/panel/ws/overview` endpoint sends one JSON text frame and closes
 the connection. It reports the same current `cpu_percent`, `memory_used_gib`,

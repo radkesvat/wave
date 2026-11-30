@@ -307,6 +307,17 @@ name_available() {
     [[ ! -e $1 && ! -L $1 && ! -e $bin_dir/$2 && ! -L $bin_dir/$2 ]] && ! command -v "$2" >/dev/null
 }
 
+check_install_metrics_path() {
+    local path shared_path
+    path=$(realpath -m -- "$1") || fail "Could not resolve $1."
+    for shared_path in /var/lib/wave/metrics /run/wave; do
+        shared_path=$(realpath -m -- "$shared_path") || fail 'Could not resolve the shared metrics paths.'
+        if [[ $path == "$shared_path" || $path == "$shared_path/"* || $shared_path == "$path/"* ]]; then
+            fail "Choose an installation and command path outside the shared Wave metrics path $shared_path."
+        fi
+    done
+}
+
 trusted_root_path() {
     local directory=$1 info owner mode
     while :; do
@@ -341,6 +352,8 @@ name=$(basename -- "$instance")
 case $name in
     wave-db.json|configs|waterwall_bin|logs|schematics) fail "The name $name is reserved by Wave." ;;
 esac
+check_install_metrics_path "$instance"
+check_install_metrics_path "${bin_dir%/}/$name"
 IFS= read -r -d '' parent < <(realpath -ez -- "$(dirname -- "$instance")") \
     || fail 'Choose an existing parent directory.'
 [[ -d $parent ]] || fail 'Choose an existing parent directory.'

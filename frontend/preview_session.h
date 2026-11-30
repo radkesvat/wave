@@ -40,6 +40,11 @@ struct PreviewReply {
     }
 };
 
+struct MetricsHistoryReply {
+    int status;
+    std::string contents;
+};
+
 class PreviewSession {
   public:
     void start_for_sign_in(std::string_view session_id);
@@ -47,6 +52,10 @@ class PreviewSession {
     void stop();
     void update();
     void receive_http(int status, std::string_view payload);
+    bool request_metrics_history(std::int64_t from_ms, std::int64_t to_ms, int buckets, bool raw_only);
+    void receive_metrics_history(int status, std::string_view payload);
+    std::optional<MetricsHistoryReply> take_metrics_history_reply();
+    void cancel_metrics_history();
     std::optional<std::uint64_t> submit(nlohmann::json request, double timeout_ms = 0);
     std::optional<PreviewReply> take_reply(std::optional<std::uint64_t>& request_id);
     void abandon(std::optional<std::uint64_t>& request_id);
@@ -113,6 +122,7 @@ class PreviewSession {
     std::string sign_in_id_;
     std::string http_workspace_id_;
     std::optional<std::uint64_t> http_request_;
+    std::optional<MetricsHistoryReply> metrics_history_reply_;
     double next_http_poll_ = 0;
     bool http_fallback_ = false;
     bool schematic_changed_ = false;

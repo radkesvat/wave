@@ -38,6 +38,7 @@ const assets = {
         Buffer.alloc(4 * 1024 * 1024),
     ]),
 };
+let fixtureRoot;
 let cwd;
 let backend;
 let database;
@@ -69,7 +70,9 @@ async function readNetworkCounters() {
 
 before(async () => {
     assert.ok(sourceBackend, 'Run this test through a Wave backend CTest preset.');
-    cwd = await mkdtemp(join(tmpdir(), 'wave-backend-'));
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'wave-backend-'));
+    cwd = join(fixtureRoot, 'workspace');
+    await mkdir(cwd);
     backend = await copyBackend(sourceBackend, cwd, 'bin with spaces');
     coreFixture = await seedCore(backend, { executable: process.platform === 'linux' });
     database = join(dirname(backend), 'wave-db.json');
@@ -82,7 +85,7 @@ before(async () => {
     }
 
     if (process.platform === 'linux') countersAtStartup = await readNetworkCounters();
-    server = spawn(backend, ['--site-dir', siteDir], {
+    server = spawn(backend, ['--site-dir', siteDir, '--metrics-root', join(fixtureRoot, 'host-metrics')], {
         cwd,
         env: { ...process.env, PATH: await emptyCatalogPath(cwd) },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -113,7 +116,7 @@ after(async () => {
             await closed;
         }
     } finally {
-        if (cwd) await rm(cwd, { recursive: true, force: true });
+        if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true });
     }
 });
 
@@ -141,6 +144,13 @@ test('initializes a private database beside the executable and preserves existin
     }));
     await expectStartupFailure(['--site-dir', siteDir], /requires a username and an Argon2id password hash/, fresh);
     await assert.rejects(stat(join(cwd, 'wave-db.json')), { code: 'ENOENT' });
+});
+
+test('rejects unsupported metrics root paths before startup', async () => {
+    await expectStartupFailure(['--metrics-root', 'relative'], /--metrics-root requires an absolute path/);
+    for (const path of [`${cwd}/./metrics`, `${cwd}/metrics/../archive`]) {
+        await expectStartupFailure(['--metrics-root', path], /--metrics-root requires a path without/);
+    }
 });
 
 function websocketStatus(base, path, headers = {}) {

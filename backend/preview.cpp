@@ -8,7 +8,7 @@
 #include "core_config_name.h"
 #include "core_config_users.h"
 #include "core_settings.h"
-#include "linux_metrics.h"
+#include "host_metrics_recorder.h"
 #include "panel_base_path.h"
 #include "panel_settings.h"
 #include "panel_update.h"
@@ -62,7 +62,7 @@ using Json = nlohmann::json;
 using UtcTime = std::chrono::sys_seconds;
 using namespace std::chrono_literals;
 
-constexpr auto host_sample_interval = 500ms;
+constexpr auto workspace_update_interval = 500ms;
 constexpr auto users_roster_poll_interval = 500ms;
 constexpr auto core_startup_observation = 5s;
 constexpr auto core_update_check_interval = 24h;
@@ -561,8 +561,10 @@ struct UsersRosterPoll {
 
 class Preview {
   public:
-    Preview(std::shared_ptr<PanelDatabase> database, PreparePanelRestart prepare_restart, bool log_panel_events)
-        : database_(std::move(database)), prepare_restart_(std::move(prepare_restart)), config_files_(database_->directory()),
+    Preview(std::shared_ptr<PanelDatabase> database, PreparePanelRestart prepare_restart, bool log_panel_events,
+            HostMetricsPaths metrics_paths)
+        : host_(std::move(metrics_paths)), database_(std::move(database)), prepare_restart_(std::move(prepare_restart)),
+          config_files_(database_->directory()),
           config_users_(database_->directory()),
           core_(std::make_unique<WaterWall>(database_->directory(), waterwall_version())),
           core_logs_(database_->directory()),
@@ -591,7 +593,7 @@ class Preview {
         if (database_->claim_waterwall_install()) {
             core_->install_if_missing(waterwall_schematic());
         }
-        host_.sample(data_["server"]);
+        host_.update(data_["server"]);
         log("info", "Wave started.");
         load_core_reboot_resume(schematic_field(stored, "core_reboot_resume"));
         sync_core();
@@ -600,15 +602,15 @@ class Preview {
         }
         sampler_ = std::jthread([this](std::stop_token stop) {
             std::unique_lock lock(mutex_);
-            auto sampled_at = std::chrono::steady_clock::now();
+            auto updated_at = std::chrono::steady_clock::now();
             while (!stop.stop_requested()) {
-                timer_.wait_until(lock, stop, sampled_at + host_sample_interval, [] { return false; });
+                timer_.wait_until(lock, stop, updated_at + workspace_update_interval, [] { return false; });
                 if (stop.stop_requested() || shutting_down_) {
                     break;
                 }
-                sampled_at = std::chrono::steady_clock::now();
+                updated_at = std::chrono::steady_clock::now();
                 expire_workspace_backup();
-                host_.sample(data_["server"]);
+                host_.update(data_["server"]);
                 update_core();
                 finish_panel_update_check();
                 if (!panel_update_result_.valid() && !catalog_result_.valid() && !queued_catalog_check_) {
@@ -628,6 +630,7 @@ class Preview {
             shutting_down_ = true;
         }
         sampler_.request_stop();
+        host_.release();
     }
 
     std::string download_workspace_backup()
@@ -828,6 +831,8 @@ class Preview {
                     {"download_mib_per_second", Json(downloads.end() - count, downloads.end())}}
             .dump();
     }
+
+    HostMetricsHistoryResult metrics_history(HostMetricsRange range) const { return host_.range(range); }
 
     std::string_view workspace_id() const { return users_session_id_; }
 
@@ -3960,7 +3965,7 @@ class Preview {
     std::mutex mutex_;
     std::condition_variable_any timer_;
     std::condition_variable_any roster_timer_;
-    LinuxMetrics host_;
+    HostMetricsRecorder host_;
     std::shared_ptr<PanelDatabase> database_;
     PreparePanelRestart prepare_restart_;
     CoreConfigFiles config_files_;
@@ -4190,18 +4195,88 @@ void configure_workspace_http_routes(httplib::Server& server, const std::shared_
                     max_workspace_action_bytes);
 }
 
+std::optional<std::int64_t> metrics_parameter(const httplib::Request& request, const char* name)
+{
+    if (request.get_param_value_count(name) != 1) {
+        return std::nullopt;
+    }
+    const auto text = request.get_param_value(name);
+    std::int64_t value = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional(value) : std::nullopt;
+}
+
+void configure_metrics_history_route(httplib::Server& server, const std::shared_ptr<Preview>& preview,
+                                     const std::shared_ptr<AuthStore>& store,
+                                     const std::shared_ptr<PanelDatabase>& database)
+{
+    server.Get(panel_route(metrics_history_route), [preview, store, database](const httplib::Request& req,
+                                                                             httplib::Response& res) {
+        using namespace std::chrono;
+        const auto session = websocket_session(store, database, req);
+        if (!session()) {
+            res.status = 401;
+            return;
+        }
+        const auto from = metrics_parameter(req, "from_ms");
+        const auto to = metrics_parameter(req, "to_ms");
+        const auto buckets = req.has_param("buckets")
+                                 ? metrics_parameter(req, "buckets")
+                                 : std::optional<std::int64_t>(HostMetricsRange::default_buckets);
+        const bool raw_only = req.has_param("raw");
+        const auto max_time = ceil<milliseconds>(system_clock::now() + days{1}).time_since_epoch().count();
+        const auto max_range = duration_cast<milliseconds>(HostMetricsRange::retention).count();
+        if (!from || !to || *from < 0 || *to <= *from || *to > max_time || *to - *from > max_range ||
+            !buckets || *buckets < 1 || *buckets > static_cast<std::int64_t>(HostMetricsRange::max_buckets)) {
+            res.status = 400;
+            res.set_content(R"({"error":"Choose a valid date range of up to 30 days and 1 to 1200 buckets."})",
+                            "application/json");
+            return;
+        }
+        const auto max_raw_range = duration_cast<milliseconds>(HostMetricsRange::max_raw_duration).count();
+        if (raw_only && (metrics_parameter(req, "raw") != 1 || *to - *from > max_raw_range)) {
+            res.status = 400;
+            res.set_content(R"({"error":"Use raw=1 with a date range of up to 10 minutes."})", "application/json");
+            return;
+        }
+
+        auto history = preview->metrics_history({sys_time<milliseconds>{milliseconds{*from}},
+                                                  sys_time<milliseconds>{milliseconds{*to}},
+                                                  static_cast<std::size_t>(*buckets), raw_only});
+        if (!session()) {
+            res.status = 401;
+            return;
+        }
+        if (!history.error.empty()) {
+            res.status = 503;
+            res.set_content(R"({"error":"Wave could not read the shared metrics history."})", "application/json");
+            return;
+        }
+        if (history.raw_limit_exceeded) {
+            res.status = 422;
+            res.set_content(R"({"error":"Too many readings. Choose a shorter range to inspect individual samples."})",
+                            "application/json");
+            return;
+        }
+        res.set_content(history.data.dump(), "application/json");
+    });
+}
+
 } // namespace
 
 PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_ptr<PanelDatabase> database,
                                   PreparePanelRestart prepare_restart, RestartPanel restart_panel,
-                                  bool log_panel_events)
+                                  bool log_panel_events, HostMetricsPaths metrics_paths)
 {
-    const auto preview = std::make_shared<Preview>(database, std::move(prepare_restart), log_panel_events);
+    const auto preview = std::make_shared<Preview>(database, std::move(prepare_restart), log_panel_events,
+                                                   std::move(metrics_paths));
     return {
         [preview, store = std::move(store), database = std::move(database), restart_panel = std::move(restart_panel)](
             httplib::Server& server) {
             configure_backup_routes(server, store, preview, restart_panel);
             configure_workspace_http_routes(server, preview, store, database, restart_panel);
+            configure_metrics_history_route(server, preview, store, database);
             server.WebSocket(panel_route("/ws/overview"),
                              [preview, store, database](const httplib::Request& req, httplib::ws::WebSocket& socket) {
                                  if (!websocket_session(store, database, req)()) {

@@ -102,7 +102,7 @@ async function seedCore(backend, { executable = false, logs = [], observeShutdow
 }
 
 async function authFixture(t, webSite, {
-    encrypted = true, prepareCore = true, basePath = panelBasePath, runAs, managed = false, setupToken,
+    encrypted = true, prepareCore = true, basePath = panelBasePath, runAs, managed = false, setupToken, metricsRoot,
 } = {}) {
     assert.ok(process.env.WAVE_BACKEND, 'Set WAVE_BACKEND to a native Wave build.');
     const cwd = await mkdtemp(join(tmpdir(), 'wave-auth-test-'));
@@ -180,6 +180,7 @@ async function authFixture(t, webSite, {
     }
     const origin = encrypted ? `https://${hostname}:${port}` : `http://${bindHost}:${port}`;
     const args = ['--site-dir', siteDir];
+    if (metricsRoot !== null) args.push('--metrics-root', metricsRoot ?? join(cwd, 'host-metrics'));
     if (managed) args.push('--ready-file', ready);
 
     function lookup(_name, options, callback) {

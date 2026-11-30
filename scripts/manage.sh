@@ -75,6 +75,25 @@ with_manager_lock() (
     "$@"
 )
 
+check_shared_metrics() {
+    local archive runtime path
+    archive=$(realpath -m -- /var/lib/wave/metrics) || return 1
+    runtime=$(realpath -m -- /run/wave) || return 1
+    for path in "$archive"/????-??-??.ndjson "$archive"/????-??-??.minutes.ndjson \
+                "$runtime"/metrics.lock "$runtime"/latest.json "$runtime"/.latest.tmp; do
+        if [[ $path == "$instance_dir/"* && ( -f $path || -L $path ) ]]; then
+            fail "Shared Wave metrics at $path are inside this installation.
+Stop all Wave backends and move the shared metrics outside the installation before continuing."
+            return 1
+        fi
+    done
+}
+
+with_instance_tree_lock() {
+    check_shared_metrics || return 1
+    with_manager_lock "$@"
+}
+
 check_unit_file() {
     local marker
     if [[ ! -f $unit_file || -L $unit_file || $(stat -c '%u:%a' -- "$unit_file") != 0:644 ]] ||
@@ -327,6 +346,7 @@ uninstall_wave() {
         fail "Unmount filesystems under $instance_dir before uninstalling."
         return 1
     fi
+    check_shared_metrics || return 1
     if [[ -e $unit_file || -L $unit_file ]]; then
         check_unit_file || return 1
         rm -- "$unit_file" || return 1
@@ -355,9 +375,9 @@ menu() {
             5) show_settings ;;
             6) show_panel_logs ;;
             7) "$backend" --local-core-logs ;;
-            8) with_manager_lock uninstall_wave; [[ -d $instance_dir ]] || return 0 ;;
-            9) with_manager_lock manage_release update ;;
-            10) with_manager_lock manage_release revert ;;
+            8) with_instance_tree_lock uninstall_wave; [[ -d $instance_dir ]] || return 0 ;;
+            9) with_instance_tree_lock manage_release update ;;
+            10) with_instance_tree_lock manage_release revert ;;
             11) with_manager_lock edit_settings ;;
             0|q|Q) return 0 ;;
             *) printf 'Choose a number from the menu.\n' ;;
@@ -367,7 +387,7 @@ menu() {
 
 check_instance && read_service_unit || exit 1
 if [[ ${1:-} == update || ${1:-} == revert ]]; then
-    with_manager_lock manage_release "$@"
+    with_instance_tree_lock manage_release "$@"
     exit $?
 fi
 case $#:${1:-}:${2:-}:${3:-} in
@@ -378,7 +398,7 @@ case $#:${1:-}:${2:-}:${3:-} in
     1:edit-settings::) with_manager_lock edit_settings ;;
     2:logs:panel:|3:logs:panel:--follow) show_panel_logs "${3:-}" ;;
     2:logs:core:) "$backend" --local-core-logs ;;
-    1:uninstall::) with_manager_lock uninstall_wave ;;
+    1:uninstall::) with_instance_tree_lock uninstall_wave ;;
     1:__run-service::) run_systemd_wave ;;
     *) usage "$instance_name" >&2; exit 2 ;;
 esac

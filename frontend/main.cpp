@@ -394,6 +394,8 @@ struct Application {
                 session.abandon(panel.panel_controls.request_id);
                 session.abandon(panel.panel_controls.reboot_resume_request);
                 panel.panel_controls = {};
+                session.cancel_metrics_history();
+                panel.host_metrics = {};
                 wave::clear_workspace_backup_request();
                 panel.settings = {};
                 theme_choice.reset();

@@ -874,8 +874,10 @@ void render_view(PanelState& state, PreviewSession& session, bool narrow, bool s
             ImGui::EndDisabled();
             ImGui::Spacing();
         }
+        render_host_metrics_history(state.host_metrics, session, server, stacked_status);
         const float banner_height = ImGui::GetCursorScreenPos().y - start;
-        const float height = render_server_status(server, state.panel_controls, session, stacked_status);
+        const float height =
+            render_server_status(server, state.panel_controls, state.host_metrics, session, stacked_status);
         if (narrow && stacked_status) {
             state.stacked_server_status_height = banner_height + height + 2 * theme::window_padding.y;
         }
@@ -1108,6 +1110,10 @@ std::string describe_workspace_page(const PanelState& state, const PreviewSessio
     }
     if (state.page == PanelPage::server) {
         result += ' ' + describe_server_status(session.data()["server"]);
+        if (const auto history = describe_host_metrics_history(state.host_metrics, session.data()["server"]);
+            !history.empty()) {
+            result += ' ' + history;
+        }
     }
     if (has_server || controls_dialog) {
         result += ' ' + describe_panel_controls(state.panel_controls, session, has_server);

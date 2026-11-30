@@ -188,6 +188,250 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
     }
 });
 
+async function metricsRangeButton(page, x) {
+    await page.mouse.move(0, 0);
+    await settleCanvas(page);
+    const [row] = await verticalRuns(page, 203, 61, 140, [69, 64, 79], 16);
+    assert.ok(row, 'Expected the metrics range toolbar.');
+    await click(page, x, (row[0] + row[1]) / 2);
+}
+
+async function metricsRangeDialogBounds(page) {
+    const [outline] = await verticalRuns(page, (desktop.width - 510) / 2, 230, 570, [138, 132, 149], 100);
+    assert.ok(outline, 'Expected the date range dialog border.');
+    return outline;
+}
+
+async function metricsRangeInputs(page) {
+    const [top, bottom] = await metricsRangeDialogBounds(page);
+    const rows = await verticalRuns(page, 745, top + 20, bottom - 40, [13, 11, 14], 18);
+    assert.equal(rows.length, 2, 'The range dialog has two date fields.');
+    return rows.map(([first, last]) => (first + last) / 2);
+}
+
+async function submitMetricsRange(page) {
+    const [, bottom] = await metricsRangeDialogBounds(page);
+    await click(page, 840, bottom - 25);
+}
+
+test('views dated host metrics and inspects a raw range using local date inputs', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, timezoneId: 'America/New_York' });
+    const now = Date.UTC(2026, 1, 1, 12);
+    const day = 24 * 60 * 60 * 1000;
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 1500, now - 1000, now - 500],
+        history_breaks: [true, false, false],
+    });
+    await mockPreview(page, data);
+    const calls = [];
+    const events = new EventEmitter();
+    const endpoint = new URL('metrics/history', workspace.url).pathname;
+    await page.route(url => url.pathname === endpoint, route => {
+        calls.push(route);
+        events.emit('history');
+    });
+    async function historyCall(index, expected) {
+        const signal = AbortSignal.timeout(timeout);
+        while (index >= calls.length) await once(events, 'history', { signal });
+        const route = calls[index];
+        const request = route.request();
+        assert.equal(request.method(), 'GET');
+        assert.deepEqual(Object.fromEntries(new URL(request.url()).searchParams),
+            Object.fromEntries(Object.entries(expected).map(([key, value]) => [key, String(value)])));
+        return route;
+    }
+    const point = (start_ms, end_ms, count, continuous) => ({
+        start_ms, end_ms, count, continuous, break_before: true,
+        cpu_percent: { min: count === 1 ? 25 : 10, max: count === 1 ? 25 : 40, avg: 25, count },
+        memory_used_gib: null, upload_rate: null, download_rate: null,
+    });
+
+    try {
+        await page.goto(workspace.url);
+        await status(page, /Metrics range: Live\./);
+        assert.equal(calls.length, 0);
+        await metricsRangeButton(page, 365);
+        const month = { from_ms: now - 30 * day, to_ms: now, buckets: 720 };
+        const historical = await historyCall(0, month);
+        await status(page, /Metrics range: 30d\..*Loading metrics history\./);
+        const first = month.from_ms + day;
+        const beforeGap = month.from_ms + 15 * day;
+        const afterGap = beforeGap + 9 * 60 * 60 * 1000;
+        const last = month.to_ms - day;
+        await historical.fulfill({ json: {
+            from_ms: month.from_ms, to_ms: month.to_ms, resolution_ms: 60 * 60 * 1000,
+            points: [point(first, first + 2000, 4, false), point(beforeGap - 500, beforeGap, 2, true),
+                point(afterGap, afterGap + 500, 2, true), point(last, last + 500, 2, true)],
+        } });
+        await status(page, /Metrics range: 30d\..*Jan 02 07:00 to Feb 01 07:00 \(local time\).*Lines show means, shaded bands show minima and maxima, and breaks show missing data/);
+        await page.mouse.move(272, 264);
+        await status(page, /This interval contains gaps in recording\. CPU mean 25%\. Min 10%\. Max 40%\./);
+        await page.mouse.move(400, 240);
+        await status(page, /No samples were recorded here\./);
+        assert.deepEqual(await horizontalRuns(page, 266, 300, 655, [243, 129, 74], 12), [],
+            'The chart does not draw a line across a recorded gap.');
+
+        const gapX = 482;
+        await page.mouse.move(gapX, 240);
+        await status(page, /2026-01-17 11:.*No samples were recorded here\./);
+        await click(page, gapX, 240);
+        await page.mouse.move(0, 0);
+        await settleCanvas(page);
+        assert.deepEqual(await horizontalRuns(page, 240, 475, 490, [81, 165, 246]), [[gapX, gapX + 1]],
+            'The selected time stays in the narrow gap between recorded points.');
+
+        await click(page, 272, 264);
+        await metricsRangeButton(page, 522);
+        await status(page, /Inspect samples\. From \(local time\)\. To \(local time\)/);
+        await submitMetricsRange(page);
+        const selected = first + 1000;
+        const inspect = { from_ms: selected - 5 * 60 * 1000, to_ms: selected + 5 * 60 * 1000, buckets: 1200, raw: 1 };
+        const raw = await historyCall(1, inspect);
+        await raw.fulfill({ json: {
+            from_ms: inspect.from_ms, to_ms: inspect.to_ms, resolution_ms: 500,
+            points: [point(selected, selected, 1, true)],
+        } });
+        await status(page, /Metrics range: Raw samples\..*Points show recorded samples\. Breaks show missing data/);
+
+        await metricsRangeButton(page, 425);
+        await status(page, /Custom metrics range\. From \(local time\)\. To \(local time\)/);
+        const fields = await metricsRangeInputs(page);
+        await replaceText(page, 650, fields[0], 'invalid');
+        await submitMetricsRange(page);
+        await status(page, /Enter a valid local date and time for each field/);
+        assert.equal(calls.length, 2, 'Invalid dates are not sent to Wave.');
+        const corrected = await metricsRangeInputs(page);
+        await replaceText(page, 650, corrected[0], '2026-01-21 08:15');
+        await replaceText(page, 650, corrected[1], '2026-01-21 08:20');
+        await submitMetricsRange(page);
+        const custom = { from_ms: Date.UTC(2026, 0, 21, 13, 15), to_ms: Date.UTC(2026, 0, 21, 13, 20), buckets: 720 };
+        const dated = await historyCall(2, custom);
+        await dated.fulfill({ json: { from_ms: custom.from_ms, to_ms: custom.to_ms, resolution_ms: 500, points: [] } });
+        await status(page, /Metrics range: Custom\..*Jan 21 08:15 to Jan 21 08:20 \(local time\).*No metrics were recorded in this range/);
+
+        await metricsRangeButton(page, 221);
+        await status(page, /Metrics range: Live\./);
+        assert.equal(calls.length, 3, 'Returning to Live does not request the archive.');
+    } finally {
+        await page.close();
+    }
+});
+
+test('round-trips metrics history across the repeated local hour and rejects skipped times', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, timezoneId: 'America/New_York' });
+    const now = Date.UTC(2026, 10, 1, 6, 5, 0, 789);
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 500],
+        history_breaks: [true],
+    });
+    await mockPreview(page, data);
+    const queries = [];
+    const endpoint = new URL('metrics/history', workspace.url).pathname;
+    await page.route(url => url.pathname === endpoint, route => {
+        const query = Object.fromEntries([...new URL(route.request().url()).searchParams]
+            .map(([name, value]) => [name, Number(value)]));
+        queries.push(query);
+        if (query.raw === 1) {
+            return route.fulfill({ status: 422, json: {
+                error: 'Too many readings. Choose a shorter range to inspect individual samples.',
+            } });
+        }
+        return route.fulfill({ json: {
+            from_ms: query.from_ms, to_ms: query.to_ms, resolution_ms: 500, points: [],
+        } });
+    });
+
+    try {
+        await page.goto(workspace.url);
+        await status(page, /Metrics range: Live\./);
+        await metricsRangeButton(page, 365);
+        await status(page, /Metrics range: 30d\..*No metrics were recorded in this range/);
+        const presetEnd = queries[0].to_ms;
+        assert.notEqual(presetEnd % 1000, 0, 'The preset ends on a fractional second.');
+        await metricsRangeButton(page, 522);
+        await status(page, /Inspect samples\. From \(local time\)\. To \(local time\)/);
+        await submitMetricsRange(page);
+        await status(page, /Metrics range: Raw samples\..*Nov 01 01:55 -04:00 to Nov 01 01:05 -05:00.*Choose a shorter range/);
+        assert.deepEqual(queries[1], { from_ms: presetEnd - 10 * 60 * 1000, to_ms: presetEnd, buckets: 1200, raw: 1 });
+
+        await metricsRangeButton(page, 425);
+        await status(page, /Custom metrics range\. From \(local time\)\. To \(local time\)/);
+        const fields = await metricsRangeInputs(page);
+        await replaceText(page, 650, fields[0], '2026-11-01 01:02');
+        await replaceText(page, 650, fields[1], '2026-11-01 01:02 -05:00');
+        await submitMetricsRange(page);
+        await status(page, /This local time occurs twice\. Add -04:00 or -05:00 after the time\./);
+        assert.equal(queries.length, 2, 'Ambiguous local times require a UTC offset.');
+
+        const corrected = await metricsRangeInputs(page);
+        await replaceText(page, 650, corrected[0], '2026-11-01 01:02 -04:00');
+        await submitMetricsRange(page);
+        await status(page, /Metrics range: Custom\..*No metrics were recorded in this range/);
+        assert.deepEqual(queries[2], {
+            from_ms: Date.UTC(2026, 10, 1, 5, 2), to_ms: Date.UTC(2026, 10, 1, 6, 2), buckets: 720,
+        });
+
+        await metricsRangeButton(page, 425);
+        await status(page, /Custom metrics range\. From \(local time\)\. To \(local time\)/);
+        const skipped = await metricsRangeInputs(page);
+        await replaceText(page, 650, skipped[0], '2026-03-08 02:15 -05:00');
+        await replaceText(page, 650, skipped[1], '2026-03-08 03:20 -04:00');
+        await submitMetricsRange(page);
+        await status(page, /Enter a valid local date and time for each field/);
+        assert.equal(queries.length, 3, 'A UTC offset cannot make a skipped local time valid.');
+    } finally {
+        await page.close();
+    }
+});
+
+test('opens history controls on a narrow touchscreen and retries an archive error', async () => {
+    const page = await workspace.browser.newPage({ viewport: portrait, hasTouch: true, isMobile: true });
+    const now = Date.UTC(2026, 1, 1, 12);
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 1500, now - 1000, now - 500],
+        history_breaks: [true, false, false],
+    });
+    await mockPreview(page, data);
+    const queries = [];
+    const endpoint = new URL('metrics/history', workspace.url).pathname;
+    await page.route(url => url.pathname === endpoint, route => {
+        const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+        queries.push(query);
+        if (queries.length === 1) {
+            return route.fulfill({ status: 503, json: { error: 'The shared archive is unavailable.' } });
+        }
+        return route.fulfill({ json: {
+            from_ms: Number(query.from_ms), to_ms: Number(query.to_ms), resolution_ms: 500, points: [],
+        } });
+    });
+    try {
+        await page.goto(workspace.url);
+        await status(page, /Metrics range: Live\./);
+        await page.touchscreen.tap(133, 308);
+        await status(page, /Metrics range: 7d\..*The shared archive is unavailable\./);
+        await page.touchscreen.tap(185, 357);
+        await status(page, /Metrics range: 7d\..*No metrics were recorded in this range\./);
+        const week = { from_ms: String(now - 7 * 24 * 60 * 60 * 1000), to_ms: String(now), buckets: '720' };
+        assert.deepEqual(queries, [week, week]);
+        await page.touchscreen.tap(75, 357);
+        await status(page, /Inspect samples\. From \(local time\)\. To \(local time\)/);
+    } finally {
+        await page.close();
+    }
+});
+
 for (const [reason, corrupt] of [
     ['the declared length exceeds the limit', frame => {
         frame.writeUInt32BE(16 * 1024 * 1024 + 1);

@@ -16,7 +16,6 @@ using Json = nlohmann::json;
 constexpr double kib_per_gib = 1024.0 * 1024.0;
 constexpr double bytes_per_mib = 1024.0 * 1024.0;
 constexpr double bytes_per_gib = bytes_per_mib * 1024.0;
-constexpr std::size_t history_capacity = 19;
 
 template <typename T> Json value_or_null(std::optional<T> reading)
 {
@@ -31,23 +30,6 @@ template <std::size_t N> bool read_counters(std::istream& fields, std::array<std
         }
     }
     return true;
-}
-
-void record(Json& server, const char* value_key, const char* history_key, std::optional<double> reading)
-{
-    auto value = value_or_null(reading);
-    server[value_key] = value;
-    auto& history = server[history_key];
-    if (history.is_null()) {
-        history = Json::array();
-    }
-    // Start with measured values. Once a series has data, preserve gaps in time.
-    if (reading || !history.empty()) {
-        if (history.size() == history_capacity) {
-            history.erase(history.begin());
-        }
-        history.push_back(std::move(value));
-    }
 }
 
 void sample_memory(Json& server)
@@ -76,7 +58,7 @@ void sample_memory(Json& server)
         }
     }
     server["memory_total_gib"] = value_or_null(capacity);
-    record(server, "memory_used_gib", "memory_history", used);
+    server["memory_used_gib"] = value_or_null(used);
 }
 
 std::optional<std::uint64_t> uptime_minutes()
@@ -144,7 +126,7 @@ void LinuxMetrics::sample_cpu(Json& server)
         }
     }
     previous_cpu_ = current;
-    record(server, "cpu_percent", "cpu_history", percent);
+    server["cpu_percent"] = value_or_null(percent);
 }
 
 std::optional<LinuxMetrics::Interfaces> LinuxMetrics::read_interfaces()
@@ -215,10 +197,8 @@ void LinuxMetrics::sample_network(Json& server)
     server["download_total"] = interfaces ? Json(received_total / bytes_per_gib) : Json();
     const double denominator = elapsed * bytes_per_mib;
     const bool have_rate = have_delta && denominator > 0;
-    record(server, "upload_rate", "upload_history",
-           have_rate ? std::optional(sent_delta / denominator) : std::nullopt);
-    record(server, "download_rate", "download_history",
-           have_rate ? std::optional(received_delta / denominator) : std::nullopt);
+    server["upload_rate"] = have_rate ? Json(sent_delta / denominator) : Json();
+    server["download_rate"] = have_rate ? Json(received_delta / denominator) : Json();
     previous_interfaces_ = std::move(interfaces);
     previous_network_time_ = now;
 }

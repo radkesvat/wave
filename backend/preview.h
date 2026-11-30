@@ -13,6 +13,7 @@ namespace wave {
 
 class AuthStore;
 class PanelDatabase;
+struct HostMetricsPaths;
 
 struct ClosePanelListener {
     void operator()(httplib::Server* listener) const noexcept;
@@ -36,6 +37,6 @@ struct PreviewRoutes {
 
 PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_ptr<PanelDatabase> database,
                                   PreparePanelRestart prepare_restart, RestartPanel restart_panel,
-                                  bool log_panel_events);
+                                  bool log_panel_events, HostMetricsPaths metrics_paths);
 
 } // namespace wave
