@@ -1,0 +1,313 @@
+const assert = require('node:assert/strict');
+const { readFile, unlink, writeFile } = require('node:fs/promises');
+const { dirname, join } = require('node:path');
+const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
+const { isDeepStrictEqual } = require('node:util');
+const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, seedCore, timeout } =
+    require('./auth_fixture.cjs');
+
+const previousBoot = '00000000-0000-4000-8000-000000000001';
+const linuxOnly = { skip: process.platform !== 'linux' };
+const sink = { name: 'Original sink', type: 'BlackHole' };
+
+async function waitForLaunch(file, previousPid) {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+        try {
+            const launch = JSON.parse(await readFile(file, 'utf8'));
+            if (launch.pid !== previousPid) return launch;
+        } catch (error) {
+            if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+        }
+        assert.ok(Date.now() < deadline, 'Expected a WaterWall process launch.');
+        await delay(25);
+    }
+}
+
+async function rebootFixture(t) {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    const core = await seedCore(fixture.backend, { executable: true, observeShutdown: true });
+    const currentBoot = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
+    assert.notEqual(currentBoot, previousBoot);
+    let client;
+    let observer;
+
+    const coreState = frame => frame.data.server.core;
+    async function startWave(setup = false) {
+        await fixture.start();
+        const session = await fixtureSession(fixture, { setup });
+        client = await openPreview(t, fixture.origin, session);
+        observer = await openPreview(t, fixture.origin, session);
+        return observer.initial.server.core;
+    }
+    const initial = await startWave(true);
+    const send = (action, fields) => requestPreview(client.socket, action, fields);
+    async function launchRecord() {
+        return JSON.parse(await readFile(fixture.database, 'utf8')).core_reboot_resume?.launch;
+    }
+    async function perform(action, fields) {
+        const reply = await send(action, fields);
+        assert.equal(reply.ok, true, reply.feedback);
+        return reply;
+    }
+    function watch(predicate) {
+        return nextPreviewSnapshot(observer.socket, frame => predicate(coreState(frame)), 15_000).then(coreState);
+    }
+    function bootOutcome(state) {
+        const finished = core => ['resumed', 'failed', 'kept_stopped'].includes(core.reboot_resume.status);
+        return finished(state) ? state : watch(finished);
+    }
+    async function restartWave({ coldBoot = false, crash = false, beforeStart } = {}) {
+        const stopped = await fixture.stop(crash ? 'SIGKILL' : 'SIGTERM');
+        assert.deepEqual(stopped, crash ? [null, 'SIGKILL'] : [0, null], fixture.stderr);
+        await beforeStart?.();
+        if (coldBoot) {
+            const data = JSON.parse(await readFile(fixture.database, 'utf8'));
+            // Only replace the previous boot marker, so startup still uses the real Linux detector.
+            data.core_reboot_resume.boot_id = previousBoot;
+            await writeFile(fixture.database, JSON.stringify(data));
+        }
+        return startWave();
+    }
+    async function createConfig(name, enabled = true) {
+        const created = coreState(await perform('create_core_config', { name }));
+        const { id } = created.configs.find(row => row.name === name);
+        const { result: { config, revision } } = await perform('get_core_config', { id });
+        await perform('save_core_config', { id, config: { ...config, nodes: [sink] }, revision });
+        if (enabled) await perform('set_core_config_enabled', { id, enabled });
+        return id;
+    }
+    async function startCore(previousPid) {
+        const running = watch(state => state.state === 'running');
+        await perform('start_core');
+        await running;
+        const launched = await waitForLaunch(core.processFile, previousPid);
+        const { configs, ...settings } = launched.settings;
+        const deadline = Date.now() + 15_000;
+        for (;;) {
+            const record = await launchRecord();
+            if (record && isDeepStrictEqual(record.settings, settings) &&
+                isDeepStrictEqual(record.configs.map(config => `configs/${config.name}/config.json`), configs)) {
+                return launched;
+            }
+            assert.ok(Date.now() < deadline, 'Expected Wave to remember the healthy WaterWall launch.');
+            await delay(50);
+        }
+    }
+    async function stopCore() {
+        const stopped = watch(state => state.state === 'stopped');
+        await perform('stop_core');
+        await stopped;
+    }
+    async function setResume(enabled) {
+        const reply = await perform('set_core_reboot_resume', { enabled });
+        assert.equal(coreState(reply).reboot_resume.enabled, enabled);
+    }
+    async function assertKeptStopped(lastLaunch) {
+        await delay(650);
+        assert.equal(coreState(await perform('refresh')).state, 'stopped');
+        assert.deepEqual(JSON.parse(await readFile(core.processFile, 'utf8')), lastLaunch);
+    }
+    const getConfig = async id => (await perform('get_core_config', { id })).result;
+    const file = name => join(core.configDir, name, 'config.json');
+    return { core, initial, fixture, file, getConfig, perform, createConfig, startCore, stopCore,
+        restartWave, assertKeptStopped, setResume, bootOutcome, watch, send, launchRecord };
+}
+
+test('resumes the last launch on a different boot after opting in while running', linuxOnly, async t => {
+    const wave = await rebootFixture(t);
+    const gateway = await wave.createConfig('Gateway');
+    const monitor = await wave.createConfig('Monitor');
+    const staged = await wave.createConfig('Staged config', false);
+    const effective = { misc: { workers: 2 } };
+    const stagedSettings = { misc: { workers: 3 } };
+    await wave.perform('apply_core_settings', { settings: effective });
+    const prior = await wave.startCore();
+    const saved = await wave.getConfig(gateway);
+    const draft = { ...saved.config, nodes: [...saved.config.nodes, { name: 'Draft sink', type: 'BlackHole' }] };
+    await wave.perform('save_core_config_draft', {
+        id: gateway, config: draft, base_revision: saved.revision, revision: null,
+    });
+    await wave.perform('apply_core_settings', { settings: stagedSettings });
+    await wave.perform('set_core_config_enabled', { id: staged, enabled: true });
+    await wave.setResume(true);
+
+    const sameBoot = await wave.restartWave({ crash: true });
+    assert.equal(sameBoot.reboot_resume.enabled, true);
+    assert.equal(sameBoot.state, 'stopped');
+    await wave.assertKeptStopped(prior);
+
+    const resumed = await wave.bootOutcome(await wave.restartWave({ coldBoot: true }));
+    assert.equal(resumed.reboot_resume.status, 'resumed', resumed.reboot_resume.message);
+    assert.match(resumed.reboot_resume.message, /resumed after the host restarted/i);
+    if (resumed.reboot_resume.booted_at) {
+        assert.ok(Number.isFinite(Date.parse(resumed.reboot_resume.booted_at)));
+    }
+    assert.equal(resumed.reboot_resume.enabled, true);
+    assert.equal(resumed.state, 'running');
+    assert.deepEqual(resumed.configs.filter(row => row.active).map(row => row.id), [gateway, monitor]);
+    assert.ok(resumed.configs.find(row => row.id === staged).enabled);
+    const launched = await waitForLaunch(wave.core.processFile, prior.pid);
+    assert.deepEqual(prior.settings, { ...effective, configs: ['configs/Gateway/config.json', 'configs/Monitor/config.json'] });
+    assert.deepEqual(launched.settings, prior.settings);
+    const graph = await wave.getConfig(gateway);
+    assert.deepEqual(graph.config, saved.config);
+    assert.deepEqual(graph.draft.config, draft);
+    const { data } = await wave.perform('refresh');
+    assert.deepEqual(data.core_settings, stagedSettings);
+
+    await wave.stopCore();
+    const stoppedBoot = await wave.restartWave({ coldBoot: true });
+    assert.equal(stoppedBoot.reboot_resume.enabled, true);
+    assert.equal(stoppedBoot.state, 'stopped');
+    assert.equal(stoppedBoot.reboot_resume.status, 'kept_stopped');
+    await wave.assertKeptStopped(launched);
+});
+
+test('defaults to off and respects turning off resume before reboot', linuxOnly, async t => {
+    const wave = await rebootFixture(t);
+    assert.equal(wave.initial.reboot_resume.enabled, false);
+    await wave.createConfig('Gateway');
+    const first = await wave.startCore();
+    const defaultBoot = await wave.restartWave({ coldBoot: true });
+    assert.equal(defaultBoot.reboot_resume.enabled, false);
+    await wave.assertKeptStopped(first);
+
+    const malformed = await wave.send('set_core_reboot_resume', { enabled: 'true' });
+    assert.equal(malformed.ok, false);
+    assert.equal(malformed.data.server.core.reboot_resume.enabled, false);
+    await wave.setResume(true);
+    const second = await wave.startCore(first.pid);
+    await wave.setResume(false);
+    const disabledBoot = await wave.restartWave({ coldBoot: true });
+    assert.equal(disabledBoot.reboot_resume.enabled, false);
+    await wave.assertKeptStopped(second);
+});
+
+test('refuses missing or externally changed launch files and does not retry on the same boot', linuxOnly, async t => {
+    const wave = await rebootFixture(t);
+    const name = 'Required gateway';
+    await wave.createConfig(name);
+    await wave.setResume(true);
+    const first = await wave.startCore();
+    const file = wave.file(name);
+    const saved = await readFile(file);
+    const failed = await wave.bootOutcome(await wave.restartWave({
+        coldBoot: true, beforeStart: () => unlink(file),
+    }));
+    assert.equal(failed.reboot_resume.status, 'failed');
+    assert.equal(failed.state, 'stopped');
+    assert.match(failed.reboot_resume.message, /Required gateway/);
+    await wave.assertKeptStopped(first);
+
+    await writeFile(file, saved, { mode: 0o600 });
+    const sameBoot = await wave.restartWave();
+    assert.equal(sameBoot.state, 'stopped');
+    assert.equal(sameBoot.reboot_resume.enabled, true);
+    assert.equal(sameBoot.reboot_resume.status, 'failed');
+    assert.equal(sameBoot.reboot_resume.message, failed.reboot_resume.message);
+    await wave.assertKeptStopped(first);
+
+    const altered = JSON.parse(saved);
+    altered.nodes[0].name = 'External edit';
+    const changed = await wave.bootOutcome(await wave.restartWave({
+        coldBoot: true, beforeStart: () => writeFile(file, JSON.stringify(altered)),
+    }));
+    assert.equal(changed.reboot_resume.status, 'failed');
+    assert.match(changed.reboot_resume.message, /Required gateway.*changed/i);
+    await wave.assertKeptStopped(first);
+});
+
+test('records one failed automatic launch and allows a manual start', linuxOnly, async t => {
+    const wave = await rebootFixture(t);
+    await wave.createConfig('Gateway');
+    await wave.setResume(true);
+    const first = await wave.startCore();
+    const attempts = join(dirname(wave.fixture.backend), 'fixture-failed-launches');
+    const failingCore = '#!/bin/sh\nprintf "%s\\n" "$$" >> fixture-failed-launches\nexit 17\n';
+    const failed = await wave.bootOutcome(await wave.restartWave({
+        coldBoot: true, beforeStart: () => writeFile(wave.core.program, failingCore),
+    }));
+    assert.equal(failed.reboot_resume.status, 'failed');
+    assert.equal(failed.state, 'stopped');
+    assert.equal(failed.reboot_resume.enabled, true);
+    assert.match(failed.reboot_resume.message, /exit|start/i);
+    const launchAttempts = await readFile(attempts, 'utf8');
+    assert.match(launchAttempts, /^\d+\n$/);
+
+    const sameBoot = await wave.restartWave();
+    assert.equal(sameBoot.state, 'stopped');
+    await wave.assertKeptStopped(first);
+    assert.equal(await readFile(attempts, 'utf8'), launchAttempts);
+
+    const record = await wave.launchRecord();
+    const changedSettings = { misc: { workers: 3 } };
+    await wave.perform('apply_core_settings', { settings: changedSettings });
+    await writeFile(wave.core.program, '#!/bin/sh\nsleep 2\nexit 17\n');
+    const running = wave.watch(state => state.state === 'running');
+    await wave.perform('start_core');
+    await running;
+    await wave.watch(state => state.state === 'stopped');
+    assert.deepEqual(await wave.launchRecord(), record, 'A short-lived manual start does not replace the last launch.');
+
+    await seedCore(wave.fixture.backend, { executable: true, observeShutdown: true });
+    const manual = await wave.startCore(first.pid);
+    assert.deepEqual(manual.settings, { ...changedSettings, configs: first.settings.configs });
+});
+
+test('resumes accepted drafts and waits for explicit recovery of a failed draft', linuxOnly, async t => {
+    const wave = await rebootFixture(t);
+    const id = await wave.createConfig('Gateway');
+    await wave.setResume(true);
+    const first = await wave.startCore();
+    const { config } = await wave.getConfig(id);
+    const accepted = { ...config, nodes: [{ name: 'Accepted sink', type: 'BlackHole' }] };
+    const rejected = { ...config, nodes: [{ name: 'Rejected sink', type: 'BlackHole' }] };
+    async function propose(candidate) {
+        const { revision: base_revision } = await wave.getConfig(id);
+        const { result: { draft } } = await wave.perform('save_core_config_draft', {
+            id, config: candidate, base_revision, revision: null,
+        });
+        const { result: { token } } = await wave.perform('preflight_core_config_draft', {
+            id, revision: draft.revision,
+        });
+        assert.equal(typeof token, 'string');
+        return token;
+    }
+
+    const acceptedToken = await propose(accepted);
+    const confirmed = wave.watch(state => state.state === 'running' && !state.draft_apply &&
+        !state.configs.find(row => row.id === id).has_draft);
+    await wave.perform('apply_core_config_draft', { id, token: acceptedToken });
+    await confirmed;
+    const appliedLaunch = await waitForLaunch(wave.core.processFile, first.pid);
+    const beforeFailure = await wave.bootOutcome(await wave.restartWave({ coldBoot: true }));
+    assert.equal(beforeFailure.reboot_resume.status, 'resumed', beforeFailure.reboot_resume.message);
+    const resumedLaunch = await waitForLaunch(wave.core.processFile, appliedLaunch.pid);
+    assert.deepEqual((await wave.getConfig(id)).config, accepted);
+
+    const rejectedToken = await propose(rejected);
+    await writeFile(wave.core.program, '#!/bin/sh\nexit 17\n');
+    const recoveryAvailable = wave.watch(state => state.draft_apply?.state === 'recovery_available');
+    await wave.perform('apply_core_config_draft', { id, token: rejectedToken });
+    await recoveryAvailable;
+    const putCoreBack = () => seedCore(wave.fixture.backend, { executable: true, observeShutdown: true });
+    const blocked = await wave.bootOutcome(await wave.restartWave({ coldBoot: true, beforeStart: putCoreBack }));
+    assert.equal(blocked.reboot_resume.status, 'failed');
+    assert.match(blocked.reboot_resume.message, /draft restart still needs attention/i);
+    assert.equal(blocked.draft_apply.state, 'recovery_available');
+    await wave.assertKeptStopped(resumedLaunch);
+
+    const recovered = wave.watch(state => state.state === 'running' && !state.draft_apply);
+    await wave.perform('recover_core_config_draft', { id });
+    await recovered;
+    const recoveredLaunch = await waitForLaunch(wave.core.processFile, resumedLaunch.pid);
+    const afterRecovery = await wave.bootOutcome(await wave.restartWave({ coldBoot: true }));
+    assert.equal(afterRecovery.reboot_resume.status, 'resumed', afterRecovery.reboot_resume.message);
+    const returned = await waitForLaunch(wave.core.processFile, recoveredLaunch.pid);
+    assert.deepEqual(returned.settings, first.settings);
+    const graph = await wave.getConfig(id);
+    assert.deepEqual(graph.config, accepted);
+    assert.deepEqual(graph.draft.config, rejected);
+});

@@ -511,9 +511,23 @@ save successfully. Persistent running-config drafts have their own apply flow.
 **Stop core** and **Restart core** ask for confirmation while WaterWall
 is running. Restart waits for the old process to exit, then uses the saved
 settings and enabled configs. If the executable is removed while WaterWall is
-running, stop it to reinstall. Wave starts WaterWall only when requested.
+running, stop it to reinstall.
 Packaged systemd installations launch WaterWall as root, which can bind
 privileged ports.
+
+**Resume WaterWall after reboot** in Panel Controls is off by default. When
+enabled, Wave makes one automatic start attempt after a new Linux boot if the
+operator left WaterWall running. The attempt uses the settings and ordered
+configuration files from the last launch, including a draft that was applied
+successfully. Wave remembers a launch after the process stays up for five
+seconds. Pending drafts and edits saved for a future launch do not take effect.
+If a launch file is missing or has changed, Wave reports that in Server Status
+and leaves WaterWall stopped. Server Status reports a successful resume after
+the same five-second check and includes the host boot time in UTC.
+
+**Stop core** clears the intent to resume. A Wave restart or WaterWall exit in
+the same Linux boot does not trigger an automatic start. Restoring a workspace
+backup clears the saved launch while retaining the local reboot preference.
 
 Use **Settings → Core** to configure the selected WaterWall release. In the
 bundled schematic, **Runtime** covers workers, memory profiles, MTU, TCP

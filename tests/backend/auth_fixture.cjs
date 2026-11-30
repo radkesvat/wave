@@ -110,9 +110,9 @@ async function authFixture(t, webSite, {
     let closed;
     let stderr = '';
 
-    async function stop() {
+    async function stop(signal = 'SIGTERM') {
         if (server) {
-            server.kill();
+            server.kill(signal);
             const result = await closed;
             server = undefined;
             return result;

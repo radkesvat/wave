@@ -305,7 +305,8 @@ float render_server_status(const Json& server, PanelControlsState& controls, Pre
     float memory_height = chart_minimum_height;
     float traffic_height = chart_minimum_height;
     float info_height = card_frame_height + information.height;
-    float controls_height = card_frame_height + panel_controls_height(session, controls_body, !stacked);
+    float controls_height =
+        card_frame_height + panel_controls_height(controls, session, controls_body, !stacked);
     if (!stacked) {
         const float top_minimum = chart_minimum_height;
         const float bottom_minimum = std::max({info_height, controls_height, traffic_height});

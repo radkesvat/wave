@@ -38,6 +38,10 @@ constexpr char managed_starter_notice[] = "Grants Wave all live user-management 
 constexpr char restore_message[] = "Choose a Wave backup ZIP.";
 constexpr char restore_confirm_message[] =
     "Unsaved config edits will be discarded. WaterWall will stay stopped after the restore.";
+constexpr char reboot_resume_label[] = "Resume WaterWall after reboot";
+constexpr char reboot_resume_help[] =
+    "Wave resumes WaterWall after a host reboot if you left it running. This setting is off by default.";
+constexpr float reboot_resume_switch_width = 48.0f;
 
 const Json& server_snapshot(const PreviewSession& session)
 {
@@ -173,6 +177,39 @@ std::string core_state_label(const Json& core)
     return std::format("{}{}.", core_state_prefix, state);
 }
 
+std::string_view reboot_resume_outcome(const Json& resume)
+{
+    if (const auto message = string_field(resume, "message"); !message.empty()) {
+        return message;
+    }
+    const auto status = string_field(resume, "status");
+    if (status == "starting") {
+        return "Wave is resuming WaterWall after the host reboot.";
+    }
+    if (status == "resumed") {
+        return "Wave resumed WaterWall after the host reboot.";
+    }
+    if (status == "failed") {
+        return "Wave could not resume WaterWall after the host reboot.";
+    }
+    if (status == "kept_stopped") {
+        return "Wave kept WaterWall stopped after the host reboot.";
+    }
+    return {};
+}
+
+Color reboot_resume_outcome_color(const Json& resume)
+{
+    const auto status = string_field(resume, "status");
+    if (status == "failed") {
+        return Color::error;
+    }
+    if (status == "resumed") {
+        return Color::success;
+    }
+    return status == "starting" ? Color::info : Color::secondary_text;
+}
+
 std::string controls_notice(const Json& core, const PreviewSession& session)
 {
     if (!session.ready()) {
@@ -261,7 +298,9 @@ struct ControlsLayout {
     bool has_core;
     bool has_catalog;
     bool reconnect;
+    bool has_reboot_resume;
     std::string_view core_state;
+    std::string_view reboot_outcome;
     std::string state_label;
     std::string active_label;
     std::string notice;
@@ -269,7 +308,10 @@ struct ControlsLayout {
     ControlsLayout(const PreviewSession& session, const Json& core, float width, bool compact)
         : width(width), frame_height(control_height(compact ? 32.0f : 40.0f)), has_core(core.is_object()),
           has_catalog(field(core, "available_versions").is_array()),
-          reconnect(session.status() == PreviewStatus::unavailable), core_state(string_field(core, "state")),
+          reconnect(session.status() == PreviewStatus::unavailable),
+          has_reboot_resume(field(field(core, "reboot_resume"), "enabled").is_boolean()),
+          core_state(string_field(core, "state")),
+          reboot_outcome(reboot_resume_outcome(field(core, "reboot_resume"))),
           state_label(core_state_label(core)), notice(controls_notice(core, session))
     {
         if (const auto version = string_field(core, "version"); !version.empty()) {
@@ -282,7 +324,17 @@ struct ControlsLayout {
         return core_state == "missing" || core_state == "installing";
     }
 
-    float height() const
+    float reboot_label_width() const
+    {
+        return std::max(1.0f, width - reboot_resume_switch_width - ImGui::GetStyle().ItemSpacing.x);
+    }
+
+    float reboot_label_height() const
+    {
+        return ImGui::CalcTextSize(reboot_resume_label, nullptr, false, reboot_label_width()).y;
+    }
+
+    float height(const PanelControlsState& state) const
     {
         float height = 0;
         const float gap = ImGui::GetStyle().ItemSpacing.y;
@@ -295,6 +347,11 @@ struct ControlsLayout {
             line(state_label);
             const int button_rows = show_install() ? 2 : 3;
             height += button_rows * (frame_height + gap) + 2 * gap;
+        }
+        if (has_reboot_resume) {
+            height += std::max(frame_height, reboot_label_height()) + gap;
+            line(reboot_outcome);
+            line(state.reboot_resume_error);
         }
         line(active_label);
         if (has_catalog) {
@@ -328,6 +385,41 @@ struct ControlsLayout {
         return pressed;
     }
 };
+
+void draw_reboot_resume(PanelControlsState& state, PreviewSession& session, const Json& resume,
+                        const ControlsLayout& layout, bool disabled)
+{
+    const bool enabled = bool_field(resume, "enabled");
+    const auto start = ImGui::GetCursorScreenPos();
+    const float label_height = layout.reboot_label_height();
+    const float row_height = std::max(layout.frame_height, label_height);
+    ImGui::BeginGroup();
+    ImGui::SetCursorScreenPos({start.x, start.y + (row_height - label_height) / 2});
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + layout.reboot_label_width());
+    text(reboot_resume_label);
+    ImGui::PopTextWrapPos();
+    ImGui::SetItemTooltip("%s", reboot_resume_help);
+    ImGui::SameLine();
+    ImGui::SetCursorScreenPos({start.x + layout.width - reboot_resume_switch_width, start.y});
+    ImGui::BeginDisabled(disabled || state.reboot_resume_request.has_value());
+    if (toggle_switch(reboot_resume_label, {reboot_resume_switch_width, row_height}, {42, 22}, enabled)) {
+        state.reboot_resume_error.clear();
+        state.reboot_resume_request =
+            session.submit({{"action", "set_core_reboot_resume"}, {"enabled", !enabled}}, 5000);
+        if (!state.reboot_resume_request) {
+            state.reboot_resume_error = "The workspace connection is unavailable.";
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s", reboot_resume_help);
+    ImGui::EndGroup();
+    if (!layout.reboot_outcome.empty()) {
+        wrapped(layout.reboot_outcome, reboot_resume_outcome_color(resume));
+    }
+    if (!state.reboot_resume_error.empty()) {
+        wrapped(state.reboot_resume_error, Color::error);
+    }
+}
 
 void draw_core_versions(PanelControlsState& state, PreviewSession& session, const Json& core,
                         const ControlsLayout& layout, bool disabled)
@@ -764,6 +856,10 @@ void update_panel_controls(PanelControlsState& state, PreviewSession& session)
     if (auto reply = session.take_reply(state.request_id)) {
         state.request_accepted = reply->ok();
     }
+    if (auto reply = session.take_reply(state.reboot_resume_request); reply && !reply->ok()) {
+        state.reboot_resume_error =
+            reply->message.empty() ? "Wave did not confirm the reboot setting." : std::move(reply->message);
+    }
     if (state.add_auth_nodes && starter_label().empty()) {
         state.add_auth_nodes = false;
     }
@@ -860,9 +956,10 @@ bool config_action_pending(const PanelControlsState& state, int config_id)
     return state.request_id && state.action_config_id == config_id;
 }
 
-float panel_controls_height(const PreviewSession& session, float width, bool compact)
+float panel_controls_height(const PanelControlsState& state, const PreviewSession& session, float width,
+                            bool compact)
 {
-    return ControlsLayout(session, field(server_snapshot(session), "core"), width, compact).height();
+    return ControlsLayout(session, field(server_snapshot(session), "core"), width, compact).height(state);
 }
 
 void render_panel_controls(PanelControlsState& state, PreviewSession& session, float width, bool compact)
@@ -877,7 +974,7 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
     const bool checking = session.ready() && update_check_pending(server, state.updates);
     const bool busy = state.dialog == ControlsDialog::none &&
                       (checking_core || checking || lifecycle_busy || backup_pending ||
-                       (state.request_id && state.action_config_id == 0));
+                       state.reboot_resume_request || (state.request_id && state.action_config_id == 0));
     const float button_space = std::max(2.0f, width - ImGui::GetStyle().ItemSpacing.x);
     const float primary_width = std::floor(button_space * 2.0f / 3.0f);
     const float secondary_width = button_space - primary_width;
@@ -918,6 +1015,9 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
             if (layout.button("Restart core", stop_disabled)) {
                 open_dialog(state, ControlsDialog::restart);
             }
+        }
+        if (layout.has_reboot_resume) {
+            draw_reboot_resume(state, session, field(core, "reboot_resume"), layout, disabled);
         }
         ImGui::Spacing();
     }
@@ -1075,6 +1175,18 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
         if (core.is_object()) {
             description += core_state_label(core) + ' ';
         }
+        const auto& resume = field(core, "reboot_resume");
+        if (field(resume, "enabled").is_boolean()) {
+            description += std::format("{} {}. {} ", reboot_resume_label,
+                                       bool_field(resume, "enabled") ? "on" : "off", reboot_resume_help);
+            if (const auto outcome = reboot_resume_outcome(resume); !outcome.empty()) {
+                description += outcome;
+                description += ' ';
+            }
+            if (!state.reboot_resume_error.empty()) {
+                description += state.reboot_resume_error + ' ';
+            }
+        }
         if (const auto active = string_field(core, "version"); !active.empty()) {
             const auto target =
                 state.target_version.empty() ? active : std::string_view(state.target_version);
@@ -1157,7 +1269,7 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
     const bool core_busy =
         include_status && state.dialog == ControlsDialog::none &&
         (checking_updates || core_transition_pending(session) || backup_request_pending() ||
-         (session.ready() && bool_field(core, "checking_updates")));
+         state.reboot_resume_request || (session.ready() && bool_field(core, "checking_updates")));
     if (core_busy || (state.action_config_id == 0 && dialog_pending(state, session))) {
         description += busy_description;
     }

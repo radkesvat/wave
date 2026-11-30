@@ -64,6 +64,54 @@ async function versionControls(page) {
     return { pickerY, pickerBottom: picker[1], checkY, changeY: checkY + (checkY - pickerY) };
 }
 
+test('changes the reboot resume preference only on acknowledgement and shows the last boot outcome', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const data = fixture('running');
+    const outcome = 'Wave resumed WaterWall after the host booted at 2026-11-30 07:42 UTC.';
+    const resume = { enabled: false, status: 'resumed', message: outcome, booted_at: '2026-11-30T07:42:00Z' };
+    data.server.core.reboot_resume = resume;
+    const preview = await mockPreview(page, data);
+    const toggleResume = async () => {
+        const [title] = await verticalRuns(page, 510, 245, 650, [43, 39, 48], 14);
+        assert.ok(title, 'Expected the Panel Controls title.');
+        await click(page, 681, title[1] + 122);
+    };
+    try {
+        await page.goto(workspace.url);
+        await status(page, /Resume WaterWall after reboot off\./);
+        await status(page, `Panel Controls. WaterWall core running. Resume WaterWall after reboot off.`);
+        await status(page, outcome);
+
+        await toggleResume();
+        const enable = await preview.action(0);
+        assertRequest(enable.request, { action: 'set_core_reboot_resume', enabled: true });
+        await status(page, /Resume WaterWall after reboot off\..*Operation in progress/);
+        await toggleResume();
+        assert.equal(preview.actions.length, 1, 'A pending preference change cannot be submitted twice.');
+        enable.reply({ ok: false, feedback: 'Wave could not save the reboot setting.' });
+        await status(page, /Resume WaterWall after reboot off\..*Wave could not save the reboot setting\./);
+        await status(page, outcome);
+
+        await toggleResume();
+        const retry = await preview.action(1);
+        assertRequest(retry.request, { action: 'set_core_reboot_resume', enabled: true });
+        resume.enabled = true;
+        retry.reply();
+        await status(page, /Resume WaterWall after reboot on\./);
+        await status(page, outcome);
+
+        await toggleResume();
+        const disable = await preview.action(2);
+        assertRequest(disable.request, { action: 'set_core_reboot_resume', enabled: false });
+        resume.enabled = false;
+        disable.reply();
+        await status(page, /Resume WaterWall after reboot off\./);
+        assert.equal(preview.actions.length, 3);
+    } finally {
+        await page.close();
+    }
+});
+
 test('opens the authenticated workspace, updates host metrics, and navigates the sidebar', async () => {
     const panelVersion = process.env.WAVE_EXPECT_PANEL_VERSION;
     assert.ok(panelVersion, 'Set WAVE_EXPECT_PANEL_VERSION or run through a Wave frontend CTest preset.');

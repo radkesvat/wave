@@ -764,6 +764,11 @@ void PanelDatabase::save_core_configs(const Json& configs)
     impl_->save_fields({{"core_configs", configs}});
 }
 
+void PanelDatabase::save_core_reboot_resume(const Json& state)
+{
+    impl_->save_fields({{"core_reboot_resume", state}});
+}
+
 Json PanelDatabase::capture_panel_backup() const
 {
     std::lock_guard lock(impl_->write_mutex);
@@ -876,6 +881,10 @@ void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& res
     current["waterwall_version"] = manifest.at("waterwall_version");
     current["core_settings"] = manifest.at("core_settings");
     current["core_configs"] = manifest.at("configs");
+    if (auto state = current.find("core_reboot_resume"); state != current.end() && state->is_object()) {
+        state->erase("launch");
+        state->erase("outcome");
+    }
     current["workspace_restore_id"] = restore_id;
     const auto panel = manifest.find("panel_settings");
     if (panel == manifest.end()) {
