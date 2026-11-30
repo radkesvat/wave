@@ -240,7 +240,8 @@ test('HTTPS verifies trust and enforces durable JWT sessions on HTTP and WebSock
     await fixture.start();
     const retained = await request('/api/session', { headers: authenticated });
     assert.equal(retained.status, 200);
-    const expectedIdentity = { type: 'session', username: claims.sub, expires_at: claims.exp, session_id: claims.jti };
+    const expectedIdentity = { type: 'session', username: claims.sub, expires_at: claims.exp, session_id: claims.jti,
+        sign_in_method: 'password', pattern_state: 'unavailable', password_configured: true };
     assert.deepEqual(JSON.parse(retained.body), expectedIdentity);
     assert.equal(retained.headers['cache-control'], 'no-store');
 
@@ -861,4 +862,196 @@ test('keeps legacy administrator credentials valid for sign-in and a username-on
     assert.equal((await request('/api/session', { headers })).status, 401);
     assert.deepEqual(JSON.parse(await readFile(fixture.database, 'utf8')).admin, [{ username, password: hash }]);
     assertCookie(await post('sign-in', { ...legacy, username }), expirySeconds);
+});
+
+test('sets up an optional username-free pattern with mandatory password fallback', async t => {
+    const fixture = await authFixture(t, undefined, { basePath: '/pattern/api/auth' });
+    const { request, post, upgrade } = client(fixture);
+    const credentials = { username: 'pattern-admin', password: 'fixture pattern passphrase G6j#2w' };
+    const accepted = '0123ae';
+    await fixture.start();
+
+    const options = async () => {
+        const response = await request('/api/auth/sign-in');
+        assert.equal(response.status, 200);
+        assert.equal(response.headers['content-type'], 'application/json');
+        assert.equal(response.headers['cache-control'], 'no-store');
+        return JSON.parse(response.body);
+    };
+    assert.deepEqual(await options(), { pattern_state: 'unavailable', password_configured: false });
+    assert.equal((await post('sign-in', { pattern: accepted })).status, 423);
+    for (const pattern of ['0123a', '0123AE9D', '0123ae90', '03ae9d', '0a5e9d', '0123a_9d',
+        '0123ae9d0123ae9d0', '', null, [0, 1, 2, 3, 10, 14, 9, 13]]) {
+        assert.equal((await post('setup', { ...credentials, pattern })).status, 400, JSON.stringify(pattern));
+    }
+    assert.equal((await post('setup', { username: credentials.username, pattern: accepted })).status, 400);
+    assert.equal((await post('setup', { ...credentials, password: 'Password1', pattern: accepted })).status, 422);
+    assert.equal((await post('setup', { ...credentials, pattern: accepted })).status, 201);
+    const { admin } = JSON.parse(await readFile(fixture.database, 'utf8'));
+    assert.deepEqual(Object.keys(admin[0]).sort(), ['password', 'pattern', 'username']);
+    assert.equal(admin[0].username, credentials.username);
+    assert.match(admin[0].password, /^\$argon2id\$/);
+    assert.match(admin[0].pattern, /^\$argon2id\$/);
+
+    await fixture.stop();
+    await fixture.start();
+    assert.equal((await request('/sign-in')).body, fixture.index);
+    assert.deepEqual(await options(), { pattern_state: 'available', password_configured: true });
+    assert.equal((await post('sign-in', { ...credentials, pattern: accepted })).status, 401);
+    assert.equal((await post('sign-in', { username: credentials.username, pattern: accepted })).status, 401);
+    const headers = { Cookie: assertCookie(await post('sign-in', { pattern: accepted }), expirySeconds),
+        Origin: fixture.origin };
+    assertCookie(await post('sign-in', credentials), expirySeconds);
+    const identityResponse = await request('/api/session', { headers });
+    assert.equal(identityResponse.status, 200);
+    const identity = JSON.parse(identityResponse.body);
+    assert.equal(identity.username, credentials.username);
+    assert.equal(identity.sign_in_method, 'pattern');
+    assert.equal(identity.pattern_state, 'available');
+    assert.equal(identity.password_configured, true);
+    const ws = await upgrade(headers);
+    assert.equal(ws.status, 101);
+    try {
+        assert.deepEqual(JSON.parse((await ws.frame()).payload), identity);
+    } finally {
+        ws.socket.destroy();
+    }
+});
+
+test('enforces a persistent rolling pattern limit and keeps password sign-in available after lockout', async t => {
+    const fixture = await authFixture(t);
+    const { request, post } = client(fixture);
+    const credentials = { username: 'fixture-admin', password: 'fixture operator passphrase 7Pz3u' };
+    const pattern = '0123ae9dfb76548c';
+    const wrong = { pattern: '0123ae95' };
+    const options = async () => JSON.parse((await request('/api/auth/sign-in')).body);
+    const saved = async () => JSON.parse(await readFile(fixture.database, 'utf8'));
+    const authenticate = async () => ({ Cookie: assertCookie(await post('sign-in', credentials), expirySeconds),
+        Origin: fixture.origin });
+    await fixture.start();
+    assert.equal((await post('setup', { ...credentials, pattern })).status, 201);
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+        assert.equal((await post('sign-in', wrong)).status, 401);
+    }
+    assert.equal((await saved()).auth.pattern_failures, 3);
+    assertCookie(await post('sign-in', { pattern }), expirySeconds);
+    assert.equal((await saved()).auth.pattern_failures, 0);
+    assert.equal((await post('sign-in', wrong)).status, 401);
+    const consumed = (await saved()).auth;
+    assert.equal(consumed.pattern_failures, 1);
+    assert.equal(consumed.pattern_attempts.length, 5);
+    assert.ok(consumed.pattern_attempts.every(attempt => Number.isSafeInteger(attempt)));
+
+    const assertLimited = async () => {
+        const oldest = Math.min(...(await saved()).auth.pattern_attempts);
+        const starts = Date.now();
+        const response = await post('sign-in', { pattern });
+        const finishes = Date.now();
+        assert.equal(response.status, 429);
+        const retryAfter = Number(response.headers['retry-after']);
+        const minimum = Math.max(1, Math.ceil((oldest + 60000 - finishes) / 1000));
+        const maximum = Math.min(60, Math.ceil((oldest + 60000 - starts) / 1000));
+        assert.ok(Number.isInteger(retryAfter) && retryAfter >= minimum && retryAfter <= maximum, retryAfter);
+    };
+    await assertLimited();
+    await authenticate();
+    await fixture.stop();
+    await fixture.start();
+    await assertLimited();
+    assert.deepEqual((await saved()).auth.pattern_attempts, consumed.pattern_attempts);
+
+    await fixture.stop();
+    const beforeLock = await saved();
+    const now = Date.now();
+    beforeLock.auth.pattern_failures = 28;
+    // Age just one attempt out while leaving the other four inside the rolling window.
+    beforeLock.auth.pattern_attempts = [now - 61000, ...Array(4).fill(now - 30000)];
+    await writeFile(fixture.database, JSON.stringify(beforeLock));
+    await fixture.start();
+    assert.equal((await post('sign-in', wrong)).status, 401);
+    assert.equal((await saved()).auth.pattern_failures, 29);
+    await assertLimited();
+
+    await fixture.stop();
+    const lastAttempt = await saved();
+    lastAttempt.auth.pattern_attempts = [];
+    await writeFile(fixture.database, JSON.stringify(lastAttempt));
+    await fixture.start();
+    assert.equal((await post('sign-in', wrong)).status, 423);
+    assert.deepEqual(await options(), { pattern_state: 'locked', password_configured: true });
+    assert.equal((await saved()).auth.pattern_failures, 30);
+    assert.equal((await post('sign-in', { pattern })).status, 423);
+
+    await fixture.stop();
+    await fixture.start();
+    assert.deepEqual(await options(), { pattern_state: 'locked', password_configured: true });
+    const first = await authenticate();
+    const identity = JSON.parse((await request('/api/session', { headers: first })).body);
+    assert.equal(identity.pattern_state, 'locked');
+    assert.equal(identity.sign_in_method, 'password');
+
+    const current = { username: credentials.username, current_password: credentials.password };
+    const replacement = '0123ae9d';
+    assert.equal((await post('admin', { ...current, pattern: replacement })).status, 401);
+    assert.equal((await post('admin', { ...current, pattern: '' }, first)).status, 400);
+    assert.equal((await post('admin', { ...current, current_pattern: pattern, pattern: replacement }, first)).status, 400);
+    assert.equal((await post('admin', { username: credentials.username, current_pattern: pattern,
+        password: credentials.password, pattern: replacement }, first)).status, 403);
+    assertCookie(await post('admin', current, first), 0);
+    assert.equal((await request('/api/session', { headers: first })).status, 401);
+    assert.equal((await post('sign-in', { pattern })).status, 423);
+    assert.equal((await saved()).auth.pattern_failures, 30);
+
+    const resetHeaders = await authenticate();
+    assert.equal((await post('admin', { ...current, current_password: 'Wrong fixture password 28fQ',
+        pattern: replacement }, resetHeaders)).status, 403);
+    assert.equal((await post('admin', { ...current, pattern: replacement }, resetHeaders)).status, 429);
+    await delay(1100);
+    assertCookie(await post('admin', { ...current, pattern: replacement }, resetHeaders), 0);
+    const reset = await saved();
+    assert.equal(reset.admin[0].password, beforeLock.admin[0].password);
+    assert.notEqual(reset.admin[0].pattern, beforeLock.admin[0].pattern);
+    assert.equal(reset.auth.pattern_failures, 0);
+    assert.deepEqual(reset.auth.pattern_attempts, []);
+    assert.deepEqual(await options(), { pattern_state: 'available', password_configured: true });
+    const replacementSession = { Cookie: assertCookie(await post('sign-in', { pattern: replacement }), expirySeconds),
+        Origin: fixture.origin };
+
+    assertCookie(await post('admin', { ...current, pattern: null }, replacementSession), 0);
+    assert.deepEqual(await options(), { pattern_state: 'unavailable', password_configured: true });
+    assert.equal((await post('sign-in', { pattern: replacement })).status, 423);
+    const disabled = await saved();
+    assert.deepEqual(Object.keys(disabled.admin[0]).sort(), ['password', 'username']);
+    assert.equal(disabled.auth.pattern_failures, undefined);
+    await authenticate();
+});
+
+test('legacy pattern-only administrators can use the pattern and add a password before lockout is enabled', async t => {
+    const fixture = await authFixture(t);
+    const { request, post } = client(fixture);
+    const username = 'legacy-pattern-admin';
+    const pattern = '0123ae9d';
+    const password = 'legacy fixture password 4K8qR';
+    await fixture.start();
+    assert.equal((await post('setup', { username, password, pattern })).status, 201);
+    await fixture.stop();
+
+    const legacy = JSON.parse(await readFile(fixture.database, 'utf8'));
+    delete legacy.admin[0].password;
+    legacy.auth.pattern_failures = 30;
+    await writeFile(fixture.database, JSON.stringify(legacy));
+    await fixture.start();
+    const options = async () => JSON.parse((await request('/api/auth/sign-in')).body);
+    assert.deepEqual(await options(), { pattern_state: 'available', password_configured: false });
+    assert.equal((await post('sign-in', { username, password })).status, 401);
+    assert.equal((await post('sign-in', { pattern: '0123ae95' })).status, 401);
+    const headers = { Cookie: assertCookie(await post('sign-in', { pattern }), expirySeconds), Origin: fixture.origin };
+    assert.equal((await post('admin', { username, current_pattern: pattern, pattern: null }, headers)).status, 400);
+    assertCookie(await post('admin', { username, current_pattern: pattern, password }, headers), 0);
+    assert.deepEqual(await options(), { pattern_state: 'available', password_configured: true });
+    const migrated = JSON.parse(await readFile(fixture.database, 'utf8'));
+    assert.equal(migrated.admin[0].pattern, legacy.admin[0].pattern);
+    assert.equal(migrated.auth.pattern_failures, 0);
+    assertCookie(await post('sign-in', { username, password }), expirySeconds);
 });

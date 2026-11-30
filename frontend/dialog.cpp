@@ -112,7 +112,7 @@ Dialog::Dialog(const char* title, float width, std::span<const DialogAction> act
         action_offset_ + (last_row_ + 1) * (button_height_ + row_gap) + theme::border_width + row_gap;
     // Keep a label and its field visible together when deciding whether to pin the actions.
     scroll_footer_ = content_height - footer_height < minimum_body_height;
-    const float body_height = std::max(1.0f, content_height - (scroll_footer_ ? 0.0f : footer_height));
+    body_height_limit_ = std::max(1.0f, content_height - (scroll_footer_ ? 0.0f : footer_height));
 
     ImGui::SetNextWindowPos({viewport.left + viewport.width * 0.5f, top + height * 0.5f}, ImGuiCond_Always,
                             {0.5f, 0.5f});
@@ -146,7 +146,7 @@ Dialog::Dialog(const char* title, float width, std::span<const DialogAction> act
         ImGui::SetNextWindowScroll({0, 0});
         storage->SetInt(title_slot, title_hash);
     }
-    ImGui::SetNextWindowSizeConstraints({0, 0}, {content_width, body_height});
+    ImGui::SetNextWindowSizeConstraints({0, 0}, {content_width, body_height_limit_});
     ImGui::BeginChild("Dialog body", {},
                       ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize |
                           ImGuiChildFlags_NavFlattened,

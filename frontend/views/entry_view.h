@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pattern_enrollment.h"
+
 #include <array>
 #include <string>
 
@@ -16,10 +18,23 @@ enum class EntryPage {
 };
 
 struct EntryViewState {
+    enum class SetupStep {
+        credentials,
+        pattern_offer,
+        pattern_enrollment
+    };
+
     EntryPage page = EntryPage::checking;
+    SetupStep setup_step = SetupStep::credentials;
     std::string message;
     std::array<char, 65> username{};
     std::array<char, 257> password{};
+    bool checking_sign_in = false;
+    bool use_password = false;
+    bool pattern_sign_in = false;
+    bool scroll_to_form_top = false;
+    view::PatternInput pattern;
+    view::PatternEnrollment enrollment;
     std::string base_path = "/panel";
 };
 

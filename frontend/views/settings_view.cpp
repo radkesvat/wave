@@ -179,35 +179,121 @@ void render_tls_dialog(TlsSettingsDraft& draft, PreviewSession& session)
 
 void render_administrator_settings(SettingsViewState& state, AuthSession& auth)
 {
+    using PatternChange = SettingsViewState::PatternChange;
     if (state.administrator != auth.username()) {
         state.administrator = auth.username();
         fill(state.admin_username, state.administrator);
         state.current_password.fill('\0');
         state.new_password.fill('\0');
+        state.current_pattern.reset();
+        state.pattern_change = PatternChange::keep;
+        state.new_pattern.reset();
     }
 
+    const bool needs_password = !auth.password_configured();
+    const auto pattern_state = auth.pattern_state();
+    const bool has_pattern = pattern_state != PatternState::unavailable;
+    const bool pattern_locked = pattern_state == PatternState::locked;
     ImGui::BeginDisabled(auth.pending());
     edit("Username", state.admin_username, "", 0,
          "Use up to 64 ASCII letters, digits, dots, underscores, or hyphens. Sign in with the updated "
          "username after saving.");
-    edit("Current password", state.current_password, "", ImGuiInputTextFlags_Password,
-         "Enter the password you currently use to sign in, even when changing only the username.");
-    edit("New password", state.new_password, "Optional", ImGuiInputTextFlags_Password,
-         "Leave this blank to keep your current password. Wave checks new passwords for common words and "
-         "predictable patterns.");
+    if (needs_password) {
+        ImGui::TextUnformatted("Current pattern");
+        pattern_input("##Current pattern", state.current_pattern);
+    } else {
+        edit("Current password", state.current_password, "", ImGuiInputTextFlags_Password,
+             "Enter the password you currently use to sign in, even when changing only the username.");
+    }
+
+    edit("New password", state.new_password, needs_password ? "Required" : "Optional",
+         ImGuiInputTextFlags_Password,
+         "Wave checks new passwords for common words and predictable patterns.");
     wrapped(new_password_requirements, Color::secondary_text);
 
-    const bool changed = state.admin_username.data() != state.administrator || state.new_password.front();
-    ImGui::BeginDisabled(!state.admin_username.front() || !state.current_password.front() || !changed);
+    ImGui::TextUnformatted("Pattern sign-in");
+    help_marker(needs_password ? "Set a password to add a fallback for this account. Wave will then lock "
+                                 "pattern sign-in after 30 consecutive failed attempts."
+                               : pattern_sign_in_help);
+    if (pattern_locked) {
+        wrapped("Pattern sign-in is locked. Use your password and set a pattern to re-enable it.",
+                Color::warning);
+    }
+    const auto change_label = [&](PatternChange choice) {
+        switch (choice) {
+        case PatternChange::enroll:
+            return pattern_locked ? "Re-enable pattern" : has_pattern ? "Replace pattern" : "Enable pattern";
+        case PatternChange::remove:
+            return "Remove pattern";
+        default:
+            return pattern_locked ? "Locked" : has_pattern ? "Enabled" : "Off";
+        }
+    };
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##Pattern sign-in", change_label(state.pattern_change))) {
+        for (const auto choice : {PatternChange::keep, PatternChange::enroll, PatternChange::remove}) {
+            if (choice == PatternChange::remove && !has_pattern) {
+                continue;
+            }
+            const bool selected = choice == state.pattern_change;
+            if (ImGui::Selectable(change_label(choice), selected) && !selected) {
+                state.pattern_change = choice;
+                state.new_pattern.reset();
+                if (auth.action() == AuthSession::Action::update_administrator) {
+                    auth.clear_error();
+                }
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    const bool enrolling_pattern = state.pattern_change == PatternChange::enroll;
+    if (enrolling_pattern) {
+        wrapped(pattern_sign_in_help, Color::secondary_text);
+        render_pattern_enrollment(state.new_pattern);
+    }
+
+    const bool has_current_credential =
+        needs_password ? state.current_pattern.ready() : state.current_password.front();
+    const bool has_new_password = state.new_password.front();
+    const bool changed = state.admin_username.data() != state.administrator || has_new_password ||
+                         state.pattern_change != PatternChange::keep;
+    const bool complete =
+        (!needs_password || has_new_password) && (!enrolling_pattern || state.new_pattern.confirmed());
+    ImGui::BeginDisabled(!state.admin_username.front() || !has_current_credential || !changed || !complete);
     if (theme::button("Save administrator")) {
-        auth.submit(AuthSession::Action::update_administrator,
-                    {{"username", state.admin_username.data()},
-                     {"current_password", state.current_password.data()},
-                     {"password", state.new_password.data()}});
+        Json request{{"username", state.admin_username.data()}};
+        if (needs_password) {
+            request["current_pattern"] = state.current_pattern.pattern();
+        } else {
+            request["current_password"] = state.current_password.data();
+        }
+        if (has_new_password) {
+            request["password"] = state.new_password.data();
+        }
+        if (enrolling_pattern) {
+            request["pattern"] = state.new_pattern.input.pattern();
+        } else if (state.pattern_change == PatternChange::remove) {
+            request["pattern"] = nullptr;
+        }
+        auth.submit(AuthSession::Action::update_administrator, request);
         state.current_password.fill('\0');
         state.new_password.fill('\0');
+        state.current_pattern.reset();
+        state.new_pattern.reset();
     }
     ImGui::EndDisabled();
+    if (enrolling_pattern) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!state.new_pattern.can_reset());
+        if (theme::button("Reset")) {
+            state.new_pattern.reset();
+        }
+        ImGui::EndDisabled();
+    }
     ImGui::EndDisabled();
     if (auth.pending() && auth.action() == AuthSession::Action::update_administrator) {
         ImGui::SameLine();
@@ -613,6 +699,27 @@ std::string describe_settings(const SettingsViewState& state, const AuthSession&
         return "Core tab. " + describe_core_settings(state.core);
     }
     std::string description = "Panel tab. Administrator settings.";
+    switch (auth.pattern_state()) {
+    case PatternState::available:
+        description += " Pattern sign-in enabled.";
+        break;
+    case PatternState::locked:
+        description += " Pattern sign-in locked.";
+        break;
+    default:
+        description += " Pattern sign-in off.";
+        break;
+    }
+    if (!auth.password_configured()) {
+        description += " Current pattern and new password required.";
+    }
+    if (state.pattern_change == SettingsViewState::PatternChange::enroll) {
+        description += " Pattern enrollment.";
+        description += ' ';
+        description += state.new_pattern.description();
+        description += ' ';
+        description += pattern_sign_in_help;
+    }
     const auto& tls = state.tls;
     if (bool_field(tls.source, "supported")) {
         description += tls.enabled ? " TLS settings. Enable TLS on."

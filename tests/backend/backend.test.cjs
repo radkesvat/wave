@@ -142,7 +142,7 @@ test('initializes a private database beside the executable and preserves existin
         listen: { host: '127.0.0.1', port: 0 },
         admin: [{ username: 'fixture-user', password: 'fixture plaintext password' }],
     }));
-    await expectStartupFailure(['--site-dir', siteDir], /requires a username and an Argon2id password hash/, fresh);
+    await expectStartupFailure(['--site-dir', siteDir], /requires a username and an Argon2id credential hash/, fresh);
     await assert.rejects(stat(join(cwd, 'wave-db.json')), { code: 'ENOENT' });
 });
 
@@ -305,6 +305,9 @@ test('requires the existing administrator to sign in before recovering the base 
     assert.equal(entry.status, 303);
     assert.equal(entry.headers.get('location'), `${bootstrapPath}/sign-in`);
     assert.equal(await (await request(`${bootstrapPath}/sign-in`)).text(), fixture.index);
+    const options = await request(`${bootstrapPath}/api/auth/sign-in`);
+    assert.equal(options.status, 200);
+    assert.deepEqual(await options.json(), { pattern_state: 'unavailable', password_configured: true });
     assert.equal((await post(basePathEndpoint, selection)).status, 401);
     assert.equal((await post(basePathEndpoint, selection, { Cookie: 'wave_session=invalid' })).status, 401);
     await assertNotFound(await post(`${bootstrapPath}/api/auth/setup`, credentials));

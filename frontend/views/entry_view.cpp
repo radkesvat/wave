@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <span>
 #include <string_view>
 
 namespace wave {
@@ -21,6 +22,14 @@ using theme::Color;
 
 constexpr char entry_popup[] = "###Entry dialog";
 constexpr char checking_message[] = "Checking the session…";
+constexpr char checking_sign_in_message[] = "Checking sign-in methods…";
+constexpr float entry_dialog_width = 500.0f;
+constexpr float pattern_sign_in_scale = 1.3f;
+constexpr char setup_username_help[] =
+    "Use up to 64 letters, digits, dots, underscores, or hyphens for the username. "
+    "Use this username with your password. Usernames are case-sensitive.";
+const std::string setup_password_help = std::string(new_password_requirements) +
+                                        " Wave checks for common passwords. A longer passphrase can help.";
 
 EM_JS(bool, prefers_reduced_motion, (), {
     if (!Module['entryMotionPreference']) {
@@ -108,21 +117,42 @@ const char* title(EntryPage page)
     }
 }
 
+void change_setup_step(EntryViewState& state, EntryViewState::SetupStep step)
+{
+    state.setup_step = step;
+    state.enrollment.reset();
+    state.scroll_to_form_top = true;
+}
+
+void change_sign_in_mode(EntryViewState& state, AuthSession& session, bool use_password)
+{
+    state.use_password = use_password;
+    state.pattern_sign_in = !use_password;
+    state.password.fill('\0');
+    state.pattern.reset();
+    state.scroll_to_form_top = true;
+    session.clear_error();
+}
+
 } // namespace
 
 void render_entry(EntryViewState& state, AuthSession& session, float entry_top)
 {
-    if (state.page == EntryPage::checking) {
+    using SetupStep = EntryViewState::SetupStep;
+    const bool signing_in = state.page == EntryPage::sign_in;
+    state.checking_sign_in = signing_in && session.checking_sign_in_options();
+    if (state.page == EntryPage::checking || state.checking_sign_in) {
+        const char* message = state.checking_sign_in ? checking_sign_in_message : checking_message;
         const auto viewport = visible_canvas();
-        const auto size = ImGui::CalcTextSize(checking_message);
+        const auto size = ImGui::CalcTextSize(message);
         const float top = std::max(viewport.top, entry_top);
         ImGui::GetWindowDrawList()->AddText(
             {viewport.left + std::max(0.0f, (viewport.width - size.x) * 0.5f),
              top + std::max(0.0f, (viewport.top + viewport.height - top - size.y) * 0.5f)},
-            theme::packed(Color::secondary_text), checking_message);
+            theme::packed(Color::secondary_text), message);
         return;
     }
-    if (state.page == EntryPage::sign_in) {
+    if (signing_in) {
         draw_sign_in_background(entry_top);
     }
 
@@ -131,15 +161,49 @@ void render_entry(EntryViewState& state, AuthSession& session, float entry_top)
     }
     const bool setup = state.page == EntryPage::setup;
     const bool choosing_path = state.page == EntryPage::base_path;
+    const bool offer = setup && state.setup_step == SetupStep::pattern_offer;
+    const bool enrolling = setup && state.setup_step == SetupStep::pattern_enrollment;
+    const bool pattern_available = signing_in && session.pattern_state() == PatternState::available;
+    const bool sign_in_with_pattern = pattern_available && !state.use_password;
+    const bool password_fallback = sign_in_with_pattern && session.password_configured();
+    const bool pattern_fallback = pattern_available && state.use_password;
+    state.pattern_sign_in = sign_in_with_pattern;
     const std::string caption = std::string(title(state.page)) + entry_popup;
     const bool pending = session.pending();
     const auto ready = [&] {
-        return choosing_path ? !state.base_path.empty() : state.username.front() && state.password.front();
+        if (choosing_path) {
+            return !state.base_path.empty();
+        }
+        return state.username.front() && state.password.front() &&
+               (!enrolling || state.enrollment.confirmed());
     };
-    const std::string_view feedback = pending ? std::string_view{} : session.error();
+    std::string feedback = pending ? std::string{} : session.error();
+    if (!pending && signing_in && feedback.empty() && session.pattern_state() == PatternState::locked) {
+        feedback = pattern_locked_message;
+    }
     const bool new_error = !feedback.empty() && feedback != state.message;
-    const char* action_label = choosing_path ? "Save base path" : setup ? "Create administrator" : "Sign in";
-    Dialog dialog(caption.c_str(), 500, {{action_label, pending || !ready()}},
+    const char* action_label = choosing_path ? "Save base path" : setup ? "Continue" : "Sign in";
+    std::array<DialogAction, 3> actions{{{action_label, pending || !ready()}}};
+    std::size_t action_count = 1;
+    if (offer) {
+        actions = {{{"Back", pending}, {"Skip for now", pending}, {"Set up pattern", pending}}};
+        action_count = 3;
+    } else if (enrolling) {
+        actions = {{{"Back", pending},
+                    {"Reset", pending || !state.enrollment.can_reset()},
+                    {"Create administrator", pending || !ready()}}};
+        action_count = 3;
+    } else if (sign_in_with_pattern) {
+        actions[0] = {"Use username and password", pending};
+        action_count = password_fallback ? 1 : 0;
+    } else if (pattern_fallback) {
+        actions[1] = actions[0];
+        actions[0] = {"Use pattern", pending};
+        action_count = 2;
+    }
+    const float dialog_width =
+        sign_in_with_pattern ? entry_dialog_width * pattern_sign_in_scale : entry_dialog_width;
+    Dialog dialog(caption.c_str(), dialog_width, std::span(actions).first(action_count),
                   {.entry_top = entry_top,
                    .busy = pending,
                    .footer_error = setup ? std::string_view{} : feedback,
@@ -148,9 +212,9 @@ void render_entry(EntryViewState& state, AuthSession& session, float entry_top)
         return;
     }
 
-    if (setup) {
-        view::wrapped("Use up to 64 letters, digits, dots, underscores, or hyphens for the username.");
-        view::wrapped(new_password_requirements);
+    if (state.scroll_to_form_top) {
+        ImGui::SetScrollY(0);
+        state.scroll_to_form_top = false;
     }
     constexpr auto enter_submits = ImGuiInputTextFlags_EnterReturnsTrue;
     ImGui::BeginDisabled(pending);
@@ -161,15 +225,33 @@ void render_entry(EntryViewState& state, AuthSession& session, float entry_top)
                           "hyphens, and underscores.");
         ImGui::SetNextItemWidth(-1);
         enter = ImGui::InputText("##base path", &state.base_path, enter_submits);
+    } else if (offer) {
+        ImGui::TextUnformatted("Enable pattern sign-in?");
+        view::wrapped(view::pattern_sign_in_help, Color::secondary_text);
+        view::wrapped(view::pattern_confirmation_help, Color::secondary_text);
+    } else if (enrolling) {
+        view::render_pattern_enrollment(state.enrollment, dialog.body_height_limit());
+    } else if (sign_in_with_pattern) {
+        ImGui::TextUnformatted("Draw your pattern");
+        // Leave room for the label and hint when the viewport is short.
+        const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        const float hint_height =
+            ImGui::CalcTextSize(view::pattern_minimum_prompt.c_str(), nullptr, false, width).y;
+        const float board_height = dialog.body_height_limit() - ImGui::GetTextLineHeightWithSpacing() -
+                                   hint_height - ImGui::GetStyle().ItemSpacing.y;
+        const float board_size = std::clamp(board_height, 160.0f, view::large_pattern_board_size);
+        view::pattern_input("##Sign-in pattern", state.pattern,
+                            {.max_size = board_size, .feedback = view::PatternInputFeedback::sign_in});
+        if (!password_fallback) {
+            view::wrapped("Add a password in Settings after signing in to enable password fallback.",
+                          Color::secondary_text);
+        }
     } else {
-        const bool username_enter = view::edit(
-            "Username", state.username, "", enter_submits,
-            setup ? "Use this username to sign in to Wave after setup. Usernames are case-sensitive." : "");
-        const bool password_enter = view::edit(
-            "Password", state.password, "", enter_submits | ImGuiInputTextFlags_Password,
-            setup ? "Wave checks for common passwords and predictable patterns. A longer passphrase "
-                    "can help you choose a less predictable password."
-                  : "");
+        const bool username_enter =
+            view::edit("Username", state.username, "", enter_submits, setup ? setup_username_help : "");
+        const bool password_enter =
+            view::edit("Password", state.password, "", enter_submits | ImGuiInputTextFlags_Password,
+                       setup ? std::string_view(setup_password_help) : std::string_view{});
         enter = username_enter || password_enter;
     }
     ImGui::EndDisabled();
@@ -181,16 +263,50 @@ void render_entry(EntryViewState& state, AuthSession& session, float entry_top)
         }
     }
     const int action = dialog.footer();
-    if (!pending && ready() && (action == 0 || enter)) {
-        if (choosing_path) {
-            session.submit(AuthSession::Action::base_path, {{panel_base_path_key, state.base_path}});
-        } else {
-            session.submit(setup ? AuthSession::Action::setup : AuthSession::Action::sign_in,
-                           {{"username", state.username.data()}, {"password", state.password.data()}});
-            state.password.fill('\0');
+    if (!pending) {
+        if (setup) {
+            if ((offer || enrolling) && action == 0) {
+                change_setup_step(state, offer ? SetupStep::credentials : SetupStep::pattern_offer);
+            } else if (offer && action == 2) {
+                change_setup_step(state, SetupStep::pattern_enrollment);
+            } else if (enrolling && action == 1) {
+                state.enrollment.reset();
+                state.scroll_to_form_top = true;
+            } else if (!offer && !enrolling && ready() && (action == 0 || enter)) {
+                session.clear_error();
+                change_setup_step(state, SetupStep::pattern_offer);
+            } else if ((offer && action == 1) || (enrolling && action == 2 && ready())) {
+                view::Json request{{"username", state.username.data()}, {"password", state.password.data()}};
+                if (enrolling) {
+                    request["pattern"] = state.enrollment.input.pattern();
+                }
+                session.submit(AuthSession::Action::setup, request);
+                state.password.fill('\0');
+                change_setup_step(state, SetupStep::credentials);
+            }
+        } else if (sign_in_with_pattern) {
+            if (password_fallback && action == 0) {
+                change_sign_in_mode(state, session, true);
+            } else if (state.pattern.ready()) {
+                session.submit(AuthSession::Action::sign_in, {{"pattern", state.pattern.pattern()}});
+                state.pattern.reset();
+            }
+        } else if (pattern_fallback && action == 0) {
+            change_sign_in_mode(state, session, false);
+        } else if (ready() && (action == (pattern_fallback ? 1 : 0) || enter)) {
+            if (choosing_path) {
+                session.submit(AuthSession::Action::base_path, {{panel_base_path_key, state.base_path}});
+            } else {
+                session.submit(AuthSession::Action::sign_in,
+                               {{"username", state.username.data()}, {"password", state.password.data()}});
+                state.password.fill('\0');
+            }
         }
     }
-    state.message = session.pending() ? busy_description : feedback;
+    state.message = session.pending() ? busy_description : session.error();
+    if (state.message.empty() && signing_in && session.pattern_state() == PatternState::locked) {
+        state.message = pattern_locked_message;
+    }
 }
 
 std::string describe_entry(const EntryViewState& state)
@@ -198,8 +314,26 @@ std::string describe_entry(const EntryViewState& state)
     if (state.page == EntryPage::checking) {
         return checking_message;
     }
+    if (state.checking_sign_in) {
+        return checking_sign_in_message;
+    }
     std::string result = title(state.page);
     result += '.';
+    if (state.page == EntryPage::setup && state.setup_step == EntryViewState::SetupStep::pattern_offer) {
+        result += " Pattern sign-in offer.";
+        result += ' ';
+        result += view::pattern_sign_in_help;
+        result += ' ';
+        result += view::pattern_confirmation_help;
+    }
+    if (state.pattern_sign_in || (state.page == EntryPage::setup &&
+                                  state.setup_step == EntryViewState::SetupStep::pattern_enrollment)) {
+        result += " Pattern sign-in.";
+        if (state.page == EntryPage::setup) {
+            result += ' ';
+            result += state.enrollment.description();
+        }
+    }
     if (!state.message.empty()) {
         result += ' ' + state.message;
     }

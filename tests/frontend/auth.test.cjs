@@ -7,6 +7,7 @@ const { authFixture, fixtureSession, timeout } = require('../backend/auth_fixtur
 const { selectPanelTheme, waitForTheme } = require('./workspace_fixture.cjs');
 
 const viewport = { width: 1280, height: 800 };
+const patternSignInDialogWidth = 650;
 
 function waitForStatus(page, name) {
     return page.getByRole('img', { name, exact: true }).waitFor({ timeout });
@@ -60,6 +61,118 @@ async function entryDialogBottom(page) {
     return y + outline.at(-1) + 1;
 }
 
+async function patternGrid(page) {
+    await settleCanvas(page);
+    const clip = { x: 0, y: 80, ...page.viewportSize() };
+    clip.height -= clip.y;
+    const { width } = clip;
+    const pixels = new Set(await matchingPixels(page, clip, [234, 235, 255]));
+    const centers = [];
+    // Isolate small, solid dots from text and find the evenly spaced 4×4 array.
+    while (pixels.size) {
+        const [first] = pixels;
+        const component = [first];
+        pixels.delete(first);
+        let left = width;
+        let right = 0;
+        let top = clip.height;
+        let bottom = 0;
+        for (const pixel of component) {
+            const x = pixel % width;
+            const y = Math.floor(pixel / width);
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+            top = Math.min(top, y);
+            bottom = Math.max(bottom, y);
+            for (const neighbor of [pixel - 1, pixel + 1, pixel - width, pixel + width]) {
+                if (pixels.delete(neighbor)) component.push(neighbor);
+            }
+        }
+        const w = right - left + 1;
+        const h = bottom - top + 1;
+        if (w >= 4 && w <= 10 && h >= 4 && h <= 10 && component.length >= w * h * 0.6) {
+            centers.push({ x: (left + right) / 2 + clip.x, y: (top + bottom) / 2 + clip.y });
+        }
+    }
+    const near = (a, b) => Math.abs(a - b) <= 1.5;
+    for (const start of centers) {
+        for (const end of centers) {
+            const step = (end.x - start.x) / 3;
+            if (step < 20 || step > 65 || !near(start.y, end.y)) continue;
+            const nodes = Array.from({ length: 16 }, (_, i) => centers.find(point =>
+                near(point.x, start.x + (i % 4) * step) && near(point.y, start.y + Math.floor(i / 4) * step)));
+            if (nodes.every(Boolean)) return nodes;
+        }
+    }
+    assert.fail('Expected sixteen evenly spaced pattern nodes.');
+}
+
+async function drawPattern(page, path, { touch, beforeRelease, cancel = false } = {}) {
+    const grid = await patternGrid(page);
+    const [start, ...points] = path.map(index => grid[index]);
+    if (touch) {
+        const send = (type, point) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [point] : [] });
+        await send('touchStart', start);
+        for (const point of points) await send('touchMove', point);
+        await send(cancel ? 'touchCancel' : 'touchEnd');
+    } else {
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        await settleCanvas(page);
+        for (const point of points) {
+            await page.mouse.move(point.x, point.y);
+            await settleCanvas(page);
+        }
+        await beforeRelease?.();
+        await page.mouse.up();
+    }
+    await settleCanvas(page);
+}
+
+const clickAt = (page, x, y) => page.mouse.click(x, y, { delay: 40 });
+
+async function activatePaintedButton(page, x, top, bottom, last = false) {
+    await page.mouse.move(0, 0);
+    await settleCanvas(page);
+    const pixels = await matchingPixels(page, { x, y: top, width: 1, height: bottom - top }, [69, 64, 79]);
+    const runs = [];
+    let start = 0;
+    for (let i = 1; i <= pixels.length; i++) {
+        if (pixels[i] === pixels[i - 1] + 1) continue;
+        if (i - start >= 12) runs.push((pixels[start] + pixels[i - 1]) / 2 + top);
+        start = i;
+    }
+    const y = last ? runs.at(-1) : runs[0];
+    assert.ok(y, 'Expected an enabled button.');
+    await clickAt(page, x, y);
+}
+
+async function patternAction(page, x, last = false) {
+    const grid = await patternGrid(page);
+    const top = Math.ceil(grid.at(-1).y);
+    await activatePaintedButton(page, x, top, Math.min(top + 195, page.viewportSize().height), last);
+}
+
+async function actionLeftOfInput(page, field) {
+    const { width } = page.viewportSize();
+    const pixels = new Set(await matchingPixels(page,
+        { x: 0, y: field.y + 9, width, height: 1 }, [13, 11, 14]));
+    let left = field.x;
+    while (pixels.has(left - 1)) left--;
+    return left + 5;
+}
+
+async function activateEntryAction(page, { fromRight = 42, dialogWidth = 500 } = {}) {
+    const { width } = page.viewportSize();
+    const right = (width + Math.min(width - 24, dialogWidth)) / 2 - 12;
+    await clickAt(page, right - fromRight, await entryDialogBottom(page) - 25);
+}
+
+function waitForSignIn(page) {
+    return page.waitForResponse(response => response.url().endsWith('/api/auth/sign-in') &&
+        response.request().method() === 'POST', { timeout });
+}
+
 async function holdFirstAuthRequest(page, endpoint) {
     const gate = Promise.withResolvers();
     let requests = 0;
@@ -90,6 +203,16 @@ async function submitCredentials(page, { username, password }, pastePassword = f
     await fillInput(page, fields[0], username);
     await fillInput(page, fields[1], password, pastePassword);
     await page.keyboard.press('Enter');
+}
+
+async function showPatternOffer(page, credentials, pastePassword = false) {
+    await submitCredentials(page, credentials, pastePassword);
+    await waitForStatus(page, /Pattern sign-in offer\..*Draw the same pattern twice to confirm it\./);
+}
+
+async function finishSetupWithPassword(page, credentials, pastePassword = false) {
+    await showPatternOffer(page, credentials, pastePassword);
+    await activateEntryAction(page, { fromRight: 180 });
 }
 
 async function submitBasePath(page, value) {
@@ -387,7 +510,7 @@ test('completes remote setup with the installer link after closing the original 
     await resumed.goto(fixture.origin + '/#setup=' + 'b'.repeat(64));
     await waitForStatus(resumed, 'Set up administrator. Setup.');
     const rejected = resumed.waitForResponse(setupEndpoint, { timeout });
-    await submitCredentials(resumed, credentials);
+    await finishSetupWithPassword(resumed, credentials);
     assert.equal((await rejected).status(), 403);
     await waitForStatus(resumed, 'Set up administrator. Open the setup URL printed by the installer. Setup.');
 
@@ -397,7 +520,7 @@ test('completes remote setup with the installer link after closing the original 
     await resumed.reload();
     await waitForStatus(resumed, 'Set up administrator. Setup.');
     const created = resumed.waitForResponse(setupEndpoint, { timeout });
-    await submitCredentials(resumed, credentials);
+    await finishSetupWithPassword(resumed, credentials);
     const createdResponse = await created;
     assert.equal(createdResponse.status(), 201);
     assert.equal(await createdResponse.request().headerValue('x-wave-setup-token'), token);
@@ -456,7 +579,7 @@ test('sets a panel base path, authenticates an administrator and closes the term
     const heldSetup = await holdFirstAuthRequest(page, setupEndpoint);
     let rejectedSetup;
     try {
-        await submitCredentials(page, { ...credentials, password: 'Password1' });
+        await finishSetupWithPassword(page, { ...credentials, password: 'Password1' });
         await waitForStatus(page, 'Set up administrator. Operation in progress. Setup.');
         const bottom = await entryDialogBottom(page);
         await page.mouse.click(820, bottom - 25, { delay: 40 });
@@ -470,7 +593,7 @@ test('sets a panel base path, authenticates an administrator and closes the term
     assert.equal((await rejectedSetup).status(), 422);
     await waitForStatus(page, 'Set up administrator. Choose a less predictable password. A longer password may help. Setup.');
     const setup = page.waitForRequest(setupEndpoint, { timeout });
-    await submitCredentials(page, credentials, true);
+    await finishSetupWithPassword(page, credentials, true);
     assert.deepEqual((await setup).postDataJSON(), credentials);
 
     await waitForStatus(page, 'Sign in to Wave. Welcome.');
@@ -553,6 +676,204 @@ test('sets a panel base path, authenticates an administrator and closes the term
     assert.equal(new URL(page.url()).pathname, recovered + '/');
     assert.equal((await context.request.get(fixture.origin + base + '/')).status(), 404);
     assert.equal(JSON.parse(await readFile(fixture.database, 'utf8'))['panel-base-path'], recovered);
+});
+
+const patternGesture = [0, 3, 10, 14, 9, 13];
+const alternateGesture = [0, 3, 10, 14, 9, 5];
+const encodedPattern = '0123ae9d';
+
+test('offers optional pattern setup after password and signs in with pattern or fallback', async t => {
+    assert.ok(process.env.WAVE_SITE_DIR, 'Set WAVE_SITE_DIR to a built Wave frontend.');
+    const fixture = await authFixture(t, process.env.WAVE_SITE_DIR, { encrypted: false });
+    await fixture.start();
+    const panel = fixture.origin + fixture.basePath + '/';
+    const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport });
+    const credentials = { username: 'fixture-pattern', password: 'fixture pattern fallback passphrase q9F#6' };
+    const sixDotGesture = [0, 3, 10, 14];
+    const pattern = { pattern: '0123ae' };
+    const setupEndpoint = '**/api/auth/setup';
+    const signInEndpoint = '**/api/auth/sign-in';
+    const submissions = [];
+    const patternAttempts = [];
+    const recordPatternAttempt = request => {
+        if (request.method() === 'POST' && request.url().endsWith('/api/auth/sign-in')) {
+            const input = request.postDataJSON();
+            if (input.pattern) patternAttempts.push(input.pattern);
+        }
+    };
+    page.on('request', recordPatternAttempt);
+    page.on('request', request => {
+        if (request.url().endsWith('/api/auth/setup')) submissions.push(request.postDataJSON());
+    });
+
+    await page.goto(panel);
+    await waitForStatus(page, 'Set up administrator. Setup.');
+    await showPatternOffer(page, credentials);
+    assert.deepEqual(submissions, [], 'Continue displays the optional pattern offer before creating the account.');
+    await activateEntryAction(page);
+    await waitForStatus(page, /^Set up administrator\. Pattern sign-in\. Draw the same pattern twice to confirm it\./);
+    const enrollmentGrid = await patternGrid(page);
+    await drawPattern(page, alternateGesture);
+    await waitForStatus(page, /Repeat the pattern or use Reset\./);
+    await activateEntryAction(page, { fromRight: 200 });
+    await waitForStatus(page, /^Set up administrator\. Pattern sign-in\. Draw the same pattern twice to confirm it\./);
+
+    await drawPattern(page, sixDotGesture);
+    await waitForStatus(page, /Repeat the pattern or use Reset\./);
+    await drawPattern(page, alternateGesture);
+    await waitForStatus(page, /Patterns do not match\./);
+    await activateEntryAction(page);
+    await settleCanvas(page);
+    assert.deepEqual(submissions, [], 'A mismatched confirmation never reaches the server.');
+
+    await drawPattern(page, sixDotGesture);
+    await waitForStatus(page, /Pattern confirmed\./);
+    const setup = page.waitForResponse(setupEndpoint, { timeout });
+    await activateEntryAction(page);
+    assert.equal((await setup).status(), 201);
+    assert.deepEqual(submissions, [{ ...credentials, ...pattern }],
+        'Setup keeps the password and fills in skipped nodes along a straight drag.');
+
+    await waitForStatus(page, /^Sign in to Wave\. Pattern sign-in\./);
+    assert.deepEqual(await visibleInputs(page, 110, viewport.height - 30, 900), [],
+        'The default pattern screen has no username or password input.');
+    const signInGrid = await patternGrid(page);
+    const enrollmentSpan = enrollmentGrid[3].x - enrollmentGrid[0].x;
+    const signInSpan = signInGrid[3].x - signInGrid[0].x;
+    assert.ok(Math.abs(enrollmentSpan - 176) <= 2, 'The enrollment grid is 30% larger.');
+    assert.ok(Math.abs(signInSpan - enrollmentSpan) <= 1, 'Enrollment and sign-in use the same grid size.');
+    await activateEntryAction(page, { dialogWidth: patternSignInDialogWidth, fromRight: 180 });
+    await waitForStatus(page, /^Sign in to Wave\.(?! Pattern sign-in\.)/);
+    const fields = await visibleInputs(page, 110, viewport.height - 30);
+    assert.equal(fields.length, 2, 'The password fallback shows both credential fields.');
+    const invalidCredentials = { ...credentials, username: 'invalid fixture name' };
+    await fillInput(page, fields[0], invalidCredentials.username);
+    await fillInput(page, fields[1], invalidCredentials.password);
+    const passwordAttempt = waitForSignIn(page);
+    await activateEntryAction(page);
+    const passwordRejection = await passwordAttempt;
+    assert.equal(passwordRejection.status(), 401);
+    assert.deepEqual(passwordRejection.request().postDataJSON(), invalidCredentials);
+    await waitForStatus(page, /The username or password was rejected\./);
+    await activateEntryAction(page, { fromRight: 145 });
+    await waitForStatus(page, /^Sign in to Wave\. Pattern sign-in\./);
+
+    await drawPattern(page, [0, 3]);
+    assert.deepEqual(patternAttempts, [], 'An incomplete pattern does not submit.');
+    const rejected = waitForSignIn(page);
+    await drawPattern(page, alternateGesture, {
+        beforeRelease: () => assert.deepEqual(patternAttempts, [], 'Wait for release before signing in.'),
+    });
+    const rejection = await rejected;
+    assert.equal(rejection.status(), 401);
+    assert.deepEqual(rejection.request().postDataJSON(), { pattern: '0123ae95' });
+    await waitForStatus(page, /pattern was rejected\./i);
+    assert.deepEqual(patternAttempts, ['0123ae95']);
+
+    // The backend tests exercise the attempt limit. Drive the browser's lock response without waiting through it.
+    const lockPattern = route => route.request().method() === 'POST' ? route.fulfill({ status: 423 }) : route.continue();
+    await page.route(signInEndpoint, lockPattern);
+    const locked = waitForSignIn(page);
+    await drawPattern(page, sixDotGesture);
+    assert.equal((await locked).status(), 423);
+    await page.unroute(signInEndpoint, lockPattern);
+    await waitForStatus(page, /Pattern sign-in is locked\. Use your username and password\./);
+
+    const signedIn = waitForSignIn(page);
+    await submitCredentials(page, credentials);
+    const response = await signedIn;
+    assert.equal(response.status(), 204);
+    assert.deepEqual(response.request().postDataJSON(), credentials);
+    const workspace = /Wave Server Status.*CPU/;
+    await waitForStatus(page, workspace);
+
+    const phone = await browser.newPage({ viewport: { width: 320, height: 568 }, deviceScaleFactor: 2,
+        isMobile: true, hasTouch: true });
+    const touch = await phone.context().newCDPSession(phone);
+    phone.on('request', recordPatternAttempt);
+    await phone.goto(panel);
+    await waitForStatus(phone, /^Sign in to Wave\. Pattern sign-in\./);
+    await drawPattern(phone, sixDotGesture, { touch, cancel: true });
+    assert.deepEqual(patternAttempts, ['0123ae95', pattern.pattern], 'A canceled touch does not submit.');
+    const phoneSignIn = waitForSignIn(phone);
+    await drawPattern(phone, sixDotGesture, { touch });
+    const phoneResponse = await phoneSignIn;
+    assert.equal(phoneResponse.status(), 204);
+    assert.deepEqual(phoneResponse.request().postDataJSON(), pattern);
+    await waitForStatus(phone, workspace);
+});
+
+test('enables and removes an optional pattern in Panel settings while keeping the password', async t => {
+    assert.ok(process.env.WAVE_SITE_DIR, 'Set WAVE_SITE_DIR to a built Wave frontend.');
+    const fixture = await authFixture(t, process.env.WAVE_SITE_DIR, { encrypted: false });
+    await fixture.start();
+    const panel = fixture.origin + fixture.basePath + '/';
+    const cookie = await fixtureSession(fixture);
+    const equal = cookie.indexOf('=');
+    const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
+    t.after(() => browser.close());
+    const context = await browser.newContext({ viewport: { ...viewport, height: 1280 } });
+    await context.addCookies([{ name: cookie.slice(0, equal), value: cookie.slice(equal + 1), url: fixture.origin,
+        httpOnly: true, sameSite: 'Strict' }]);
+    const page = await context.newPage();
+    const workspace = /Wave Server Status.*CPU/;
+    await page.goto(panel);
+    await waitForStatus(page, workspace);
+    await page.getByRole('link', { name: 'Settings', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await waitForStatus(page, /Panel tab\. Administrator settings.*Pattern sign-in off\./);
+
+    const [, currentPassword, , patternOptions] = await visibleInputs(page, 110, 700, 850);
+    assert.ok(currentPassword && patternOptions, 'Expected current password and pattern options in the administrator card.');
+    const password = 'fixture core test passphrase 4Kq7v';
+    await fillInput(page, currentPassword, password);
+    await clickAt(page, patternOptions.x, patternOptions.y);
+    await settleCanvas(page);
+    await clickAt(page, patternOptions.x, patternOptions.y + 57);
+    await waitForStatus(page, /Pattern enrollment\. Draw the same pattern twice to confirm it\./);
+    await settleCanvas(page);
+    const actionX = await actionLeftOfInput(page, currentPassword);
+    await drawPattern(page, patternGesture);
+    await waitForStatus(page, /Repeat the pattern or use Reset\./);
+    await drawPattern(page, patternGesture);
+    await waitForStatus(page, /Pattern confirmed\./);
+    const saved = page.waitForResponse('**/api/auth/admin', { timeout });
+    await patternAction(page, actionX, true);
+    const update = await saved;
+    assert.equal(update.status(), 204);
+    assert.deepEqual(update.request().postDataJSON(), { username: 'fixture-admin', current_password: password,
+        pattern: encodedPattern });
+    await waitForStatus(page, /^Sign in to Wave\. Pattern sign-in\./);
+
+    const signedIn = waitForSignIn(page);
+    await drawPattern(page, patternGesture);
+    const accepted = await signedIn;
+    assert.equal(accepted.status(), 204);
+    assert.deepEqual(accepted.request().postDataJSON(), { pattern: encodedPattern });
+    await waitForStatus(page, workspace);
+    await page.getByRole('link', { name: 'Settings', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await waitForStatus(page, /Administrator settings.*Pattern sign-in enabled\./);
+
+    const [, passwordConfirmation, , enabledOptions] = await visibleInputs(page, 110, 700, 850);
+    assert.ok(passwordConfirmation && enabledOptions, 'Expected the same password field after activating a pattern.');
+    await fillInput(page, passwordConfirmation, password);
+    await clickAt(page, enabledOptions.x, enabledOptions.y);
+    await settleCanvas(page);
+    await clickAt(page, enabledOptions.x, enabledOptions.y + 82);
+    await settleCanvas(page);
+    const removalX = await actionLeftOfInput(page, passwordConfirmation);
+    const removed = page.waitForResponse('**/api/auth/admin', { timeout });
+    await activatePaintedButton(page, removalX, enabledOptions.y + 16, enabledOptions.y + 155);
+    const removal = await removed;
+    assert.equal(removal.status(), 204);
+    assert.deepEqual(removal.request().postDataJSON(), { username: 'fixture-admin', current_password: password,
+        pattern: null });
+    await waitForStatus(page, 'Sign in to Wave. Welcome.');
+    await submitCredentials(page, { username: 'fixture-admin', password });
+    await waitForStatus(page, workspace);
 });
 
 test('changes the panel base path from Settings and moves signed-in tabs', async t => {

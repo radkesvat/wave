@@ -606,19 +606,31 @@
           }
           event.preventDefault();
           if (!event.isPrimary) {
+            if (touch?.pattern) Module['_wave_pattern_touch_end'](0, 0, true);
             touch = null;
             return;
           }
           const bounds = canvas.getBoundingClientRect();
+          const x = event.clientX - bounds.left;
+          const y = event.clientY - bounds.top;
+          const pattern = Module['_wave_pattern_touch_begin'](x, y);
           touch = {
             id: event.pointerId, x: event.clientX, y: event.clientY,
             lastX: event.clientX, lastY: event.clientY, panning: false,
-            topology: Module['_wave_topology_at'](event.clientX - bounds.left, event.clientY - bounds.top),
-            pageScroll: usesDocumentScroll(event, bounds)
+            pattern, topology: !pattern && Module['_wave_topology_at'](x, y),
+            pageScroll: !pattern && usesDocumentScroll(event, bounds)
           };
         });
         canvas.addEventListener("pointermove", event => {
           if (touch?.id !== event.pointerId) return;
+          if (touch.pattern) {
+            const bounds = canvas.getBoundingClientRect();
+            const samples = event.getCoalescedEvents?.() ?? [];
+            for (const sample of samples.length ? samples : [event]) {
+              Module['_wave_pattern_touch_move'](sample.clientX - bounds.left, sample.clientY - bounds.top);
+            }
+            return;
+          }
           touch.panning ||= Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 8;
           if (!touch.panning) return;
           const dx = touch.lastX - event.clientX;
@@ -635,6 +647,7 @@
         });
         function cancelTouch(event) {
           if (touch?.id !== event.pointerId) return;
+          if (touch.pattern) Module['_wave_pattern_touch_end'](0, 0, true);
           if (touch.topology) Module['_wave_end_topology_touch']();
           touch = null;
         }
@@ -643,11 +656,18 @@
         canvas.addEventListener("pointerup", event => {
           if (touch?.id !== event.pointerId) return;
           const tapped = !touch.panning;
+          const pattern = touch.pattern;
           if (touch.topology) Module['_wave_end_topology_touch']();
           touch = null;
-          if (!tapped) return;
+          if (!pattern && !tapped) return;
           const bounds = canvas.getBoundingClientRect();
-          Module['_wave_tap_panel'](event.clientX - bounds.left, event.clientY - bounds.top);
+          const x = event.clientX - bounds.left;
+          const y = event.clientY - bounds.top;
+          if (pattern) {
+            Module['_wave_pattern_touch_end'](x, y, false);
+          } else {
+            Module['_wave_tap_panel'](x, y);
+          }
         });
 
         function contentViewport() {

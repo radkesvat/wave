@@ -41,6 +41,10 @@ class Dialog {
     {
         return visible_;
     }
+    float body_height_limit() const
+    {
+        return body_height_limit_;
+    }
     int footer();
 
   private:
@@ -57,6 +61,7 @@ class Dialog {
     bool busy_ = false;
     std::string_view footer_error_;
     bool reveal_footer_error_ = false;
+    float body_height_limit_ = 0;
     float action_offset_ = 0;
     float button_height_ = 0;
     int last_row_ = 0;

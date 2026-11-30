@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <locale>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -87,6 +88,9 @@ Access route_access(std::string_view route, std::string_view method, bool bootst
     }
     if (method != "GET" && method != "HEAD") {
         return Access::missing;
+    }
+    if (route == sign_in_route) {
+        return Access::entry;
     }
     if (std::ranges::find(page_routes, route) != std::end(page_routes)) {
         if ((bootstrap && (route == "/index.html" || route == "/setup")) ||
@@ -231,17 +235,58 @@ Decision not_found(Response& response)
     return reject(response, 404);
 }
 
-std::string_view credential(const Json& input, const char* name)
+std::string_view text_field(const Json& input, const char* name)
 {
     const auto field = input.find(name);
     return field != input.end() && field->is_string() ? field->get_ref<const std::string&>()
-                                                      : std::string_view{};
+                                                     : std::string_view{};
+}
+
+std::optional<AuthStore::Credential> current_credential(const Json& input)
+{
+    const auto password = input.find("current_password");
+    const auto pattern = input.find("current_pattern");
+    const bool has_password = password != input.end();
+    const bool has_pattern = pattern != input.end();
+    if (has_password == has_pattern) {
+        return std::nullopt;
+    }
+    const auto& value = has_password ? *password : *pattern;
+    if (!value.is_string()) {
+        return std::nullopt;
+    }
+    return AuthStore::Credential{has_password ? AuthStore::Method::password : AuthStore::Method::pattern,
+                                 value.get_ref<const std::string&>()};
+}
+
+std::string_view pattern_state_name(AuthStore::PatternState state)
+{
+    switch (state) {
+    case AuthStore::PatternState::available:
+        return "available";
+    case AuthStore::PatternState::locked:
+        return "locked";
+    case AuthStore::PatternState::unavailable:
+        return "unavailable";
+    }
+    return "unavailable";
+}
+
+Json sign_in_options_data(AuthStore::SignInOptions options)
+{
+    return {{"pattern_state", pattern_state_name(options.pattern_state)},
+            {"password_configured", options.password_configured}};
 }
 
 Json session_data(const AuthStore::Session& session)
 {
-    return {{"type", "session"}, {"username", session.username}, {"expires_at", session.expires_at},
-            {"session_id", session.id}};
+    Json data = sign_in_options_data(session.options);
+    data["type"] = "session";
+    data["username"] = session.username;
+    data["expires_at"] = session.expires_at;
+    data["session_id"] = session.id;
+    data["sign_in_method"] = session.options.pattern_state == AuthStore::PatternState::available ? "pattern" : "password";
+    return data;
 }
 
 } // namespace
@@ -366,6 +411,10 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
             (read && req.has_header("Transfer-Encoding"))) {
             return reject(res, 413);
         }
+        if (read && suffix == sign_in_route) {
+            res.set_content(sign_in_options_data(store->sign_in_options()).dump(), "application/json");
+            return Decision::Handled;
+        }
         return Decision::Unhandled;
     });
 
@@ -437,13 +486,16 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
             return;
         }
         const auto input = Json::parse(body, nullptr, false);
-        const auto username = credential(input, "username");
-        const auto password = credential(input, "password");
+        const auto username = text_field(input, "username");
         if (!AuthStore::valid_username(username)) {
             res.status = 400;
             return;
         }
-        switch (store->setup(username, password, setup_token(req))) {
+        std::optional<std::string_view> pattern;
+        if (input.contains("pattern")) {
+            pattern = text_field(input, "pattern");
+        }
+        switch (store->setup(username, text_field(input, "password"), pattern, setup_token(req))) {
         case AuthStore::SetupResult::created:
             res.status = 201;
             break;
@@ -453,7 +505,7 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
         case AuthStore::SetupResult::forbidden:
             res.status = 403;
             break;
-        case AuthStore::SetupResult::invalid_password:
+        case AuthStore::SetupResult::invalid_credential:
             res.status = 400;
             break;
         case AuthStore::SetupResult::weak_password:
@@ -464,14 +516,17 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
 
     post_panel_json(server, panel_route(sign_in_route), [store, secure](const Request&, Response& res, std::string_view body) {
         const auto input = Json::parse(body, nullptr, false);
-        const auto username = credential(input, "username");
-        const auto password = credential(input, "password");
-        if (!AuthStore::valid_username(username) || !AuthStore::valid_password_input(password)) {
-            res.status = 401;
-            return;
-        }
         AuthStore::IssuedSession session;
-        switch (store->sign_in(username, password, session)) {
+        std::int64_t retry_after = 1;
+        AuthStore::SignInResult result = AuthStore::SignInResult::invalid;
+        if (const auto pattern = input.find("pattern"); pattern != input.end()) {
+            if (input.size() == 1 && pattern->is_string()) {
+                result = store->sign_in_pattern(pattern->get_ref<const std::string&>(), session, retry_after);
+            }
+        } else if (const auto username = text_field(input, "username"); AuthStore::valid_username(username)) {
+            result = store->sign_in_password(username, text_field(input, "password"), session);
+        }
+        switch (result) {
         case AuthStore::SignInResult::accepted:
             set_cookie(res, secure, session.token, session.lifetime_seconds);
             res.status = 204;
@@ -480,8 +535,11 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
             res.status = 401;
             break;
         case AuthStore::SignInResult::busy:
-            res.set_header("Retry-After", "1");
+            res.set_header("Retry-After", std::to_string(retry_after));
             res.status = 429;
+            break;
+        case AuthStore::SignInResult::pattern_unavailable:
+            res.status = 423;
             break;
         }
     });
@@ -494,16 +552,22 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
 
     post_panel_json(server, panel_route("/api/auth/admin"), [store, secure](const Request& req, Response& res, std::string_view body) {
         const auto input = Json::parse(body, nullptr, false);
-        const auto username = credential(input, "username");
-        const auto current_password = credential(input, "current_password");
-        const auto new_password = input.find("password");
-        if (!AuthStore::valid_username(username) || !AuthStore::valid_password_input(current_password) ||
-            new_password == input.end() || !new_password->is_string()) {
+        const auto username = text_field(input, "username");
+        const auto current = current_credential(input);
+        const auto password = input.find("password");
+        const auto pattern = input.find("pattern");
+        if (!AuthStore::valid_username(username) || !current || (password != input.end() && !password->is_string()) ||
+            (pattern != input.end() && !pattern->is_null() &&
+             (!pattern->is_string() || pattern->get_ref<const std::string&>().empty()))) {
             res.status = 400;
             return;
         }
-        const auto& password = new_password->get_ref<const std::string&>();
-        switch (store->update_admin(session_cookie(req), username, current_password, password)) {
+        AuthStore::Changes changes{text_field(input, "password"), std::nullopt};
+        if (pattern != input.end()) {
+            changes.pattern = text_field(input, "pattern");
+        }
+        std::int64_t retry_after = 1;
+        switch (store->update_admin(session_cookie(req), username, *current, changes, retry_after)) {
         case AuthStore::UpdateResult::updated:
             set_cookie(res, secure, {});
             res.status = 204;
@@ -514,14 +578,14 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
         case AuthStore::UpdateResult::invalid:
             res.status = 403;
             break;
-        case AuthStore::UpdateResult::invalid_password:
+        case AuthStore::UpdateResult::invalid_credential:
             res.status = 400;
             break;
         case AuthStore::UpdateResult::weak_password:
             res.status = 422;
             break;
         case AuthStore::UpdateResult::busy:
-            res.set_header("Retry-After", "1");
+            res.set_header("Retry-After", std::to_string(retry_after));
             res.status = 429;
             break;
         }

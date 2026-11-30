@@ -10,6 +10,13 @@ inline constexpr char new_password_requirements[] =
     "Use at least 6 characters, including a letter A–Z or a–z and a digit 0–9. Symbols are optional.";
 inline constexpr char base_path_format_error[] =
     "Enter a path such as /panel with a leading slash and no trailing slash.";
+inline constexpr char pattern_locked_message[] = "Pattern sign-in is locked. Use your username and password.";
+
+enum class PatternState {
+    unavailable,
+    available,
+    locked
+};
 
 class AuthSession {
   public:
@@ -30,8 +37,10 @@ class AuthSession {
 
     void start();
     void submit(Action action, const nlohmann::json& input);
-    void request_failed(int status);
-    void set_identity(const char* username, const char* session_id);
+    void request_failed(int status, int retry_seconds);
+    void set_sign_in_options(PatternState pattern, bool password_configured);
+    void set_identity(const char* username, const char* session_id, PatternState pattern,
+                      bool password_configured);
 
     Page page() const
     {
@@ -65,11 +74,28 @@ class AuthSession {
     {
         return base_path_;
     }
+    bool checking_sign_in_options() const
+    {
+        return checking_sign_in_options_;
+    }
+    PatternState pattern_state() const
+    {
+        return pattern_state_;
+    }
+    bool password_configured() const
+    {
+        return password_configured_;
+    }
 
   private:
     Page page_ = Page::checking;
     Action action_ = Action::sign_in;
+    PatternState pattern_state_ = PatternState::unavailable;
+    bool password_configured_ = true;
+    bool checking_sign_in_options_ = false;
     bool pending_ = false;
+    bool submitted_pattern_ = false;
+    bool submitted_current_pattern_ = false;
     std::string error_;
     std::string username_;
     std::string session_id_;

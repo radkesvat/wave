@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core_settings_view.h"
+#include "pattern_enrollment.h"
 
 #include <array>
 #include <cstdint>
@@ -47,6 +48,12 @@ struct SettingsViewState {
         core
     };
 
+    enum class PatternChange {
+        keep,
+        enroll,
+        remove
+    };
+
     Tab tab = Tab::panel;
     CanvasViewport scroll_bounds{};
     CoreSettingsDraft core;
@@ -59,6 +66,9 @@ struct SettingsViewState {
     std::array<char, 65> admin_username{};
     std::array<char, 257> current_password{};
     std::array<char, 257> new_password{};
+    view::PatternInput current_pattern;
+    PatternChange pattern_change = PatternChange::keep;
+    view::PatternEnrollment new_pattern;
 };
 
 void update_settings(SettingsViewState& state, PreviewSession& session);

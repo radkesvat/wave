@@ -1,5 +1,6 @@
 #include "panel_settings.h"
 
+#include "auth_store.h"
 #include "panel_base_path.h"
 #include "session_settings.h"
 #include "waterwall_schematic.h"
@@ -774,6 +775,12 @@ Json PanelDatabase::capture_panel_backup() const
     std::lock_guard lock(impl_->write_mutex);
     const auto saved = impl_->read_existing();
     const auto& admin = saved.at("admin").at(0);
+    Json credential = {{"username", admin.at("username")}};
+    for (const auto* key : {"password", "pattern"}) {
+        if (const auto hash = admin.find(key); hash != admin.end()) {
+            credential[key] = *hash;
+        }
+    }
     const auto& listen = saved.at("listen");
     const auto saved_tls = saved.value("tls", Json::object());
     Json tls = {{"enabled", saved_tls.value("enabled", false)}};
@@ -795,7 +802,7 @@ Json PanelDatabase::capture_panel_backup() const
             donation = {{"answer", *answer}, {"answered_at", *time}};
         }
     }
-    return {{"admin", Json::array({{{"username", admin.at("username")}, {"password", admin.at("password")}}})},
+    return {{"admin", Json::array({std::move(credential)})},
             {panel_base_path_key, saved.at(panel_base_path_key)},
             {"listen", {{"host", listen.at("host")}, {"port", listen.at("port")}}},
             {"tls", std::move(tls)},
@@ -814,12 +821,7 @@ void PanelDatabase::validate_panel_backup(const Json& panel) const
     if (!path.is_string() || !valid_panel_base_path(path.get_ref<const std::string&>())) {
         throw std::runtime_error("The backup contains an invalid panel base path.");
     }
-    const auto& admins = panel.at("admin");
-    if (!admins.is_array() || admins.size() != 1 ||
-        !has_exact_keys(admins.front(), {"username", "password"}) || !admins.front().at("username").is_string() ||
-        !admins.front().at("password").is_string()) {
-        throw std::runtime_error("The backup must contain one Wave administrator with a username and password hash.");
-    }
+    AuthStore::validate_admin_backup(panel.at("admin"));
     if (!has_exact_keys(panel.at("listen"), {"host", "port"})) {
         throw std::runtime_error("The backup contains invalid Wave listener settings.");
     }

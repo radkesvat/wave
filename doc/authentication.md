@@ -11,8 +11,8 @@ account summaries while WaterWall is running. [Nodes and AuthenticationServer us
 Native Linux backend builds enable `WAVE_ENABLE_AUTH` by default. This option
 controls built-in HTTPS support. All backend builds use OpenSSL 3 Crypto for
 session signing and random numbers and the Argon2 reference implementation
-release `20190702` for password hashing. The same frontend build serves HTTP
-and HTTPS. [Argon2 reference release](https://github.com/P-H-C/phc-winner-argon2/releases/tag/20190702)
+release `20190702` for administrator credential hashing. The same frontend
+build serves HTTP and HTTPS. [Argon2 reference release](https://github.com/P-H-C/phc-winner-argon2/releases/tag/20190702)
 
 ```sh
 cmake --preset backend-release
@@ -35,11 +35,18 @@ On POSIX hosts the database is owned by the service account with mode
 the service account and trusted operators.
 
 The `admin` array holds one administrator after setup. Its object contains
-the `username` and a salted Argon2id PHC string in `password`. Wave generates
+the `username`, a salted Argon2id PHC string in `password`, and an optional
+salted Argon2id PHC string in `pattern`. Wave generates
 hashes with Argon2 version 19, 64 MiB of memory, three passes, and four lanes.
-The `auth` object holds the JWT signing key and active session records. If you
-replace the administrator hash manually, stop Wave and remove `auth` before
+The `auth` object holds the JWT signing key, active session records, and
+pattern attempt history. If you replace an administrator hash manually,
+stop Wave and remove `auth` before
 restarting to revoke existing sessions. [Argon2 parameters](https://www.rfc-editor.org/rfc/rfc9106.html#section-4)
+
+For a database or backup created with an earlier pattern-only administrator,
+sign in with the pattern and add a password in **Settings → Panel →
+Administrator**. Wave enforces the five-attempt limit during migration.
+The 30-failure lock applies after the account has a password fallback.
 
 When upgrading, keep the listener and TLS settings in `wave-db.json` and
 complete administrator setup again if `admin` is empty. Earlier versions
@@ -50,7 +57,7 @@ the launch command.
 
 Use a dedicated HTTPS hostname for remote administration. Wave terminates
 TLS directly and requires TLS 1.2 or newer. A missing or false
-`tls.enabled` starts the HTTP listener, where browsers send passwords and
+`tls.enabled` starts the HTTP listener, where browsers send credentials and
 session cookies over the network in cleartext.
 
 In **Settings → Panel → TLS**, turn on **Enable TLS**, enter the domain and
@@ -136,23 +143,44 @@ routes that use the previous URL.
 ## Set up the administrator
 
 For HTTPS, use the configured `tls.domain` and the listener port. The browser
-omits the port for 443. Open the panel at its base path. On **Set up administrator**,
+omits the port for 443. Open the panel at its base path. In **Set up administrator**,
 enter a username of up to 64 ASCII letters, digits, periods, underscores,
-or hyphens. New passwords need at least 6 characters, including an English
-letter (A–Z or a–z) and a digit (0–9). Symbols are optional. Wave accepts
-up to 256 UTF-8 bytes and rejects ASCII control characters. It checks for
-common passwords and predictable patterns using zxcvbn-c locally. Select
-**Create administrator**, then sign in with the new credentials.
+or hyphens, and a password. New passwords need at least 6 characters, including
+an English letter (A–Z or a–z) and a digit (0–9). Symbols are optional.
+Wave accepts up to 256 UTF-8 bytes, rejects ASCII control characters, and
+checks for common passwords using zxcvbn-c locally. Use the **(?)** hints
+beside the fields to read their requirements.
+
+Select **Continue** to choose whether to enable the pattern shortcut.
+Select **Skip for now** to create the account with username and password sign-in.
+To enable the shortcut, select **Set up pattern**. Draw the same pattern twice
+to confirm it. Drag continuously through at least six distinct points on the
+4×4 grid. A straight stroke includes unused points it crosses. Release the
+first drawing, then repeat it on the grid. Select **Reset** to start over or
+**Create administrator** once both drawings match.
+
+With the shortcut enabled, the sign-in page opens to the pattern grid.
+Draw your pattern and release it to sign in. Select **Use username and password**
+in the footer to switch to the password form. Select **Use pattern** beside
+**Sign in** to return to the grid.
+Wave accepts five pattern attempts in any rolling minute. After 30 consecutive
+failed attempts it locks pattern sign-in and opens the username and password
+form. The limit and lock survive restarts. A successful pattern sign-in
+resets the failure count. Sign in with your password and configure a pattern
+in Settings to re-enable the shortcut after a lock.
+
 The setup and sign-in dialogs show a circular spinner in the lower-left
 corner while Wave checks the request.
 If sign-in fails, the message appears below the divider in the dialog footer.
 The sign-in background stays still when the browser requests reduced motion.
 [Pre-DNS verification](#verify-https-before-dns)
 
-To change the username or password, go to **Settings → Panel → Administrator**.
-Enter the current password and leave **New password** blank to keep it.
-Passwords created under an earlier policy still work at sign-in.
-**Save administrator** revokes all sessions and returns you to sign-in.
+Go to **Settings → Panel → Administrator** to change the username or password,
+or to set, replace, re-enable, or remove the shortcut. Enter your current
+password and leave **New password** blank to keep it. Draw the same pattern
+twice when enrolling or replacing it. Passwords created under an earlier
+policy still work at sign-in. **Save administrator** revokes all sessions and
+returns you to sign-in.
 
 ## Verify HTTPS before DNS
 
@@ -228,12 +256,27 @@ unauthenticated browser goes to sign-in, or administrator setup if the
 database has no account. The route examples below use `/panel` as the base path.
 
 Authentication POST requests require a same-origin `Origin`, JSON, and
-`X-Wave-CSRF: 1`. `POST /panel/api/auth/admin` takes `username`,
-`current_password`, and `password`. An empty new password keeps the
-current one. The session monitor at `/panel/ws/panel` and the workspace sockets
-check origin and session before upgrading. The monitor and `GET /panel/api/session`
-return the same identity fields, `type`, `username`, `expires_at`, and an opaque
-`session_id` for that sign-in. The panel can verify its session over HTTP when
+`X-Wave-CSRF: 1`. Setup takes `username`, `password`, and an optional
+`pattern`. Sign-in takes either `username` and `password`, or `pattern`
+alone. A pattern is a string of 6–16 unique lowercase hex digits, with grid
+points numbered row by row from `0` to `f`. Include any unused points between
+the endpoints of a straight stroke in sequence. Pattern attempts above the
+rate limit return HTTP 429 with `Retry-After` in seconds. A locked pattern
+returns HTTP 423.
+
+`GET /panel/api/auth/sign-in` advertises `pattern_state` (`unavailable`,
+`available`, or `locked`) and `password_configured` before sign-in.
+`POST /panel/api/auth/admin` takes `username` and `current_password`.
+Omit `password` or send an empty string to keep the current password.
+Omit `pattern` to keep it, send JSON null to remove it, or send a new pattern
+to enable it and reset the attempt history. An earlier pattern-only account
+uses `current_pattern` and supplies a password on its first administrator update.
+
+The session monitor at `/panel/ws/panel` and the workspace sockets check
+origin and session before upgrading. The monitor and `GET /panel/api/session`
+return `type`, `username`, `expires_at`, an opaque `session_id`,
+`sign_in_method` (the default method), `pattern_state`, and `password_configured`.
+The panel can verify its session over HTTP when
 the monitor cannot deliver the identity. It uses the ID to recognize the same
 session after a connection drops. Authentication requires the signed session
 cookie. Active connections close when their session expires or is revoked.

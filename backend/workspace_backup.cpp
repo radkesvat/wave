@@ -1,6 +1,5 @@
 #include "workspace_backup.h"
 
-#include "auth_store.h"
 #include "core_config_files.h"
 #include "core_config_graph.h"
 #include "core_config_name.h"
@@ -198,9 +197,7 @@ void validate_manifest(const PanelDatabase& database, const Json& manifest)
                 wave_version.npos || !manifest.contains("panel_settings")) {
             throw std::runtime_error("Invalid Wave panel metadata in the backup manifest.");
         }
-        const auto& panel = manifest.at("panel_settings");
-        database.validate_panel_backup(panel);
-        AuthStore::validate_admin_backup(panel.at("admin"));
+        database.validate_panel_backup(manifest.at("panel_settings"));
     } else if (manifest.contains("panel_settings")) {
         throw std::runtime_error("A version 1 workspace backup cannot contain panel settings.");
     }

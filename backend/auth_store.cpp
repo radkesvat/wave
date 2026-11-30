@@ -1,5 +1,6 @@
 #include "auth_store.h"
 
+#include "auth_pattern.h"
 #include "panel_settings.h"
 
 #include <argon2.h>
@@ -14,6 +15,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -23,16 +25,30 @@ namespace wave {
 namespace {
 
 using Json = nlohmann::json;
+using Method = AuthStore::Method;
+using PatternState = AuthStore::PatternState;
 using namespace std::chrono_literals;
 
 constexpr std::size_t max_sessions = 16;
 constexpr std::size_t secret_size = 64;
 constexpr std::size_t session_id_size = 32;
 constexpr double minimum_password_strength_bits = 20.0;
+constexpr std::size_t max_pattern_attempts = 5;
+constexpr int max_pattern_failures = 30;
+constexpr auto pattern_window = 60s;
+constexpr auto pattern_window_ms = std::chrono::duration_cast<std::chrono::milliseconds>(pattern_window).count();
+
+bool valid_password_input(std::string_view password)
+{
+    if (password.size() > 256 || password.find_first_not_of(' ') == password.npos) {
+        return false;
+    }
+    return std::ranges::none_of(password, [](unsigned char byte) { return byte < 0x20 || byte == 0x7f; });
+}
 
 bool valid_new_password_shape(std::string_view password)
 {
-    if (!AuthStore::valid_password_input(password)) {
+    if (!valid_password_input(password)) {
         return false;
     }
     // The JSON parser validates UTF-8. Each byte outside the continuation
@@ -91,7 +107,14 @@ std::int64_t unix_time()
         .count();
 }
 
-std::string hash_password(std::string_view password)
+std::int64_t unix_milliseconds()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string hash_credential(std::string_view value)
 {
     constexpr std::uint32_t memory_kib = 64 * 1024;
     constexpr std::uint32_t passes = 3;
@@ -99,19 +122,19 @@ std::string hash_password(std::string_view password)
     constexpr std::uint32_t hash_bytes = 32;
     std::array<unsigned char, 16> salt{};
     if (RAND_bytes(salt.data(), salt.size()) != 1) {
-        throw std::runtime_error("Cannot generate a password salt.");
+        throw std::runtime_error("Cannot generate a credential salt.");
     }
     std::string encoded(argon2_encodedlen(passes, memory_kib, lanes, salt.size(), hash_bytes, Argon2_id),
                         '\0');
-    if (argon2id_hash_encoded(passes, memory_kib, lanes, password.data(), password.size(), salt.data(),
+    if (argon2id_hash_encoded(passes, memory_kib, lanes, value.data(), value.size(), salt.data(),
                               salt.size(), hash_bytes, encoded.data(), encoded.size()) != ARGON2_OK) {
-        throw std::runtime_error("Cannot hash the administrator password.");
+        throw std::runtime_error("Cannot hash the administrator credential.");
     }
     encoded.resize(encoded.find('\0'));
     return encoded;
 }
 
-bool valid_password_hash(std::string_view encoded)
+bool valid_credential_hash(std::string_view encoded)
 {
     constexpr std::string_view prefix = "$argon2id$v=19$m=";
     if (!encoded.starts_with(prefix)) {
@@ -162,9 +185,9 @@ bool valid_password_hash(std::string_view encoded)
     return base64(salt, 11) && base64(digest, 22);
 }
 
-bool verify_password(std::string_view password, const std::string& hash)
+bool verify_credential(std::string_view value, const std::string& hash)
 {
-    return argon2id_verify(hash.c_str(), password.data(), password.size()) == ARGON2_OK;
+    return argon2id_verify(hash.c_str(), value.data(), value.size()) == ARGON2_OK;
 }
 
 std::string base64url(std::string_view value)
@@ -195,7 +218,7 @@ std::string make_jwt(std::string_view key, std::string_view username, std::strin
     return token;
 }
 
-std::string text(const Json& value, const char* key)
+std::string text(const Json& value, std::string_view key)
 {
     const auto item = value.find(key);
     return item != value.end() && item->is_string() ? item->get<std::string>() : std::string{};
@@ -216,8 +239,22 @@ struct SessionRecord {
 struct Admin {
     std::string username;
     std::string password_hash;
+    std::string pattern_hash;
     std::string jwt_key;
     std::vector<SessionRecord> sessions;
+    std::vector<std::int64_t> pattern_attempts;
+    int pattern_failures = 0;
+
+    AuthStore::SignInOptions sign_in_options() const
+    {
+        const bool password_configured = !password_hash.empty();
+        if (pattern_hash.empty()) {
+            return {PatternState::unavailable, password_configured};
+        }
+        return {password_configured && pattern_failures >= max_pattern_failures ? PatternState::locked
+                                                                               : PatternState::available,
+                password_configured};
+    }
 
     SessionRecord record(std::string id, std::int64_t expiry) const
     {
@@ -237,7 +274,14 @@ struct Admin {
 
     Json credential() const
     {
-        return {{"username", username}, {"password", password_hash}};
+        Json fields = {{"username", username}};
+        if (!password_hash.empty()) {
+            fields["password"] = password_hash;
+        }
+        if (!pattern_hash.empty()) {
+            fields["pattern"] = pattern_hash;
+        }
+        return fields;
     }
 
     Json state() const
@@ -246,14 +290,26 @@ struct Admin {
         for (const auto& entry : sessions) {
             records.push_back({{"id", entry.id}, {"expires_at", entry.expires_at}});
         }
-        return {{"jwt_key", jwt_key}, {"sessions", std::move(records)}};
+        Json state = {{"jwt_key", jwt_key}, {"sessions", std::move(records)}};
+        if (!pattern_hash.empty()) {
+            state["pattern_attempts"] = pattern_attempts;
+            state["pattern_failures"] = pattern_failures;
+        }
+        return state;
     }
 };
 
 Admin read_admin_identity(const Json& entry, const char* error)
 {
-    Admin admin{text(entry, "username"), text(entry, "password"), {}, {}};
-    if (!AuthStore::valid_username(admin.username) || !valid_password_hash(admin.password_hash)) {
+    const bool has_password = entry.contains("password");
+    const bool has_pattern = entry.contains("pattern");
+    Admin admin;
+    admin.username = text(entry, "username");
+    admin.password_hash = text(entry, "password");
+    admin.pattern_hash = text(entry, "pattern");
+    if ((!has_password && !has_pattern) || !AuthStore::valid_username(admin.username) ||
+        (has_password && !valid_credential_hash(admin.password_hash)) ||
+        (has_pattern && !valid_credential_hash(admin.pattern_hash))) {
         throw std::runtime_error(error);
     }
     return admin;
@@ -262,8 +318,9 @@ Admin read_admin_identity(const Json& entry, const char* error)
 Admin read_backup_admin(const Json& admins)
 {
     constexpr auto error =
-        "A Wave panel backup requires one administrator with a username and an Argon2id password hash.";
-    if (!admins.is_array() || admins.size() != 1 || !admins.front().is_object() || admins.front().size() != 2) {
+        "A Wave panel backup requires one administrator with a username and Argon2id credential hashes.";
+    if (!admins.is_array() || admins.size() != 1 || !admins.front().is_object() ||
+        admins.front().size() != 1u + admins.front().contains("password") + admins.front().contains("pattern")) {
         throw std::runtime_error(error);
     }
     return read_admin_identity(admins.front(), error);
@@ -276,7 +333,7 @@ std::optional<Admin> load_admin(const Json& database)
         return std::nullopt;
     }
     auto admin = read_admin_identity(admins.front(), "An administrator in wave-db.json requires a "
-                                                   "username and an Argon2id password hash.");
+                                                   "username and an Argon2id credential hash.");
     const auto state = database.find("auth");
     if (state == database.end()) {
         admin.jwt_key = random_hex(32);
@@ -297,6 +354,25 @@ std::optional<Admin> load_admin(const Json& database)
             invalid();
         }
         admin.sessions.push_back(admin.record(std::move(id), expiry));
+    }
+    if (const auto attempts = state->find("pattern_attempts"); attempts != state->end()) {
+        if (!attempts->is_array() || attempts->size() > max_pattern_attempts) {
+            invalid();
+        }
+        for (const auto& entry : *attempts) {
+            using Limits = std::numeric_limits<std::int64_t>;
+            if (!entry.is_number_integer() || entry.get<std::int64_t>() <= 0 ||
+                entry.get<std::uint64_t>() > Limits::max() - pattern_window_ms) {
+                invalid();
+            }
+            admin.pattern_attempts.push_back(entry.get<std::int64_t>());
+        }
+    }
+    if (const auto failures = state->find("pattern_failures"); failures != state->end()) {
+        if (!failures->is_number_integer() || failures->get<std::uint64_t>() > max_pattern_failures) {
+            invalid();
+        }
+        admin.pattern_failures = failures->get<int>();
     }
     return admin;
 }
@@ -327,6 +403,11 @@ struct RestoredPanelPath {
 } // namespace
 
 struct AuthStore::Impl {
+    struct PatternCheck {
+        SignInResult result;
+        std::optional<Admin> next;
+    };
+
     explicit Impl(std::shared_ptr<PanelDatabase> input)
         : database(std::move(input)), admin(load_admin(database->initial_contents())),
           setup_token(load_setup_token(database->initial_contents()))
@@ -352,13 +433,68 @@ struct AuthStore::Impl {
         setup_token.clear();
     }
 
+    void issue_session(Admin next, IssuedSession& session)
+    {
+        const auto now = unix_time();
+        std::erase_if(next.sessions, [now](const auto& record) { return record.expires_at <= now; });
+        if (next.sessions.size() == max_sessions) {
+            next.sessions.erase(next.sessions.begin());
+        }
+        const auto lifetime = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::days(database->session_expiry_days()));
+        next.sessions.push_back(next.record(random_hex(16), now + lifetime.count()));
+        commit(std::move(next));
+        session = {admin->sessions.back().token, static_cast<int>(lifetime.count())};
+    }
+
+    // The pattern mutex serializes attempts. Release the state mutex during Argon2id so password sign-in can proceed.
+    PatternCheck check_pattern(std::string_view value, std::unique_lock<std::mutex>& state_lock,
+                               std::int64_t& retry_after)
+    {
+        if (!admin || admin->sign_in_options().pattern_state != PatternState::available) {
+            return {SignInResult::pattern_unavailable, std::nullopt};
+        }
+        const auto now = unix_milliseconds();
+        auto attempts = admin->pattern_attempts;
+        std::erase_if(attempts, [now](auto attempt) { return attempt <= now - pattern_window_ms; });
+        if (attempts.size() >= max_pattern_attempts) {
+            const auto delay = std::chrono::milliseconds(std::ranges::min(attempts) + pattern_window_ms - now);
+            retry_after = std::chrono::ceil<std::chrono::seconds>(delay).count();
+            return {SignInResult::busy, std::nullopt};
+        }
+        const auto hash = admin->pattern_hash;
+        const auto key = admin->jwt_key;
+        state_lock.unlock();
+        const bool accepted = auth_pattern::valid(value) && verify_credential(value, hash);
+        state_lock.lock();
+        check_available();
+        if (!secret_equal(admin->jwt_key, key)) {
+            const auto state = admin->sign_in_options().pattern_state;
+            return {state == PatternState::available ? SignInResult::invalid : SignInResult::pattern_unavailable,
+                    std::nullopt};
+        }
+        auto next = *admin;
+        attempts.push_back(now);
+        next.pattern_attempts = std::move(attempts);
+        if (accepted) {
+            next.pattern_failures = 0;
+        } else if (next.pattern_failures < max_pattern_failures) {
+            ++next.pattern_failures;
+        }
+        const auto result = next.sign_in_options().pattern_state == PatternState::locked
+                                ? SignInResult::pattern_unavailable
+                                : accepted ? SignInResult::accepted : SignInResult::invalid;
+        return {result, std::move(next)};
+    }
+
     std::shared_ptr<PanelDatabase> database;
     mutable std::mutex mutex;
     bool storage_failed = false;
     std::optional<Admin> admin;
     std::string setup_token;
     std::optional<RestoredPanelPath> restored_panel_path;
-    std::mutex sign_in_mutex;
+    std::mutex password_mutex;
+    std::mutex pattern_mutex;
     std::chrono::steady_clock::time_point retry_after{};
 };
 
@@ -383,6 +519,13 @@ bool AuthStore::setup_token_required() const
     return !impl_->admin && !impl_->setup_token.empty();
 }
 
+AuthStore::SignInOptions AuthStore::sign_in_options() const
+{
+    std::lock_guard lock(impl_->mutex);
+    impl_->check_available();
+    return impl_->admin ? impl_->admin->sign_in_options() : SignInOptions{};
+}
+
 bool AuthStore::valid_username(std::string_view username)
 {
     return !username.empty() && username.size() <= 64 &&
@@ -390,16 +533,8 @@ bool AuthStore::valid_username(std::string_view username)
                                       "QRSTUVWXYZ0123456789._-") == username.npos;
 }
 
-bool AuthStore::valid_password_input(std::string_view password)
-{
-    if (password.size() > 256 || password.find_first_not_of(' ') == password.npos) {
-        return false;
-    }
-    return std::ranges::none_of(password, [](unsigned char byte) { return byte < 0x20 || byte == 0x7f; });
-}
-
 AuthStore::SetupResult AuthStore::setup(std::string_view username, std::string_view password,
-                                       std::string_view setup_token)
+                                       std::optional<std::string_view> pattern, std::string_view setup_token)
 {
     std::lock_guard lock(impl_->mutex);
     impl_->check_available();
@@ -409,22 +544,31 @@ AuthStore::SetupResult AuthStore::setup(std::string_view username, std::string_v
     if (!impl_->setup_token.empty() && !secret_equal(impl_->setup_token, setup_token)) {
         return SetupResult::forbidden;
     }
-    if (!valid_new_password_shape(password)) {
-        return SetupResult::invalid_password;
+    if (!valid_new_password_shape(password) || (pattern && !auth_pattern::valid(*pattern))) {
+        return SetupResult::invalid_credential;
     }
     if (!strong_password(username, password)) {
         return SetupResult::weak_password;
     }
-    impl_->commit(Admin{std::string(username), hash_password(password), random_hex(32), {}});
+    Admin next;
+    next.username = username;
+    next.password_hash = hash_credential(password);
+    if (pattern) {
+        next.pattern_hash = hash_credential(*pattern);
+    }
+    next.jwt_key = random_hex(32);
+    impl_->commit(std::move(next));
     return SetupResult::created;
 }
 
-AuthStore::SignInResult AuthStore::sign_in(std::string_view username, std::string_view password,
-                                           IssuedSession& session)
+AuthStore::SignInResult AuthStore::sign_in_password(std::string_view username, std::string_view password,
+                                                   IssuedSession& session)
 {
-    // Allow one memory-hard password check at a time and back off after a failed
-    // attempt.
-    std::unique_lock attempt(impl_->sign_in_mutex, std::try_to_lock);
+    if (!valid_password_input(password)) {
+        return SignInResult::invalid;
+    }
+    // Allow one memory-hard credential check at a time and back off after a failed attempt.
+    std::unique_lock attempt(impl_->password_mutex, std::try_to_lock);
     if (!attempt || std::chrono::steady_clock::now() < impl_->retry_after) {
         return SignInResult::busy;
     }
@@ -434,14 +578,14 @@ AuthStore::SignInResult AuthStore::sign_in(std::string_view username, std::strin
     {
         std::lock_guard lock(impl_->mutex);
         impl_->check_available();
-        if (!impl_->admin) {
+        if (!impl_->admin || impl_->admin->password_hash.empty()) {
             return SignInResult::invalid;
         }
         stored_username = impl_->admin->username;
         stored_hash = impl_->admin->password_hash;
         stored_key = impl_->admin->jwt_key;
     }
-    if (!verify_password(password, stored_hash) || username != stored_username) {
+    if (!verify_credential(password, stored_hash) || username != stored_username) {
         impl_->retry_after = std::chrono::steady_clock::now() + 1s;
         return SignInResult::invalid;
     }
@@ -451,18 +595,26 @@ AuthStore::SignInResult AuthStore::sign_in(std::string_view username, std::strin
     if (!secret_equal(impl_->admin->jwt_key, stored_key)) {
         return SignInResult::invalid;
     }
-    const auto now = unix_time();
-    auto next = *impl_->admin;
-    std::erase_if(next.sessions, [now](const auto& record) { return record.expires_at <= now; });
-    if (next.sessions.size() == max_sessions) {
-        next.sessions.erase(next.sessions.begin());
-    }
-    const auto lifetime = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::days(impl_->database->session_expiry_days()));
-    next.sessions.push_back(next.record(random_hex(16), now + lifetime.count()));
-    impl_->commit(std::move(next));
-    session = {impl_->admin->sessions.back().token, static_cast<int>(lifetime.count())};
+    impl_->issue_session(*impl_->admin, session);
     return SignInResult::accepted;
+}
+
+AuthStore::SignInResult AuthStore::sign_in_pattern(std::string_view pattern, IssuedSession& session,
+                                                  std::int64_t& retry_after)
+{
+    std::unique_lock attempt(impl_->pattern_mutex, std::try_to_lock);
+    if (!attempt) {
+        return SignInResult::busy;
+    }
+    std::unique_lock lock(impl_->mutex);
+    impl_->check_available();
+    auto checked = impl_->check_pattern(pattern, lock, retry_after);
+    if (checked.result == SignInResult::accepted) {
+        impl_->issue_session(std::move(*checked.next), session);
+    } else if (checked.next) {
+        impl_->commit(std::move(*checked.next));
+    }
+    return checked.result;
 }
 
 std::optional<AuthStore::Session> AuthStore::session(std::string_view token) const
@@ -478,7 +630,7 @@ std::optional<AuthStore::Session> AuthStore::session(std::string_view token) con
     if (match == impl_->admin->sessions.end()) {
         return std::nullopt;
     }
-    return Session{impl_->admin->username, match->expires_at, match->id};
+    return Session{impl_->admin->username, match->expires_at, match->id, impl_->admin->sign_in_options()};
 }
 
 std::optional<std::string> AuthStore::monitored_panel_path(std::string_view token, std::string_view session_id,
@@ -520,40 +672,69 @@ void AuthStore::sign_out(std::string_view token)
     }
 }
 
-AuthStore::UpdateResult AuthStore::update_admin(std::string_view token, std::string_view username,
-                                                std::string_view current_password,
-                                                std::string_view new_password)
+AuthStore::UpdateResult AuthStore::update_admin(std::string_view token, std::string_view username, Credential current,
+                                                Changes changes, std::int64_t& retry_after)
 {
-    if (!new_password.empty() && !valid_new_password_shape(new_password)) {
-        return UpdateResult::invalid_password;
+    const bool migration = current.method == Method::pattern;
+    const bool replace_password = !changes.password.empty();
+    const bool replace_pattern = changes.pattern && !changes.pattern->empty();
+    if ((migration ? !replace_password || !auth_pattern::valid(current.value) : !valid_password_input(current.value)) ||
+        (replace_password && !valid_new_password_shape(changes.password)) ||
+        (replace_pattern && !auth_pattern::valid(*changes.pattern))) {
+        return UpdateResult::invalid_credential;
     }
-    std::unique_lock attempt(impl_->sign_in_mutex, std::try_to_lock);
-    if (!attempt || std::chrono::steady_clock::now() < impl_->retry_after) {
+    std::unique_lock attempt(migration ? impl_->pattern_mutex : impl_->password_mutex, std::try_to_lock);
+    if (!attempt || (!migration && std::chrono::steady_clock::now() < impl_->retry_after)) {
         return UpdateResult::busy;
     }
-    std::string stored_hash;
-    {
-        std::lock_guard lock(impl_->mutex);
-        impl_->check_available();
-        if (!impl_->admin || impl_->admin->find_session(token) == impl_->admin->sessions.end()) {
-            return UpdateResult::unauthorized;
+    std::unique_lock lock(impl_->mutex);
+    impl_->check_available();
+    if (!impl_->admin || impl_->admin->find_session(token) == impl_->admin->sessions.end()) {
+        return UpdateResult::unauthorized;
+    }
+    if (migration) {
+        if (!impl_->admin->password_hash.empty()) {
+            return UpdateResult::invalid;
         }
-        stored_hash = impl_->admin->password_hash;
+        auto checked = impl_->check_pattern(current.value, lock, retry_after);
+        if (checked.next) {
+            impl_->commit(std::move(*checked.next));
+        }
+        if (checked.result != SignInResult::accepted) {
+            return checked.result == SignInResult::busy ? UpdateResult::busy : UpdateResult::invalid;
+        }
+        lock.unlock();
+    } else {
+        auto stored_hash = impl_->admin->password_hash;
+        lock.unlock();
+        if (stored_hash.empty() || !verify_credential(current.value, stored_hash)) {
+            impl_->retry_after = std::chrono::steady_clock::now() + 1s;
+            return UpdateResult::invalid;
+        }
     }
-    if (!verify_password(current_password, stored_hash)) {
-        impl_->retry_after = std::chrono::steady_clock::now() + 1s;
-        return UpdateResult::invalid;
-    }
-    if (!new_password.empty() && !strong_password(username, new_password)) {
+    if (replace_password && !strong_password(username, changes.password)) {
         return UpdateResult::weak_password;
     }
-    auto next_hash = new_password.empty() ? std::move(stored_hash) : hash_password(new_password);
-    std::lock_guard lock(impl_->mutex);
+    auto password_hash = replace_password ? hash_credential(changes.password) : std::string{};
+    auto pattern_hash = replace_pattern ? hash_credential(*changes.pattern) : std::string{};
+    lock.lock();
     impl_->check_available();
     if (impl_->admin->find_session(token) == impl_->admin->sessions.end()) {
         return UpdateResult::unauthorized;
     }
-    impl_->commit(Admin{std::string(username), std::move(next_hash), random_hex(32), {}});
+    auto next = *impl_->admin;
+    next.username = username;
+    if (replace_password) {
+        next.password_hash = std::move(password_hash);
+    }
+    if (changes.pattern) {
+        next.pattern_hash = std::move(pattern_hash);
+        next.pattern_attempts.clear();
+        next.pattern_failures = 0;
+    }
+    next.jwt_key = random_hex(32);
+    next.sessions.clear();
+    impl_->commit(std::move(next));
     return UpdateResult::updated;
 }
 
@@ -590,6 +771,11 @@ bool AuthStore::restore_admin(const Json& admins, std::string_view session_id, s
         return false;
     }
 
+    // Applying a backup of this same pattern must not clear its local limits.
+    if (!next.pattern_hash.empty() && next.pattern_hash == impl_->admin->pattern_hash) {
+        next.pattern_attempts = impl_->admin->pattern_attempts;
+        next.pattern_failures = impl_->admin->pattern_failures;
+    }
     next.jwt_key = random_hex(32);
     RestoredPanelPath notice{std::string(restored_base_path), {}, {}};
     for (const auto& record : impl_->admin->sessions) {

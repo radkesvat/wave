@@ -15,10 +15,30 @@ class PanelDatabase;
 
 class AuthStore {
   public:
+    enum class Method { password, pattern };
+    enum class PatternState { unavailable, available, locked };
+
+    struct Credential {
+        Method method;
+        std::string_view value;
+    };
+
+    struct SignInOptions {
+        PatternState pattern_state = PatternState::unavailable;
+        bool password_configured = false;
+    };
+
+    struct Changes {
+        std::string_view password;
+        // An omitted pattern preserves the hash. An empty value removes it.
+        std::optional<std::string_view> pattern;
+    };
+
     struct Session {
         std::string username;
         std::int64_t expires_at;
         std::string id;
+        SignInOptions options;
     };
 
     struct IssuedSession {
@@ -30,18 +50,19 @@ class AuthStore {
         created,
         closed,
         forbidden,
-        invalid_password,
+        invalid_credential,
         weak_password
     };
     enum class SignInResult {
         accepted,
         invalid,
-        busy
+        busy,
+        pattern_unavailable
     };
     enum class UpdateResult {
         updated,
         invalid,
-        invalid_password,
+        invalid_credential,
         weak_password,
         unauthorized,
         busy
@@ -58,16 +79,18 @@ class AuthStore {
 
     bool installed() const;
     bool setup_token_required() const;
+    SignInOptions sign_in_options() const;
     static bool valid_username(std::string_view username);
-    static bool valid_password_input(std::string_view password);
-    SetupResult setup(std::string_view username, std::string_view password, std::string_view setup_token);
-    SignInResult sign_in(std::string_view username, std::string_view password, IssuedSession& session);
+    SetupResult setup(std::string_view username, std::string_view password, std::optional<std::string_view> pattern,
+                      std::string_view setup_token);
+    SignInResult sign_in_password(std::string_view username, std::string_view password, IssuedSession& session);
+    SignInResult sign_in_pattern(std::string_view pattern, IssuedSession& session, std::int64_t& retry_after);
     std::optional<Session> session(std::string_view token) const;
     std::optional<std::string> monitored_panel_path(std::string_view token, std::string_view session_id,
                                                    std::string_view connected_path) const;
     void sign_out(std::string_view token);
-    UpdateResult update_admin(std::string_view token, std::string_view username,
-                              std::string_view current_password, std::string_view new_password);
+    UpdateResult update_admin(std::string_view token, std::string_view username, Credential current,
+                              Changes changes, std::int64_t& retry_after);
     BasePathResult update_panel_base_path(std::string_view token, std::string_view previous,
                                          std::string_view path, std::string_view setup_token);
     static void validate_admin_backup(const nlohmann::json& admins);

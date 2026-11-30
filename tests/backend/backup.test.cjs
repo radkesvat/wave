@@ -558,6 +558,63 @@ test('backs up and restores Wave panel settings and administrator credentials wi
     assert.equal(initial.settings.tls.restart_required, tls.enabled);
 });
 
+test('backs up and restores the password and pattern hashes without local attempt state', async t => {
+    const source = await authFixture(t, undefined, { encrypted: false, basePath: '/pattern/archive' });
+    const credentials = { username: 'pattern-admin', password: 'pattern backup fixture G4x72s' };
+    const pattern = '0123ae9d';
+    await source.start();
+    assert.equal((await auth(source, 'setup', { ...credentials, pattern })).status, 201);
+    const sourceSession = await signIn(source, { pattern });
+    assert.equal((await auth(source, 'sign-in', { pattern: '0123ae95' })).status, 401);
+    const archive = await downloadBackup(source, sourceSession);
+    const entries = readZip(archive);
+    const manifestText = entries.get('manifest.json').toString('utf8');
+    const manifest = JSON.parse(manifestText);
+    const [admin] = manifest.panel_settings.admin;
+    assert.deepEqual(Object.keys(admin).sort(), ['password', 'pattern', 'username']);
+    assert.equal(admin.username, credentials.username);
+    assert.match(admin.password, /^\$argon2id\$/);
+    assert.match(admin.pattern, /^\$argon2id\$/);
+    for (const secret of [credentials.password, pattern, 'pattern_failures', 'pattern_attempts']) {
+        assert.ok(!manifestText.includes(secret));
+    }
+
+    const destination = await authFixture(t, undefined, { encrypted: false, basePath: '/pattern/previous' });
+    await destination.start();
+    const destinationSession = await fixtureSession(destination);
+    const destinationView = await openPreview(t, destination.origin, destinationSession, destination.basePath);
+    for (const invalidAdmin of [{ ...admin, pattern }, { ...admin, password: credentials.password }]) {
+        const invalid = structuredClone(manifest);
+        invalid.panel_settings.admin[0] = invalidAdmin;
+        const response = await prepare(destination, destinationSession, withManifest(entries, invalid));
+        assert.equal(response.status, 400);
+        await readReply(response, false);
+    }
+
+    const legacy = structuredClone(manifest);
+    delete legacy.panel_settings.admin[0].password;
+    await readReply(await prepare(destination, destinationSession, withManifest(entries, legacy)), true);
+    const { token } = await readReply(await prepare(destination, destinationSession, archive), true);
+    await nextPreviewSnapshot(destinationView.socket, frame => !frame.data.server.core.checking_updates);
+    assert.deepEqual(await readReply(await apply(destination, destinationSession, token), true), {
+        ok: true, base_path: source.basePath,
+    });
+    const restored = { ...destination, basePath: source.basePath };
+    const database = JSON.parse(await readFile(destination.database, 'utf8'));
+    assert.deepEqual(database.admin, [admin]);
+    assert.deepEqual(database.auth.sessions, []);
+    assert.deepEqual(database.auth.pattern_attempts, []);
+    assert.equal(database.auth.pattern_failures, 0);
+    assert.equal((await call(restored, '/api/session', { session: sourceSession })).status, 401);
+    assert.equal((await call(restored, '/api/session', { session: destinationSession })).status, 401);
+    const session = await signIn(restored, { pattern });
+    await signIn(restored, credentials);
+    const identity = await (await call(restored, '/api/session', { session })).json();
+    assert.equal(identity.username, credentials.username);
+    assert.equal(identity.sign_in_method, 'pattern');
+    assert.equal(identity.password_configured, true);
+});
+
 test('restarts the panel on the restored HTTPS port and can restore an ephemeral HTTP listener', async t => {
     const source = await authFixture(t, undefined, { encrypted: false, basePath: '/archived/secure' });
     const sourceCredentials = { username: 'source-admin', password: 'backup source test passphrase 9Qf4W' };

@@ -91,6 +91,7 @@ add_executable(wave
     views/entry_view.cpp
     views/host_metrics_history.cpp
     views/logs_view.cpp
+    views/pattern_input.cpp
     views/server_status_plot.cpp
     views/server_status_view.cpp
     views/settings_view.cpp

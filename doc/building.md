@@ -249,15 +249,19 @@ screen, tap the marker and tap outside the help to dismiss it.
 
 When the database lacks `panel-base-path`, Wave asks you to choose a base path,
 starting with `/panel`. An empty `admin` array then opens **Set up administrator**.
-Enter the username and password, then select **Create administrator**. Sign in
-with those credentials to open the workspace. A browser with a valid session
+Enter a username and password, then choose whether to add a 4×4 pattern
+for faster sign-in. Draw the same pattern twice to confirm it. With a
+pattern configured, draw and release it on the sign-in grid, or select
+**Use username and password** in the footer. A browser with a valid session
 opens the workspace directly.
+[Administrator setup](authentication.md#set-up-the-administrator)
 
 Use **Settings → Panel → Panel base path** to change the URL of a running
 panel. The new path takes effect when you save it.
 [Panel base path](authentication.md#set-the-panel-base-path)
 
-Use **Settings → Panel → Administrator** to change the username or password.
+Use **Settings → Panel → Administrator** to change the username or manage
+password and pattern sign-in.
 Saving administrator credentials signs out every active session. In the
 **Panel** tab, **Session expiry (days)** controls how long new sign-ins last
 and defaults to 3 days. The **TLS** box enables or disables HTTPS and saves the
@@ -897,14 +901,16 @@ format version, the source `wave_version`, the selected `waterwall_version`,
 saved core settings, and the registered config IDs, names, and enabled flags.
 Version 2 also records `panel_settings` with the base path, listener address and
 port, TLS settings and PEM paths, session expiry, theme, donation answer and UTC
-timestamp, and the administrator username and Argon2id password hash. The ZIP
+timestamp, and the administrator username and Argon2id hashes for the password
+and any configured pattern. The ZIP
 includes each config's
 `config.json`, referenced AuthenticationServer databases, and their `.backup`
 recovery files when present. Wave preserves the saved bytes of a primary and
 recovery file when WaterWall can load the primary or recover from the backup.
 The export captures the last applied or directly saved configuration and
 excludes persistent running-config drafts, Wave session tokens, session
-records, the JWT signing key, and TLS certificate and key files.
+records, pattern attempt history, the JWT signing key, and TLS certificate and
+key files.
 
 **Restore** validates the ZIP and shows the WaterWall version and the configs
 that will be added, replaced, or removed from the workspace. The destination
@@ -914,7 +920,7 @@ by Router rules, before confirmation. It preserves disabled drafts and warns
 when the selected release lacks one of their node types. Supply host-specific
 files separately. Restore preview shows the restored administrator and base
 path, and reports problems loading the restored TLS files.
-ZIPs contain the Wave administrator's password hash and may contain WaterWall
+ZIPs contain the Wave administrator's credential hashes and may contain WaterWall
 credentials, so store them privately and use HTTPS for remote access.
 [Authentication and HTTPS](authentication.md)
 
