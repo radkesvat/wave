@@ -1,9 +1,17 @@
 FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb AS jammy
 
 FROM jammy AS build
-RUN apt-get update \
+COPY apt-mirrors.txt /tmp/wave-apt-mirrors.txt
+RUN if [ -s /tmp/wave-apt-mirrors.txt ]; then \
+        install -m 0644 /tmp/wave-apt-mirrors.txt /etc/apt/apt-mirrors.txt; \
+        sed -i \
+            -e 's|http://archive.ubuntu.com/ubuntu|mirror+file:/etc/apt/apt-mirrors.txt|g' \
+            -e 's|http://security.ubuntu.com/ubuntu|mirror+file:/etc/apt/apt-mirrors.txt|g' \
+            /etc/apt/sources.list; \
+    fi \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl g++ libssl-dev ninja-build zip \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt-mirrors.txt /tmp/wave-apt-mirrors.txt
 
 # Jammy's CMake 3.22 is older than Wave's minimum.
 RUN set -eu; \
@@ -22,10 +30,18 @@ RUN set -eu; \
     rm -- "/tmp/$archive"
 
 FROM jammy AS smoke
-RUN apt-get update \
+COPY apt-mirrors.txt /tmp/wave-apt-mirrors.txt
+RUN if [ -s /tmp/wave-apt-mirrors.txt ]; then \
+        install -m 0644 /tmp/wave-apt-mirrors.txt /etc/apt/apt-mirrors.txt; \
+        sed -i \
+            -e 's|http://archive.ubuntu.com/ubuntu|mirror+file:/etc/apt/apt-mirrors.txt|g' \
+            -e 's|http://security.ubuntu.com/ubuntu|mirror+file:/etc/apt/apt-mirrors.txt|g' \
+            /etc/apt/sources.list; \
+    fi \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         acl curl dbus gcc libc6-dev libssl3 libstdc++6 python3 sudo systemd zip \
-    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/apt-mirrors.txt /tmp/wave-apt-mirrors.txt \
     && useradd --create-home --shell /bin/bash wave-smoke \
     && printf 'wave-smoke ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/wave-smoke \
     && chmod 0440 /etc/sudoers.d/wave-smoke

@@ -68,6 +68,14 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
+          # Jammy's global mirrors time out in the x86 Docker network; reuse the runner mirror list.
+          mirror_list=release/apt-mirrors.txt
+          if [[ $ARCH == x86_64 ]]; then
+            install -m 0644 /etc/apt/apt-mirrors.txt "$mirror_list"
+          else
+            : > "$mirror_list"
+          fi
+          trap 'rm -f -- "$mirror_list"' EXIT
           tag=
           if [[ $GITHUB_REF_TYPE == tag ]]; then
             tag="$GITHUB_REF_NAME"
@@ -89,7 +97,16 @@ jobs:
               printf "%s\n" "$tag" > /assets/tag
             ' -- "$tag" "$ARCH" "$source_url"
       - name: Smoke test Wave on Ubuntu 22.04
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
+          mirror_list=release/apt-mirrors.txt
+          if [[ $ARCH == x86_64 ]]; then
+            install -m 0644 /etc/apt/apt-mirrors.txt "$mirror_list"
+          else
+            : > "$mirror_list"
+          fi
+          trap 'rm -f -- "$mirror_list"' EXIT
           assets="$RUNNER_TEMP/release-assets"
           tag=$(cat "$assets/tag")
           docker build --file release/ubuntu-22.04.Dockerfile --target smoke --tag wave-release-smoke release
