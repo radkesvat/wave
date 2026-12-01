@@ -695,7 +695,9 @@ void open_dialog(State& state, State::Dialog dialog)
     state.dismiss_dialog = false;
     state.link_from.reset();
     state.last_clicked_node.reset();
+    state.type_picker.reset();
     if (dialog == State::Dialog::add) {
+        state.type_picker.emplace("");
         state.node_name.clear();
         state.node_type.clear();
         state.node_next.clear();
@@ -730,6 +732,7 @@ void close_dialog(State& state, bool preserve_error = false)
     } else if (state.dialog == State::Dialog::confirm_import) {
         state.import_config = {};
     }
+    state.type_picker.reset();
     state.dialog = State::Dialog::none;
     state.dismiss_dialog = false;
     if (!preserve_error) {
@@ -1365,6 +1368,31 @@ bool edit_setting_fields(State& state, Json& settings, bool adding, std::span<co
 
 void edit_node(State& state, bool adding)
 {
+    if (state.type_picker) {
+        const bool first_choice = adding && state.node_type.empty();
+        Dialog popup(title(state.dialog), 860, {{first_choice ? "Cancel" : "Back to settings"}});
+        if (!popup) {
+            return;
+        }
+        const auto choice =
+            draw_node_type_picker(*state.type_picker, state.node_type, popup.body_height_limit());
+        const auto action = popup.footer();
+        if (choice) {
+            if (*choice != state.node_type) {
+                state.node_type = *choice;
+                state.invalid_setting_inputs.clear();
+                state.error.clear();
+            }
+            state.type_picker.reset();
+        } else if (action == 0 || ImGui::Shortcut(ImGuiKey_Escape)) {
+            if (first_choice) {
+                close_dialog(state);
+            } else {
+                state.type_picker.reset();
+            }
+        }
+        return;
+    }
     Dialog popup(title(state.dialog), 560, {{"Cancel"}, {adding ? "Add node" : "Apply changes"}});
     if (!popup) {
         return;
@@ -1375,18 +1403,20 @@ void edit_node(State& state, bool adding)
     ImGui::SetNextItemWidth(-1);
     ImGui::InputText("##node-name", &state.node_name);
     ImGui::TextUnformatted("Type");
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##node-type", state.node_type.empty() ? "Choose a WaterWall node type"
-                                                                 : state.node_type.c_str())) {
-        for (const auto& type : waterwall_node_types()) {
-            if (ImGui::Selectable(type.data(), state.node_type == type) && state.node_type != type) {
-                state.node_type = type;
-                state.invalid_setting_inputs.clear();
-                state.error.clear();
-            }
-        }
-        ImGui::EndCombo();
+    const auto type_label = state.node_type.empty() ? "Choose a node type" : state.node_type.c_str();
+    if (ImGui::Button("##node-type", {-1, 0})) {
+        state.type_picker.emplace(state.node_type);
+        ImGui::SetScrollY(0);
     }
+    const auto start = ImGui::GetItemRectMin();
+    const auto end = ImGui::GetItemRectMax();
+    const auto pad = ImGui::GetStyle().FramePadding;
+    const auto action_x = end.x - pad.x - ImGui::CalcTextSize("Browse").x;
+    auto& draw = *ImGui::GetWindowDrawList();
+    const ImVec4 clip{start.x, start.y, action_x - pad.x, end.y};
+    draw.AddText(nullptr, 0, {start.x + pad.x, start.y + pad.y}, packed(Color::primary_text), type_label,
+                 nullptr, 0, &clip);
+    draw.AddText({action_x, start.y + pad.y}, packed(Color::accent), "Browse");
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Settings JSON");
     ImGui::SameLine();
@@ -2497,6 +2527,13 @@ std::string describe_config_nodes(const ConfigNodesState& state)
     }
     if (state.dialog != State::Dialog::none) {
         description += std::format(" {}.", title(state.dialog));
+        if (state.type_picker &&
+            (state.dialog == State::Dialog::add || state.dialog == State::Dialog::edit)) {
+            description += " Node library. " + state.type_picker->results_description;
+        } else if ((state.dialog == State::Dialog::add || state.dialog == State::Dialog::edit) &&
+                   !state.node_type.empty()) {
+            description += std::format(" Editing type {}.", state.node_type);
+        }
         if (state.dialog == State::Dialog::confirm_import) {
             description += ' ';
             description += import_notice();

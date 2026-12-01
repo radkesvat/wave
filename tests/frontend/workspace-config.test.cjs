@@ -34,6 +34,46 @@ async function saveGraphChanges(page) {
     await click(page, 214, (top + bottom) / 2);
 }
 
+async function libraryFrame(page) {
+    await status(page, /Node library\./);
+    return dialogFrame(page, 0);
+}
+
+async function leaveNodeLibrary(page) {
+    const { bottom } = await libraryFrame(page);
+    await click(page, 1005, bottom - 25);
+}
+
+async function chooseBlackHole(page) {
+    const { top } = await libraryFrame(page);
+    await replaceText(page, 833, top + 48, 'blackhole');
+    await status(page, /Search results\. 1 type\./);
+    await click(page, 710, top + 126);
+    await status(page, /Editing type BlackHole\./);
+}
+
+async function chooseTcpConnector(page) {
+    const { top } = await libraryFrame(page);
+    await status(page, /Connections\./);
+    await click(page, 1003, top + 126);
+    await status(page, /Editing type TcpConnector\./);
+}
+
+async function chooseCompactSpeedTestServer(page) {
+    const { top, bottom } = await libraryFrame(page);
+    const [, category] = await verticalRuns(page, 251, top + 40, bottom - 50, [13, 11, 14], 18);
+    assert.ok(category, 'The compact category picker appears below search.');
+    await click(page, 251, (category[0] + category[1]) / 2);
+    const [menu] = await verticalRuns(page, 251, category[1], bottom - 45, [43, 39, 48], 100);
+    assert.ok(menu, 'The compact menu lists every category.');
+    await click(page, 100, menu[1] - 16); // Diagnostics, the last category in the bundled schematic.
+    await status(page, /Node library\. Diagnostics\./);
+    const [server] = await verticalRuns(page, 175, category[1] + 8, bottom - 50, [43, 39, 48], 22);
+    assert.ok(server, 'The Speed test family offers a Server role.');
+    await click(page, 175, (server[0] + server[1]) / 2);
+    await status(page, /Editing type SpeedTestServer\./);
+}
+
 function graphCenter({ left, top, right, bottom }) {
     return { x: (left + right) / 2, y: (top + bottom) / 2 };
 }
@@ -905,7 +945,9 @@ test('renders new node types and settings from the workspace schematic', async (
     data.server.core.configs = [{ id: 7, name: config.name, enabled: false, active: false }];
     const schematic = structuredClone(workspace.waterwallSchematic);
     schematic.version = '1.6.1';
-    const type = 'AAFixtureNode';
+    const type = 'B###custom';
+    // Both names are valid in a schematic, and share ImGui's label-ID delimiter and suffix.
+    schematic.nodes['A###custom'] = schematic.nodes.BlackHole;
     const field = { key: 'recipe', label: 'Recipe', kind: 'text', hint: 'Chosen by the active schematic.' };
     schematic.nodes[type] = {
         ...schematic.nodes.BlackHole,
@@ -923,19 +965,26 @@ test('renders new node types and settings from the workspace schematic', async (
         await status(page, /Schematic fixture\. Nodes tab\. Nodes\. 0 nodes\./);
 
         await graphMenuItem(page, 'nodes', 0);
-        await status(page, /Add node\./);
-        const { top } = await dialogFrame(page);
-        await replaceText(page, 640, top + 72, 'alternate');
-        await click(page, 893, top + 128);
-        await click(page, 420, top + 154);
+        const library = await libraryFrame(page);
+        await replaceText(page, 833, library.top + 48, 'no-such-fixture');
+        await status(page, /Node library\. Search results\. 0 types\./);
+        await click(page, 270, library.top + 417); // Other, below the seven bundled categories.
+        await status(page, /Node library\. Other\. 2 types\./);
+        await click(page, 710, library.top + 126);
+        await status(page, /Editing type A###custom\./);
+        await click(page, 875, (await dialogFrame(page)).top + 128);
+        await status(page, /Node library\. Other\. 2 types\./);
+        await click(page, 710, (await libraryFrame(page)).top + 193);
+        await status(page, /Editing type B###custom\./);
         const form = await dialogFrame(page);
+        await replaceText(page, 640, form.top + 72, 'alternate');
         const [input] = await verticalRuns(page, 820, form.top + 320, form.bottom - 45, [13, 11, 14], 18);
         assert.ok(input, 'The schematic supplies an editable setting for the new node type.');
         await page.mouse.move(430, input[0] - 13);
         await status(page, /recipe\s+Chosen by the active schematic\./);
         await replaceText(page, 640, (input[0] + input[1]) / 2, 'fixture value');
         await confirmDialog(page, (x, y) => click(page, x, y), 560);
-        await status(page, /Selected alternate\. Type AAFixtureNode\./);
+        await status(page, /Selected alternate\. Type B###custom\./);
         await saveGraphChanges(page);
         const saved = await preview.action(1);
         assert.equal(saved.request.revision, 'initial');
@@ -974,12 +1023,21 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
 
         const center = graphCenter(canvas);
         await menuItem('nodes', 0);
-        await status(page, /Add node\./);
-        const { top: addTop } = await dialogFrame(page);
+        await leaveNodeLibrary(page);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes/);
+
+        await menuItem('nodes', 0);
+        await chooseTcpConnector(page);
+        const { top: addTop } = await dialogFrame(page, 0);
         await replaceText(page, 640, addTop + 72, 'outlet');
-        await click(page, 893, addTop + 128);
-        await click(page, 420, addTop + 275);
-        await replaceText(page, 640, (await dialogFrame(page)).top + 216, '{"mode":"passive"}');
+        await replaceText(page, 640, addTop + 216, '{"mode":"passive"}');
+        await click(page, 875, addTop + 128);
+        await leaveNodeLibrary(page);
+        await status(page, /Add node\. Editing type TcpConnector\. Custom JSON enabled\./);
+
+        await click(page, 875, (await dialogFrame(page, 0)).top + 128);
+        await chooseBlackHole(page);
         await status(page, /Add node\..*Custom JSON enabled\./);
         await confirmDialog(page, (x, y) => click(page, x, y), 560);
         await status(page, /2 nodes. Selected outlet. Type BlackHole/);
@@ -1340,11 +1398,9 @@ test('uses the graph context menu and centers new nodes after panning and zoomin
 
         await openContext(empty);
         await contextItem(empty, 'add');
-        await status(page, /Add node\./);
+        await chooseBlackHole(page);
         const { top: addTop } = await dialogFrame(page);
         await replaceText(page, 640, addTop + 72, 'new node');
-        await click(page, 893, addTop + 128);
-        await click(page, 420, addTop + 275);
         await confirmDialog(page, activate, 560);
         await status(page, /2 nodes\. Selected new node\. Type BlackHole\./);
 
@@ -1421,13 +1477,11 @@ test('centers a new node in the visible compact graph after the draft status app
         await page.mouse.click(100, 472 + donationSlotHeight, { button: 'right', delay: 40 });
         await settleCanvas(page);
         await click(page, 132, 490 + donationSlotHeight);
-        await status(page, /Add node\./);
+        await chooseCompactSpeedTestServer(page);
         const { top: addTop } = await dialogFrame(page, 0);
         await replaceText(page, 100, addTop + 71, 'Compact center');
-        await click(page, 280, addTop + 126);
-        await click(page, 75, addTop + 275);
         await confirmDialog(page, (x, y) => click(page, x, y), 560, 0);
-        await status(page, /Selected Compact center\. Type BlackHole\. Unsaved changes\./);
+        await status(page, /Selected Compact center\. Type SpeedTestServer\. Unsaved changes\./);
         await settleCanvas(page);
 
         const top = await graphTop();
@@ -1439,7 +1493,7 @@ test('centers a new node in the visible compact graph after the draft status app
         const position = saved.request.config.nodes[0]['panel-settings'];
         assertNodePosition(position, { x: viewport.width / 2 - graphLeft - 74, y: centerY - top - 29 });
         assertRequest(saved.request, { action: 'save_core_config', id: 18, revision: 'loaded', config: {
-            ...config, nodes: [{ name: 'Compact center', type: 'BlackHole', settings: {}, 'panel-settings': position }],
+            ...config, nodes: [{ name: 'Compact center', type: 'SpeedTestServer', settings: {}, 'panel-settings': position }],
         } });
     } finally {
         await page.close();

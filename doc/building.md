@@ -698,8 +698,15 @@ current user databases and traffic records.
 
 Select a config in the sidebar and open the **Nodes** tab. Use the graph's
 **Nodes** menu to add, edit, or delete nodes from the selected schematic.
-The graph fills
-the workspace below the toolbar and follows its rounded bottom corners.
+**Add node** opens the **Node library**. For WaterWall 1.6.0 it starts at
+**Connections**. In the **TCP** row, select **Listener** to configure a `TcpListener` or
+**Connector** to configure a `TcpConnector`. Browse other categories by
+purpose, or search across all categories by family or type name. **Other**
+lists any types from the selected schematic that have no assigned category.
+In the editor, click the current **Type** to reopen the library. Your node
+name and settings stay in the form while you browse.
+
+The graph fills the workspace below the toolbar and follows its rounded bottom corners.
 New nodes appear at the center of the visible graph at the current pan and
 zoom. Right-click the graph for **Add node**, **Save**, and **Fit graph**. Right-click a node
 for its **Edit node** and **Delete node** actions. Drag nodes to move them and

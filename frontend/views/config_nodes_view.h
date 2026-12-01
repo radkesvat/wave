@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config_graph_changes.h"
+#include "node_type_picker.h"
 #include "preview_session.h"
 
 #include <imgui.h>
@@ -89,6 +90,7 @@ struct ConfigNodesState {
     ImVec2 add_position;
     std::string node_name;
     std::string node_type;
+    std::optional<NodeTypePicker> type_picker;
     std::string node_next;
     bool custom_json = false;
     std::string settings_text;
