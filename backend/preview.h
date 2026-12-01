@@ -1,5 +1,6 @@
 #pragma once
 
+#include "auth.h"
 #include "panel_settings.h"
 
 #include <functional>
@@ -30,9 +31,10 @@ using PreparePanelRestart = std::function<PanelListenerRestart(std::unique_ptr<h
 using RestartPanel = std::function<void(PanelListenerRestart)>;
 
 struct PreviewRoutes {
-    std::function<void(httplib::Server&)> configure;
+    std::function<void(httplib::Server&, const std::string&)> configure;
     std::function<void(bool)> finish_listener_restart;
     std::function<void()> request_shutdown;
+    UserStatsRoutes user_stats;
 };
 
 PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_ptr<PanelDatabase> database,

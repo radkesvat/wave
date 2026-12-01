@@ -195,29 +195,35 @@ constexpr Field counters[] = {{"ips", Kind::uint64, "ip", {}, true},
                               {"devices", Kind::uint64},
                               {"connections-in", Kind::uint64, "cons-in", {}, true},
                               {"connections-out", Kind::uint64, "cons-out", {}, true}};
-constexpr Field limits[] = {{"traffic", Kind::object, {}, traffic_limit},
+constexpr Field traffic_quota = {"traffic", Kind::object, {}, traffic_limit};
+constexpr Field limits[] = {traffic_quota,
                             {"bandwidth", Kind::object, {}, directions},
                             counters[0],
                             counters[1],
                             counters[2],
                             counters[3]};
-constexpr Field times[] = {{"created-at-ms", Kind::uint64, "created_at_ms", {}, false, Access::read_only},
+constexpr Field creation_time = {"created-at-ms", Kind::uint64, "created_at_ms", {}, false, Access::read_only};
+constexpr Field times[] = {creation_time,
                            {"first-usage-at-ms", Kind::uint64, "first_usage_at_ms", {}, false, Access::read_only},
                            {"expire-at-ms", Kind::uint64, "expires-at-ms"},
                            {"expire-after-first-usage-ms", Kind::uint64, "expire-after-first-use-ms"}};
-constexpr Field stats[] = {{"traffic", Kind::object, {}, directions},
+constexpr Field traffic_stats = {"traffic", Kind::object, {}, directions};
+constexpr Field stats[] = {traffic_stats,
                            {"speed", Kind::object, {}, directions},
                            counters[0],
                            counters[1],
                            counters[2],
                            counters[3]};
-constexpr Field user_fields[] = {{"id", Kind::uint64, "user-id", {}, false, Access::create},
+constexpr Field account_id = {"id", Kind::uint64, "user-id", {}, false, Access::create};
+constexpr Field account_name = {"name", Kind::text};
+constexpr Field account_enabled = {"enabled", Kind::boolean, "enable"};
+constexpr Field user_fields[] = {account_id,
                                  {"password", Kind::password, "pass"},
-                                 {"name", Kind::text},
+                                 account_name,
                                  {"email", Kind::text},
                                  {"notes", Kind::text},
                                  {"wireguard-allowed-ips", Kind::cidr},
-                                 {"enabled", Kind::boolean, "enable"},
+                                 account_enabled,
                                  {"gid", Kind::uint64, "group-id"},
                                  {"record-stat-interval-ms", Kind::interval},
                                  {"limit", Kind::object, {}, limits},
@@ -531,6 +537,51 @@ Json public_user(const Json& row)
     return user;
 }
 
+Json stats_account(Json& database, std::uint64_t id)
+{
+    const auto rows = database_rows(database);
+    const Json* account = nullptr;
+    for (const auto& row : rows) {
+        const auto* value = select_field(row, account_id, true);
+        const auto number = value ? unsigned_value(*value, true) : std::nullopt;
+        if (!number || *number == 0) {
+            throw UserError("The saved account identity is unavailable.");
+        }
+        if (*number == id) {
+            if (account) {
+                throw UserError("The saved account ID is ambiguous.");
+            }
+            account = &row;
+        }
+    }
+    if (!account) {
+        return nullptr;
+    }
+    if (const auto* name = select_field(*account, account_name, true);
+        name && name->is_string() && name->get_ref<const std::string&>().size() > max_public_user_bytes) {
+        throw UserError("The saved account name is too large to verify.");
+    }
+
+    constexpr Field creation[] = {creation_time};
+    constexpr Field traffic[] = {traffic_stats};
+    constexpr Field quota[] = {traffic_quota};
+    const Field fields[] = {account_id, account_name, account_enabled,
+                            {"time", Kind::object, {}, creation},
+                            {"stats", Kind::object, {}, traffic},
+                            {"limit", Kind::object, {}, quota}};
+    auto projected = read_fields(*account, fields, ReadMode::disk);
+    if (!projected.contains("enabled")) {
+        projected["enabled"] = true;
+    }
+    if (const auto* created = select_field(*account, creation_time, true)) {
+        auto value = read_value(*created, creation_time, ReadMode::disk, "created-at-ms");
+        if (!value.is_null()) {
+            projected["time"]["created-at-ms"] = std::move(value);
+        }
+    }
+    return projected;
+}
+
 bool oversized_user(const Json& user)
 {
     return user.dump().size() > max_public_user_bytes;
@@ -694,6 +745,17 @@ bool private_file(int fd)
            info.st_uid == geteuid() && ((info.st_mode & 07777) == 0600 || fchmod(fd, 0600) == 0);
 }
 
+std::optional<CoreConfigUsers::StatsFileRevision> stats_fd_revision(int fd)
+{
+    struct stat info{};
+    if (fd < 0 || fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
+        info.st_uid != geteuid() || (info.st_mode & 07777) != 0600 || info.st_size < 0 ||
+        static_cast<std::uintmax_t>(info.st_size) > max_database_bytes) {
+        return std::nullopt;
+    }
+    return CoreConfigUsers::StatsFileRevision(info);
+}
+
 int open_users_directory(const fs::path& root, std::string_view config_name, std::string_view db_name)
 {
     const int directory = CoreConfigUsers::valid_filename(db_name) ? open_directory(root, config_name) : -1;
@@ -731,7 +793,8 @@ bool write_all(int fd, std::string_view data)
 // A failed directory sync can only be reported as a warning after publishing
 // the new primary.
 enum class Publication { existing, saved, sync_failed };
-Publication publish(int directory, const std::string& name, std::string_view data, bool replace)
+Publication publish(int directory, const std::string& name, std::string_view data, bool replace,
+                    const std::function<void()>& before_replace = {})
 {
     std::uint64_t suffix;
     if (RAND_bytes(reinterpret_cast<unsigned char*>(&suffix), sizeof(suffix)) != 1) {
@@ -748,6 +811,14 @@ Publication publish(int directory, const std::string& name, std::string_view dat
         throw UserError("Could not write the AuthenticationServer database.");
     }
     if (replace) {
+        if (before_replace) {
+            try {
+                before_replace();
+            } catch (...) {
+                unlinkat(directory, temporary.c_str(), 0);
+                throw UserError("Could not retire the User Stats link. Wave kept the account.");
+            }
+        }
         if (renameat(directory, temporary.c_str(), directory, name.c_str()) != 0) {
             unlinkat(directory, temporary.c_str(), 0);
             throw UserError("Could not replace the AuthenticationServer database.");
@@ -767,6 +838,18 @@ Publication publish(int directory, const std::string& name, std::string_view dat
 }
 
 } // namespace
+
+CoreConfigUsers::StatsFileRevision::StatsFileRevision(const struct stat& info)
+    : device(info.st_dev), inode(info.st_ino), size(info.st_size), modified_seconds(info.st_mtim.tv_sec),
+      modified_nanoseconds(info.st_mtim.tv_nsec), changed_seconds(info.st_ctim.tv_sec),
+      changed_nanoseconds(info.st_ctim.tv_nsec)
+{
+}
+
+bool CoreConfigUsers::StatsFileRevision::same_file(const StatsFileRevision& other) const
+{
+    return device == other.device && inode == other.inode;
+}
 
 CoreConfigUsers::CoreConfigUsers(const fs::path& executable_directory)
     : root_(executable_directory / "configs")
@@ -949,9 +1032,51 @@ CoreConfigUsers::Result CoreConfigUsers::load_roster(std::string_view config_nam
     }
 }
 
+std::optional<CoreConfigUsers::StatsFileRevision>
+CoreConfigUsers::stats_file_revision(std::string_view config_name, std::string_view db_name) const
+{
+    if (!valid_filename(db_name)) {
+        return std::nullopt;
+    }
+    const File directory(open_directory(root_, config_name));
+    if (directory.get() < 0) {
+        return std::nullopt;
+    }
+    const File file(openat(directory.get(), std::string(db_name).c_str(),
+                           O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    return stats_fd_revision(file.get());
+}
+
+CoreConfigUsers::SavedStats CoreConfigUsers::read_stats_account(std::string_view config_name, std::string_view db_name,
+                                                               std::string_view user_id,
+                                                               const StatsFileRevision& expected) const
+{
+    try {
+        const auto id = decimal(user_id);
+        if (!id || *id == 0) {
+            return {};
+        }
+        const File directory(open_users_directory(root_, config_name, db_name));
+        const File file(openat(directory.get(), std::string(db_name).c_str(),
+                               O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        if (stats_fd_revision(file.get()) != expected) {
+            return {};
+        }
+        auto database = parse_database(read_database(file.get()));
+        auto account = stats_account(database, *id);
+        if (stats_fd_revision(file.get()) != expected) {
+            return {};
+        }
+        return {expected, std::move(account)};
+    } catch (const UserError&) {
+        return {};
+    }
+}
+
 CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::string_view config_name,
                                                  std::string_view db_name, const Json& input,
-                                                 bool include_roster_change) const
+                                                 bool include_roster_change,
+                                                 const std::function<void()>& before_delete_commit) const
 {
     const bool list = action == "get_config_users";
     const bool detail = action == "get_config_user";
@@ -1069,7 +1194,7 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
             return {false, "This AuthenticationServer database exceeds Wave's 16 MiB "
                            "editing limit."};
         }
-        const auto status = publish(directory.get(), name, serialized, true);
+        const auto status = publish(directory.get(), name, serialized, true, before_delete_commit);
         return {true,
                 status == Publication::sync_failed ? "Users saved. The config directory could not be synced."
                                                    : "Saved AuthenticationServer users.",

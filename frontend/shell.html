@@ -65,6 +65,40 @@
         white-space: nowrap;
       }
 
+      #settings-tabs {
+        position: absolute;
+        z-index: 1;
+        inset-block-start: 3.25rem;
+        inset-inline-start: .5rem;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+
+      #settings-tabs:focus-within {
+        display: flex;
+        gap: .3rem;
+        width: auto;
+        height: auto;
+        padding: .3rem;
+        overflow: visible;
+        clip-path: none;
+        border: 1px solid var(--control-border);
+        border-radius: .4rem;
+        background: var(--user-stats-canvas);
+      }
+
+      #settings-tabs button {
+        font: inherit;
+        color: inherit;
+        background: var(--button-face);
+        border: 1px solid var(--control-border);
+        border-radius: .3rem;
+      }
+
+      #settings-tabs button:focus-visible { outline: 2px solid var(--user-stats-focus); }
+
       #wave-text-input {
         position: fixed;
         opacity: 0.001;
@@ -165,18 +199,21 @@
         font-size: .875rem;
       }
 
-      #wave-console-toolbar button {
-        min-height: 32px;
-        padding: 3px 10px;
-        border: 1px solid var(--terminal-control-border);
+      :is(#wave-console-toolbar, #wave-user-stats) button {
+        border: 1px solid var(--control-border);
         border-radius: 5px;
-        background: var(--terminal-button-face);
-        color: var(--terminal-primary-text);
+        background: var(--button-face);
+        box-shadow: 1px 1px var(--button-shadow);
+        color: inherit;
+        cursor: pointer;
         font: inherit;
       }
 
-      #wave-console-toolbar button:hover:not(:disabled) { background: var(--terminal-button-hover); }
-      #wave-console-toolbar button[aria-pressed="true"] { background: var(--terminal-selection); }
+      :is(#wave-console-toolbar, #wave-user-stats) button:enabled:hover { background: var(--button-hover); }
+      :is(#wave-console-toolbar, #wave-user-stats) button:enabled:active { background: var(--button-pressed); }
+
+      #wave-console-toolbar button { min-height: 32px; padding: 3px 10px; }
+      #wave-console-toolbar button:enabled[aria-pressed="true"]:not(:active) { background: var(--terminal-selection); }
       #wave-console-toolbar button:focus-visible { outline: 2px solid var(--terminal-focus); }
 
       #wave-console-status {
@@ -211,6 +248,60 @@
         white-space: nowrap;
       }
 
+      #wave-user-stats {
+        position: absolute;
+        box-sizing: border-box;
+        overflow: auto;
+        padding: .5rem 1rem 1rem;
+        background: var(--user-stats-canvas);
+        overscroll-behavior: contain;
+      }
+
+      #wave-user-stats h2, #wave-user-stats h3 { margin: 0 0 .45rem; line-height: 1.25; }
+      #wave-user-stats h2 { font-size: 1.25rem; }
+      #wave-user-stats h3 { font-size: 1rem; }
+      #wave-user-stats p { margin: .25rem 0 .65rem; overflow-wrap: anywhere; }
+      #wave-user-stats [role="status"]:empty { margin: 0; }
+      #wave-user-stats form { margin: 0; }
+      #wave-user-stats label { display: block; font-size: .875rem; }
+      #wave-user-stats fieldset {
+        min-width: 0;
+        padding: .7rem .8rem;
+        margin: .65rem 0 0;
+        border: 1px solid var(--control-border);
+        border-radius: .4rem;
+      }
+      #wave-user-stats #stats-settings { border: 0; margin: 0; padding: 0; }
+      #wave-user-stats legend { padding-inline: .25rem; font-weight: 650; }
+      #wave-user-stats :is(input, select, button) {
+        box-sizing: border-box;
+        min-height: 2rem;
+        max-width: 100%;
+      }
+      #wave-user-stats :is(input, select) {
+        width: min(100%, 30rem);
+        padding-inline: .45rem;
+        border: 1px solid var(--control-border);
+        border-radius: .3rem;
+        background: var(--button-face);
+        color: inherit;
+        font: inherit;
+      }
+      #wave-user-stats button { padding: .15rem .55rem; }
+      #wave-user-stats :focus-visible { outline: 2px solid var(--user-stats-focus); outline-offset: 2px; }
+      #wave-user-stats .stats-buttons { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .4rem; }
+      #wave-user-stats .stats-help { color: var(--user-stats-secondary); font-size: .875rem; }
+      #wave-user-stats input[readonly] { width: 100%; }
+
+      :is(#wave-console-toolbar, #wave-user-stats) :is(button, input, select):disabled {
+        border-color: var(--disabled-border);
+        background-color: var(--disabled-face);
+        box-shadow: none;
+        color: var(--disabled-text);
+        cursor: not-allowed;
+        opacity: 1;
+      }
+
       .startup-message {
         position: absolute;
         inset: 0;
@@ -233,6 +324,11 @@
       <nav id="navigation" aria-label="Wave" aria-description="no donation"></nav>
       <div id="config-tabs" role="tablist" aria-label="Config tabs" hidden></div>
     </div>
+    <div id="settings-tabs" role="tablist" aria-label="Settings tabs" hidden>
+      <button type="button" role="tab">Panel</button>
+      <button type="button" role="tab">Core</button>
+      <button id="settings-stats-tab" type="button" role="tab" aria-controls="wave-user-stats">User Stats</button>
+    </div>
     <main>
       <div id="startup" class="startup-message" role="status" hidden>Loading Wave…</div>
       <noscript><div class="startup-message">Wave requires JavaScript and WebGL 2.</div></noscript>
@@ -252,11 +348,90 @@
       <section id="wave-json-editor" tabindex="-1" aria-keyshortcuts="Control+Shift+Space" hidden>
         <div id="wave-json-editor-status" role="status">Loading JSON editor…</div>
       </section>
+      <section id="wave-user-stats" role="tabpanel" aria-labelledby="settings-stats-tab" hidden>
+        <h2>User Stats</h2>
+        <p id="stats-status" role="status" aria-atomic="true"></p>
+        <button id="stats-reconnect" type="button" hidden>Reconnect</button>
+        <fieldset id="stats-settings" hidden>
+          <label for="stats-node">AuthenticationServer node</label>
+          <select id="stats-node"></select>
+          <div class="stats-buttons"><button id="stats-refresh-nodes" type="button">Refresh nodes</button></div>
+          <form id="stats-path-form" hidden>
+            <label for="stats-base-path">Public base path</label>
+            <input id="stats-base-path" type="text" placeholder="/stats/example" maxlength="129" autocomplete="off"
+                   autocapitalize="off" spellcheck="false" aria-describedby="stats-path-help">
+            <p id="stats-path-help" class="stats-help">
+              Start with a slash. Use ASCII letters, digits, hyphens or underscores in each segment.
+              Wave lowercases letters and removes one trailing slash. Clear the path and save to disable User Stats.
+            </p>
+            <div class="stats-buttons"><button id="stats-save-path" type="submit">Save stats path</button></div>
+          </form>
+          <div id="stats-node-actions" hidden>
+            <fieldset>
+              <legend>Active links</legend>
+              <p id="stats-grants-status" role="status" aria-atomic="true"></p>
+              <form id="stats-revoke-form" hidden>
+                <label for="stats-grants">Account with an active link</label>
+                <select id="stats-grants" required></select>
+                <div class="stats-buttons"><button id="stats-revoke" type="submit">Revoke link</button></div>
+              </form>
+              <div class="stats-buttons"><button id="stats-refresh-grants" type="button">Refresh active links</button></div>
+            </fieldset>
+            <fieldset>
+              <legend>Issue a private link</legend>
+              <p id="stats-roster-status" role="status" aria-atomic="true"></p>
+              <form id="stats-search-form">
+                <label for="stats-search">Find a saved account by name or ID</label>
+                <input id="stats-search" type="search" maxlength="512" autocomplete="off">
+                <div class="stats-buttons"><button id="stats-search-button" type="submit">Search users</button></div>
+              </form>
+              <div id="stats-user-picker" hidden>
+                <label for="stats-users">User roster</label>
+                <select id="stats-users"></select>
+              </div>
+              <div class="stats-buttons">
+                <button id="stats-refresh-users" type="button">Refresh users</button>
+                <button id="stats-back" type="button" hidden>Previous page</button>
+                <button id="stats-next" type="button" hidden>Next page</button>
+              </div>
+              <form id="stats-account-form">
+                <label for="stats-account-id">Account ID</label>
+                <input id="stats-account-id" type="text" inputmode="numeric" maxlength="20" autocomplete="off"
+                       pattern="[1-9][0-9]{0,19}" required>
+                <div class="stats-buttons"><button id="stats-confirm-account" type="submit">Verify account</button></div>
+              </form>
+              <p id="stats-issue-status" role="status" aria-atomic="true"></p>
+              <div id="stats-confirmation" hidden>
+                <h3 id="stats-confirm-heading" tabindex="-1">Confirm account</h3>
+                <p id="stats-confirm-identity"></p>
+                <p id="stats-confirm-changed" class="stats-help" hidden>The current account name differs from the roster selection.</p>
+                <p class="stats-help">Verify the account before issuing. This replaces any previous link for the account.</p>
+                <div class="stats-buttons">
+                  <button id="stats-issue" type="button">Issue link for this account</button>
+                  <button id="stats-cancel" type="button">Cancel</button>
+                </div>
+              </div>
+              <div id="stats-link" hidden>
+                <div class="stats-buttons">
+                  <button id="stats-copy" type="button">Copy private link</button>
+                  <button id="stats-reveal" type="button" aria-controls="stats-fallback" aria-expanded="false">Reveal private link</button>
+                  <button id="stats-dismiss" type="button">Dismiss link</button>
+                </div>
+                <div id="stats-fallback" hidden>
+                  <label for="stats-private-url">Private link</label>
+                  <input id="stats-private-url" type="text" readonly autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </fieldset>
+          </div>
+        </fieldset>
+      </section>
     </main>
     <section id="wave-keyboard" aria-label="On-screen keyboard" hidden>
       <div id="wave-keyboard-keys"></div>
     </section>
     <script>
+@WAVE_USER_STATS_SETTINGS@
       var Module = (() => {
         const basePath = location.pathname.slice(0, location.pathname.lastIndexOf("/"));
         const setupPage = ["/base-path", "/setup"].includes(location.pathname.slice(basePath.length));
@@ -424,12 +599,14 @@
         }
 
         const canvas = document.getElementById("canvas");
+        const userStats = createUserStatsSettings(canvas);
         const startup = document.getElementById("startup");
         const controls = document.getElementById("panel-controls");
         const menu = document.getElementById("menu");
         const tools = document.getElementById("tools");
         const navigation = document.getElementById("navigation");
         const configTabs = document.getElementById("config-tabs");
+        const settingsTabs = document.getElementById("settings-tabs");
         const textInput = document.getElementById("wave-text-input");
         const keyboard = document.getElementById("wave-keyboard");
         const keyboardKeys = document.getElementById("wave-keyboard-keys");
@@ -445,6 +622,7 @@
         const headerControlIds = new Map();
         let activePage;
         let configTabNames;
+        let selectedSettingsTab = -1;
         let touch = null;
         let writingClipboard = false;
         let consoleActive = false;
@@ -547,8 +725,8 @@
           }
         }
 
-        configTabs.addEventListener("keydown", event => {
-          const tabs = Array.from(configTabs.children);
+        function navigateTabs(event) {
+          const tabs = Array.from(event.currentTarget.children);
           const index = tabs.indexOf(event.target);
           if (index < 0) return;
           let next;
@@ -560,7 +738,23 @@
           event.preventDefault();
           tabs[next].focus({ preventScroll: true });
           tabs[next].click();
-        });
+        }
+
+        configTabs.addEventListener("keydown", navigateTabs);
+        settingsTabs.addEventListener("keydown", navigateTabs);
+        for (const [index, tab] of Array.from(settingsTabs.children).entries()) {
+          tab.addEventListener("click", () => Module['_wave_activate_settings_tab'](index));
+        }
+
+        function updateSettingsTabs(selected) {
+          if (selected === selectedSettingsTab) return;
+          selectedSettingsTab = selected;
+          settingsTabs.hidden = selected < 0;
+          for (const [index, tab] of Array.from(settingsTabs.children).entries()) {
+            tab.tabIndex = index === selected ? 0 : -1;
+            tab.setAttribute("aria-selected", String(index === selected));
+          }
+        }
 
         function scrollPanel(event, dx, dy) {
           const bounds = canvas.getBoundingClientRect();
@@ -899,6 +1093,7 @@
           }
           if (controls.inert !== Boolean(modal)) {
             controls.inert = modal;
+            settingsTabs.inert = modal;
           }
           if (navigation.hidden === Boolean(open)) navigation.hidden = !open;
           if (page !== activePage) {
@@ -922,6 +1117,22 @@
             colorScheme: palette.light ? "light" : "dark"
           });
           themeColor.content = palette.canvas;
+          const controlColors = {
+            "--control-border": palette.controlBorder,
+            "--button-face": palette.buttonFace,
+            "--button-hover": palette.buttonHover,
+            "--button-pressed": palette.buttonPressed,
+            "--button-shadow": palette.buttonShadow,
+            "--disabled-face": palette.canvas,
+            "--disabled-border": palette.divider,
+            "--disabled-text": palette.disabledText,
+            "--user-stats-canvas": palette.canvas,
+            "--user-stats-focus": palette.focus,
+            "--user-stats-secondary": palette.secondaryText
+          };
+          for (const [property, color] of Object.entries(controlColors)) {
+            document.documentElement.style.setProperty(property, color);
+          }
           const keyboardColors = {
             "--keyboard-background": palette.toolbar,
             "--keyboard-border": palette.highContrast ? palette.controlBorder : palette.divider,
@@ -939,10 +1150,6 @@
             "--terminal-text": palette.highContrast ? palette.primaryText : palette.secondaryText,
             "--terminal-focus": palette.focus,
             "--terminal-toolbar": palette.toolbar,
-            "--terminal-control-border": palette.controlBorder,
-            "--terminal-primary-text": palette.primaryText,
-            "--terminal-button-face": palette.buttonFace,
-            "--terminal-button-hover": palette.buttonHover,
             "--terminal-selection": palette.textSelection
           };
           for (const [property, color] of Object.entries(terminalColors)) {
@@ -1203,7 +1410,9 @@
           basePath, followPanelLocation, followPanelHttps, followRestartedPanel, panelLocationPending,
           authRequestHeaders, clearSetupToken,
           canvas, showPanel, updateDescription, registerHeaderControls, registerPanelPage, updateNavigation,
-          updateConfigLinks, updateConfigTabs,
+          updateConfigLinks, updateConfigTabs, updateSettingsTabs,
+          updateUserStatsForm: userStats.update, deliverUserStatsReply: userStats.reply,
+          setUserStatsTransport: userStats.setTransport,
           panelFocus, setTextInput, updateKeyboardState, contentViewport, installTextInput, copyText,
           applyAppearance, updateConsole,
           openConfigJsonEditor, positionConfigJsonEditor, configJsonEditorText, closeConfigJsonEditor,

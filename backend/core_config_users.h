@@ -2,21 +2,45 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+
+struct stat;
 
 namespace wave {
 
 class CoreConfigUsers {
   public:
+    struct StatsFileRevision {
+        explicit StatsFileRevision(const struct stat& info);
+
+        std::uintmax_t device;
+        std::uintmax_t inode;
+        std::intmax_t size;
+        std::intmax_t modified_seconds;
+        long modified_nanoseconds;
+        std::intmax_t changed_seconds;
+        long changed_nanoseconds;
+
+        bool operator==(const StatsFileRevision&) const = default;
+        bool same_file(const StatsFileRevision& other) const;
+    };
+
     struct Result {
         bool success;
         std::string message;
         nlohmann::json result = nullptr;
         std::optional<nlohmann::json> roster_change;
         bool database_unavailable = false;
+    };
+
+    struct SavedStats {
+        std::optional<StatsFileRevision> revision;
+        nlohmann::json account = nullptr;
     };
 
     explicit CoreConfigUsers(const std::filesystem::path& executable_directory);
@@ -30,8 +54,12 @@ class CoreConfigUsers {
     std::string check_prepare(std::string_view config_name, std::string_view db_name) const;
     bool remove(std::string_view config_name, std::string_view db_name) const;
     Result load_roster(std::string_view config_name, std::string_view db_name) const;
+    std::optional<StatsFileRevision> stats_file_revision(std::string_view config_name, std::string_view db_name) const;
+    SavedStats read_stats_account(std::string_view config_name, std::string_view db_name, std::string_view user_id,
+                                  const StatsFileRevision& expected) const;
     Result execute(std::string_view action, std::string_view config_name, std::string_view db_name,
-                   const nlohmann::json& input, bool include_roster_change = false) const;
+                   const nlohmann::json& input, bool include_roster_change = false,
+                   const std::function<void()>& before_delete_commit = {}) const;
 
   private:
     std::string prepare(std::string_view config_name, std::string_view db_name, bool& created,

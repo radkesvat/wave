@@ -4,6 +4,7 @@
 #include "config_json_import.h"
 #include "core_config_json.h"
 #include "dialog.h"
+#include "user_stats_config.h"
 #include "view_helpers.h"
 #include "waterwall_node_links.h"
 #include "waterwall_node_settings.h"
@@ -681,6 +682,12 @@ const char* title(State::Dialog dialog)
     return "";
 }
 
+Json editable_config(Json config)
+{
+    strip_user_stats_settings(config);
+    return config;
+}
+
 void open_dialog(State& state, State::Dialog dialog)
 {
     state.dialog = dialog;
@@ -705,9 +712,9 @@ void open_dialog(State& state, State::Dialog dialog)
         state.settings_text = settings.is_null() ? "{}" : settings.dump(2);
         state.invalid_setting_inputs.clear();
     } else if (dialog == State::Dialog::json) {
-        state.json_text = (showing_base(state) ? state.base : state.saved).dump(2);
+        state.json_text = editable_config(showing_base(state) ? state.base : state.saved).dump(2);
     } else if (dialog == State::Dialog::edit_json) {
-        state.json_text = state.draft.dump(2);
+        state.json_text = editable_config(state.draft).dump(2);
         state.import_config = {};
     } else if (dialog == State::Dialog::confirm_import) {
         state.reply.reset();
@@ -901,12 +908,13 @@ bool apply_config_json(State& state)
             !local_database_paths.contains(string_field(*settings, key))) {
             settings->erase(std::string(key));
         }
+        remove_user_stats_settings(node);
     }
 
-    if (!needs_confirmation && imported == nodes(state)) {
+    auto draft = editable_config(state.draft);
+    if (!needs_confirmation && imported == array_field(draft, "nodes")) {
         return true;
     }
-    auto draft = state.draft;
     draft["nodes"] = std::move(imported);
     if (needs_confirmation) {
         const auto& import = import_schematic();
@@ -927,7 +935,7 @@ bool apply_config_json(State& state)
     state.draft = std::move(draft);
     reset_graph_view(state);
     change(state);
-    state.dirty = state.draft != state.saved;
+    state.dirty = state.draft != editable_config(state.saved);
     return true;
 }
 
@@ -1187,11 +1195,11 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
             ImGui::EndCombo();
         }
     } else if (setting.kind == integer_or_boolean) {
-        if (ImGui::SmallButton("Enable")) {
+        if (theme::small_button("Enable")) {
             assign(true);
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Disable")) {
+        if (theme::small_button("Disable")) {
             assign(false);
         }
     }
@@ -1200,7 +1208,7 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
         wrapped(error->second.error, Color::error);
     } else if ((field(settings, key) == "" ||
                 (multiline && settings.contains(key) && field(settings, key).is_null())) &&
-               ImGui::SmallButton("Clear value")) {
+               theme::small_button("Clear value")) {
         settings.erase(key);
         changed = true;
     }
@@ -1235,7 +1243,7 @@ bool edit_setting_group(State& state, Json& settings, bool adding, const spec::F
         wrapped("Use Custom JSON to repair this value, or clear it to start over.", Color::warning);
     } else if (is_object) {
         changed = edit_setting_fields(state, value, adding, setting.children, path);
-        if (item == settings.end() && ImGui::SmallButton("Add empty group")) {
+        if (item == settings.end() && theme::small_button("Add empty group")) {
             changed = true;
         }
     } else {
@@ -1259,7 +1267,7 @@ bool edit_setting_group(State& state, Json& settings, bool adding, const spec::F
                     wrapped("This entry needs a JSON object.", Color::warning);
                 }
             }
-            if (ImGui::SmallButton("Remove entry")) {
+            if (theme::small_button("Remove entry")) {
                 remove = i;
             }
             ImGui::PopID();
@@ -1271,18 +1279,18 @@ bool edit_setting_group(State& state, Json& settings, bool adding, const spec::F
                           [&](const auto& entry) { return entry.first.starts_with(prefix); });
             changed = true;
         }
-        if (ImGui::SmallButton("Add entry")) {
+        if (theme::small_button("Add entry")) {
             value.push_back(setting.kind == string_list ? Json("") : Json::object());
             changed = true;
         }
         if (setting.kind == string_list && item == settings.end()) {
             ImGui::SameLine();
-            if (ImGui::SmallButton("Use empty list")) {
+            if (theme::small_button("Use empty list")) {
                 changed = true;
             }
         }
     }
-    if (item != settings.end() && ImGui::SmallButton("Clear value")) {
+    if (item != settings.end() && theme::small_button("Clear value")) {
         const auto prefix = path + '/';
         std::erase_if(state.invalid_setting_inputs,
                       [&](const auto& entry) { return entry.first.starts_with(prefix); });

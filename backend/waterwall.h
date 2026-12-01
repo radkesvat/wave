@@ -3,8 +3,10 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <memory>
 #include <nlohmann/json_fwd.hpp>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -25,12 +27,14 @@ class WaterWall {
     const std::string& error() const;
     void install_if_missing(const nlohmann::json& schematic);
     std::string install(const nlohmann::json& schematic);
-    std::string start(std::string core_json);
+    std::string start(const nlohmann::json& settings, std::string_view config_list_key,
+                      std::span<const std::string> configs);
     std::string stop();
     void update();
     void shutdown();
 
   private:
+    struct PendingConfig;
     std::filesystem::path working_dir_;
     std::filesystem::path release_dir_;
     std::filesystem::path executable_;
@@ -38,7 +42,7 @@ class WaterWall {
     std::jthread installer_;
     std::string error_;
     pid_t pid_ = -1;
-    std::optional<std::string> core_json_;
+    std::unique_ptr<PendingConfig> pending_config_;
     std::optional<std::chrono::steady_clock::time_point> stop_deadline_;
 };
 

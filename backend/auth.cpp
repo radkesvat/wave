@@ -4,6 +4,8 @@
 #include "backup_archive.h"
 #include "panel_base_path.h"
 #include "panel_settings.h"
+#include "user_stats_config.h"
+#include "user_stats_page.h"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -18,6 +20,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+
+#include <arpa/inet.h>
 
 namespace wave {
 namespace {
@@ -34,6 +38,7 @@ constexpr std::string_view websocket_routes[] = {"/ws", panel_socket, "/ws/conso
                                                   "/ws/workspace"};
 constexpr std::string_view sign_in_route = "/api/auth/sign-in";
 constexpr std::string_view base_path_route = "/api/auth/base-path";
+constexpr char user_stats_post_route[] = R"((?:/[a-z0-9_-]+)+)";
 
 struct SiteAsset {
     std::string_view path;
@@ -68,6 +73,8 @@ constexpr SiteAsset site_assets[] = {
 };
 
 enum class Access { missing, entry, authenticated, websocket, base_path_setup };
+enum class RequestRoute { panel, user_stats };
+constexpr char request_route_key[] = "wave.request-route";
 
 Access route_access(std::string_view route, std::string_view method, bool bootstrap)
 {
@@ -127,6 +134,31 @@ bool secure_transport(const Request& request)
     static_cast<void>(request);
     return false;
 #endif
+}
+
+bool loopback_address(const std::string& address)
+{
+    in_addr ipv4{};
+    if (::inet_pton(AF_INET, address.c_str(), &ipv4) == 1) {
+        return (::ntohl(ipv4.s_addr) >> 24) == 127;
+    }
+    in6_addr ipv6{};
+    return ::inet_pton(AF_INET6, address.c_str(), &ipv6) == 1 &&
+           (IN6_IS_ADDR_LOOPBACK(&ipv6) || (IN6_IS_ADDR_V4MAPPED(&ipv6) && ipv6.s6_addr[12] == 127));
+}
+
+bool loopback_authority(const Request& request)
+{
+    if (request.get_header_value_count("Host") != 1) {
+        return false;
+    }
+    const auto host = request.get_header_value("Host");
+    if (host.starts_with('[')) {
+        const auto end = host.find(']');
+        return end != host.npos && loopback_address(host.substr(1, end - 1));
+    }
+    const auto address = host.substr(0, host.find(':'));
+    return address == "localhost" || loopback_address(address);
 }
 
 std::string_view cookie_name(bool secure)
@@ -293,6 +325,9 @@ Json session_data(const AuthStore::Session& session)
 
 std::string panel_route(std::string_view suffix)
 {
+    if (suffix != "/" && !reserved_panel_route_path(suffix)) {
+        throw std::logic_error("Reserve each panel route before registering it.");
+    }
     std::string pattern = "((?:/[A-Za-z0-9_-]+)+)";
     for (const auto character : suffix) {
         if (std::string_view(R"(.^$|()[]{}*+?\)").find(character) != std::string_view::npos) {
@@ -301,6 +336,19 @@ std::string panel_route(std::string_view suffix)
         pattern += character;
     }
     return pattern;
+}
+
+bool user_stats_transport_allowed(const Request& request, const std::string& listen_host)
+{
+    if (secure_transport(request)) {
+        return true;
+    }
+    // A plaintext exception requires an explicitly loopback-bound listener and
+    // real loopback socket endpoints. Host and forwarded headers cannot grant it.
+    return loopback_address(listen_host) && loopback_address(request.local_addr) &&
+           loopback_address(request.remote_addr) && loopback_authority(request) &&
+           !request.has_header("Forwarded") && !request.has_header("X-Forwarded-For") &&
+           !request.has_header("X-Forwarded-Host") && !request.has_header("X-Forwarded-Proto");
 }
 
 std::function<bool()> websocket_session(const std::shared_ptr<AuthStore>& store,
@@ -340,9 +388,37 @@ void post_panel_json(Server& server, const std::string& route, PanelJsonHandler 
     });
 }
 
+void configure_user_stats_post(Server& server, const UserStatsRoutes& user_stats)
+{
+    // Broad matcher registered after the panel POST handlers. The routing gates
+    // admit only exact configured User Stats paths to this handler.
+    post_panel_json(server, user_stats_post_route,
+                    [read = user_stats.read](const Request& req, Response& res, std::string_view body) {
+        std::string error;
+        const auto input = parse_plain_core_config_json(body, "Invalid User Stats request.", error);
+        const auto token = text_field(input, "token");
+        if (!error.empty() || !input.is_object() || input.size() != 1 || token.size() != 97) {
+            not_found(res);
+            return;
+        }
+        try {
+            const auto data = read(req.path, token);
+            if (data.is_null()) {
+                not_found(res);
+            } else {
+                res.set_content(data.dump(), "application/json");
+            }
+        } catch (const std::exception&) {
+            res.status = 503;
+            res.set_content(R"({"error":"Statistics are temporarily unavailable."})", "application/json");
+        }
+    });
+}
+
 void configure_authenticated_routes(Server& server, const std::filesystem::path& site_dir,
                                     std::shared_ptr<AuthStore> store, std::shared_ptr<PanelDatabase> database, bool secure,
-                                    const std::string& authority)
+                                    const std::string& authority, const std::string& listen_host,
+                                    const UserStatsRoutes& user_stats)
 {
     server.set_default_headers({{"Cache-Control", "no-store"},
                                 {"Referrer-Policy", "same-origin"},
@@ -355,7 +431,8 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
     server.set_static_file_compression_max_length(64 * 1024 * 1024);
 
     // The pre-routing hook checks the configured prefix before HTTP dispatch and WebSocket upgrades.
-    server.set_pre_routing_handler([store, database, secure, authority](const Request& req, Response& res) {
+    server.set_pre_routing_handler([store, database, secure, authority, listen_host, user_stats](
+                                       const Request& req, Response& res) {
         const auto raw_path = std::string_view(req.target).substr(0, req.target.find('?'));
         if (raw_path != req.path) {
             return not_found(res);
@@ -368,7 +445,35 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
         const bool resume_setup = !bootstrap && read && raw_path == "/" && store->setup_token_required();
         const bool entry_redirect = bootstrap_redirect || resume_setup;
         if (!entry_redirect && !has_panel_prefix(raw_path, prefix)) {
-            return not_found(res);
+            if (!valid_panel_base_path(raw_path) || !user_stats.matches(raw_path)) {
+                return not_found(res);
+            }
+            set_user_stats_headers(res);
+            if (req.target != raw_path || req.has_header("Upgrade") || (!read && req.method != "POST")) {
+                return not_found(res);
+            }
+            const auto host = req.get_header_value("Host");
+            if (!user_stats_transport_allowed(req, listen_host) || secure_transport(req) != secure ||
+                req.get_header_value_count("Host") != 1 ||
+                (secure && host != authority)) {
+                return reject(res, 403);
+            }
+            if (read) {
+                if (req.has_header("Transfer-Encoding") || req.get_header_value_u64("Content-Length") != 0) {
+                    return reject(res, 413);
+                }
+                set_user_stats_page(res);
+                return Decision::Handled;
+            }
+            const auto origin = (secure ? "https://" : "http://") + host;
+            if (!exact_header(req, "Origin", origin) || !exact_header(req, "Content-Type", "application/json")) {
+                return reject(res, 403);
+            }
+            if (req.get_header_value_u64("Content-Length") > max_panel_json_bytes) {
+                return reject(res, 413);
+            }
+            res.user_data.set(request_route_key, RequestRoute::user_stats);
+            return Decision::Unhandled;
         }
         const auto suffix = entry_redirect ? std::string_view{} : raw_path.substr(prefix.size());
         const bool redirect = entry_redirect || (!bootstrap && read && suffix.empty());
@@ -417,7 +522,29 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
             res.set_content(options.dump(), "application/json");
             return Decision::Handled;
         }
+        res.user_data.set(request_route_key, RequestRoute::panel);
         return Decision::Unhandled;
+    });
+
+    // A handler must match the route class permitted by pre-routing. In
+    // particular, no wildcard panel handler may run under a different prefix.
+    server.set_pre_request_handler([database, user_stats, listen_host](const Request& req, Response& res) {
+        const auto* route = res.user_data.get<RequestRoute>(request_route_key);
+        if (!route) {
+            return not_found(res);
+        }
+        const auto base = database->panel_base_path();
+        const auto prefix = base.empty() ? panel_setup_prefix : std::string_view(base);
+        if (*route == RequestRoute::user_stats) {
+            return req.matched_route == user_stats_post_route && !has_panel_prefix(req.path, prefix) &&
+                           user_stats.matches(req.path) &&
+                           user_stats_transport_allowed(req, listen_host)
+                       ? Decision::Unhandled
+                       : not_found(res);
+        }
+        return req.matched_route != user_stats_post_route && req.matches.size() > 1 && req.matches[1].str() == prefix
+                   ? Decision::Unhandled
+                   : not_found(res);
     });
 
     const auto page = [store, secure, index = (site_dir / "index.html").string()](const Request& req, Response& res) {
@@ -448,7 +575,7 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
     }
 
     post_panel_json(server, panel_route(base_path_route),
-                    [store](const Request& req, Response& res, std::string_view body) {
+                    [store, guard = user_stats.guard_panel_path](const Request& req, Response& res, std::string_view body) {
         const auto prefix = req.matches[1].str();
         const bool bootstrap = prefix == panel_setup_prefix;
         const auto input = Json::parse(body, nullptr, false);
@@ -459,9 +586,16 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
         }
         const auto& path = value->get_ref<const std::string&>();
         try {
-            switch (store->update_panel_base_path(session_cookie(req),
-                                                  bootstrap ? std::string_view{} : std::string_view(prefix), path,
-                                                  setup_token(req))) {
+            AuthStore::BasePathResult result;
+            if (!guard(path, [&] {
+                    result = store->update_panel_base_path(session_cookie(req),
+                                                           bootstrap ? std::string_view{} : std::string_view(prefix),
+                                                           path, setup_token(req));
+                })) {
+                res.status = 409;
+                return;
+            }
+            switch (result) {
             case AuthStore::BasePathResult::saved:
                 break;
             case AuthStore::BasePathResult::stale:

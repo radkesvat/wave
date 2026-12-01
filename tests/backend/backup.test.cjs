@@ -12,6 +12,7 @@ const { promisify } = require('node:util');
 const { crc32, inflateRawSync } = require('node:zlib');
 const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, seedCore, timeout } =
     require('./auth_fixture.cjs');
+const { issueStatsLink, setStatsPath } = require('./user_stats_fixture.cjs');
 const { bundledSchematicFile, schematicFile, tlsFixture } = require('./tls_fixture.cjs');
 
 const archiveVersion = '1.6.1';
@@ -54,9 +55,16 @@ function call(fixture, route, { session, body, type = 'application/json', header
 const prepare = (fixture, session, body) => call(fixture, '/api/backup/prepare', {
     session, body, type: 'application/zip',
 });
-const apply = (fixture, session, token) => call(fixture, '/api/backup/apply', {
-    session, body: JSON.stringify({ token }),
-});
+async function apply(fixture, session, token, { retryReleaseCheck = true } = {}) {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+        const response = await call(fixture, '/api/backup/apply', { session, body: JSON.stringify({ token }) });
+        if (response.status !== 409 || !retryReleaseCheck || Date.now() >= deadline) return response;
+        const busy = await response.clone().json();
+        if (!busy.retryable || !/release check/i.test(busy.error)) return response;
+        await delay(50);
+    }
+}
 
 async function readReply(response, ok) {
     const reply = await response.json();
@@ -235,7 +243,7 @@ test('keeps the restore proposal when a release check temporarily blocks Apply',
         const check = await requestPreview(socket, 'check_core_updates');
         assert.equal(check.ok, true, check.feedback);
         assert.equal(check.data.server.core.checking_updates, true);
-        const response = await apply(fixture, session, proposal.token);
+        const response = await apply(fixture, session, proposal.token, { retryReleaseCheck: false });
         assert.equal(response.status, 409);
         const busy = await readReply(response, false);
         assert.equal(busy.retryable, true);
@@ -771,6 +779,70 @@ test('preserves empty rosters and byte-exact AuthenticationServer recovery pairs
     for (const [path, bytes] of files) {
         assert.deepEqual(await readFile(join(dirname(destination.backend), path)), bytes);
     }
+});
+
+test('preserves User Stats paths in Wave backups and retires links on restore', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const session = await fixtureSession(fixture);
+    const { socket } = await openPreview(t, fixture.origin, session);
+    const perform = async (action, fields) => {
+        const reply = await requestPreview(socket, action, fields);
+        assert.equal(reply.ok, true, reply.feedback);
+        return reply;
+    };
+
+    const targets = [];
+    for (const [name, path] of [['Stats one', '/account/one'], ['Stats two', '/account/two']]) {
+        const created = await perform('create_core_config', { name, add_auth_nodes: true });
+        const { id } = created.data.server.core.configs.find(config => config.name === name);
+        const loaded = await perform('get_core_config', { id });
+        const node = loaded.result.config.nodes.find(node => node.type === 'AuthenticationServer').name;
+        const pathReply = await setStatsPath(socket, id, node, path);
+        assert.equal(pathReply.ok, true, pathReply.feedback);
+        targets.push({ config_id: id, node, path, file: `configs/${name}/config.json` });
+    }
+    const { config_id, node, path } = targets[0];
+    const user_id = '50';
+    await perform('create_config_user', { config_id, node, user: { id: user_id, password: 'synthetic account password' } });
+    const issued = await issueStatsLink(socket, config_id, node, user_id);
+    assert.equal(issued.ok, true, issued.feedback);
+    const { link } = issued.result;
+    const token = new URL(link, fixture.origin).hash.slice(1);
+    const readStats = () => fetch(new URL(path, fixture.origin), {
+        method: 'POST', headers: { Origin: fixture.origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }), signal: AbortSignal.timeout(timeout),
+    });
+    assert.equal((await readStats()).status, 200);
+
+    const archive = await downloadBackup(fixture, session);
+    const entries = readZip(archive);
+    const key = JSON.parse(await readFile(fixture.database, 'utf8')).user_stats_links.key;
+    assert.ok(token && key);
+    for (const bytes of entries.values()) {
+        assert.equal(bytes.includes(token) || bytes.includes(key) || bytes.includes('user_stats_links'), false);
+    }
+    const stats = (config, node) => config.nodes.find(entry => entry.name === node)['panel-settings']['user-stats'];
+    for (const target of targets) {
+        assert.equal(stats(JSON.parse(entries.get(target.file)), target.node)['base-path'], target.path);
+    }
+
+    const second = targets[1];
+    for (const conflict of ['/account', `${fixture.basePath}/another`]) {
+        const modified = JSON.parse(entries.get(second.file));
+        stats(modified, second.node)['base-path'] = conflict;
+        const bad = writeZip(new Map(entries).set(second.file, Buffer.from(JSON.stringify(modified))));
+        assert.match((await readReply(await prepare(fixture, session, bad), false)).error,
+            /User Stats.*overlap/);
+    }
+
+    const proposal = await readReply(await prepare(fixture, session, archive), true);
+    await readReply(await apply(fixture, session, proposal.token), true);
+    for (const target of targets) {
+        const bytes = await readFile(join(dirname(fixture.backend), target.file));
+        assert.equal(stats(JSON.parse(bytes), target.node)['base-path'], target.path);
+    }
+    assert.equal((await readStats()).status, 404);
 });
 
 test('round trips disabled drafts retained across a release switch and warns before enabling them', async t => {

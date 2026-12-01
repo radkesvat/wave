@@ -110,12 +110,16 @@ target_link_libraries(wave-backup-archive PRIVATE wave-miniz)
 
 add_executable(wave-backend
     main.cpp local_cli.cpp panel_settings.cpp panel_update.cpp preview.cpp linux_metrics.cpp host_metrics_recorder.cpp
-    auth.cpp auth_store.cpp
+    auth.cpp auth_store.cpp user_stats_links.cpp user_stats_page.cpp
     workspace_backup.cpp
     waterwall.cpp waterwall_install.cpp waterwall_logs.cpp waterwall_users.cpp users_roster.cpp users_roster_stream.cpp
     core_config_files.cpp core_config_graph.cpp core_config_users.cpp console.cpp
     waterwall_schematic_file.cpp waterwall_schematic_catalog.cpp "${PROJECT_SOURCE_DIR}/common/waterwall_schematic.cpp"
 )
+set(user_stats_html "${CMAKE_CURRENT_SOURCE_DIR}/user_stats_page.html")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${user_stats_html}")
+file(READ "${user_stats_html}" user_stats_markup)
+configure_file(user_stats_markup.h.in "${PROJECT_BINARY_DIR}/generated/user_stats_markup.h" @ONLY)
 set_target_properties(wave-backend PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED YES

@@ -14,3 +14,7 @@ endforeach()
 set_property(TEST frontend.workspace.panel APPEND PROPERTY
     ENVIRONMENT "WAVE_EXPECT_PANEL_VERSION=${WAVE_DISPLAY_VERSION}"
 )
+
+add_test(NAME frontend.user-stats COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/user-stats.test.cjs")
+set_tests_properties(frontend.user-stats PROPERTIES ENVIRONMENT "WAVE_SITE_DIR=$<TARGET_FILE_DIR:wave>"
+    LABELS frontend TIMEOUT 90)

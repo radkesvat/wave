@@ -1,6 +1,7 @@
 #include "core_config_files.h"
 
 #include "core_config_name.h"
+#include "user_stats_config.h"
 
 #include <openssl/sha.h>
 
@@ -22,6 +23,7 @@ constexpr char configs_directory[] = "configs";
 constexpr char config_file[] = "config.json";
 constexpr char draft_file[] = ".wave-draft.json";
 constexpr char apply_journal[] = ".wave-draft-apply.json";
+constexpr std::size_t max_core_launch_config_bytes = 5 * 1024 * 1024;
 constexpr std::size_t max_draft_file_bytes = max_core_config_bytes * 2 + 1024;
 constexpr std::size_t max_apply_journal_bytes = max_core_config_bytes * 2 + 128 * 1024;
 
@@ -145,16 +147,62 @@ CoreConfigDocument parse_config(std::string contents)
     std::string error;
     auto value = parse_plain_core_config_json(contents, invalid, error);
     if (!error.empty()) {
-        return {{}, {}, std::move(error)};
+        return {{}, {}, std::move(error), std::move(contents)};
     }
     if (!value.is_object()) {
-        return {{}, {}, invalid};
+        return {{}, {}, invalid, std::move(contents)};
     }
     auto revision = CoreConfigFiles::revision_of(contents);
     return {std::move(value), std::move(revision), {}, std::move(contents)};
 }
 
+bool contains_waterwall_syntax(std::string_view contents)
+{
+    for (std::size_t offset = 0; offset < contents.size();) {
+        const auto remaining = contents.substr(offset);
+        if (remaining.starts_with("//") || remaining.starts_with("/*")) {
+            return true;
+        }
+        if (remaining.front() == '$') {
+            const auto end = remaining.find_first_of("$\r\n", 1);
+            if (end != remaining.npos && end > 1 && remaining[end] == '$') {
+                return true;
+            }
+        }
+        if (contents[offset++] != '"') {
+            continue;
+        }
+        auto end = contents.find_first_of("\\\"", offset);
+        while (end != contents.npos && contents[end] == '\\') {
+            end = contents.find_first_of("\\\"", end + 2);
+        }
+        if (end == contents.npos) {
+            return false;
+        }
+        offset = end + 1;
+    }
+    return false;
+}
+
 } // namespace
+
+std::string core_config_syntax_error(std::string_view name, const CoreConfigDocument& document)
+{
+    const bool uses_waterwall_syntax = document.error.empty()
+        ? document.config.contains("variables")
+        : contains_waterwall_syntax(document.contents);
+    if (!uses_waterwall_syntax) {
+        return {};
+    }
+    return "Config \"" + std::string(name) + "\" contains WaterWall variables or JSON comments. "
+           "Resolve the variables and remove the comments, then try again.";
+}
+
+std::string core_runtime_config(const CoreConfigDocument& document)
+{
+    auto runtime = document.config;
+    return strip_user_stats_settings(runtime) ? runtime.dump() : document.contents;
+}
 
 std::string CoreConfigFiles::revision_of(std::string_view contents)
 {
@@ -211,12 +259,21 @@ bool CoreConfigFiles::available(std::string_view name) const
 
 CoreConfigDocument CoreConfigFiles::read(std::string_view name) const
 {
+    return read(name, max_core_config_bytes, core_config_editor_size_error);
+}
+
+CoreConfigDocument CoreConfigFiles::read_for_launch(std::string_view name) const
+{
+    return read(name, max_core_launch_config_bytes, "Wave can launch configs up to 5 MiB.");
+}
+
+CoreConfigDocument CoreConfigFiles::read(std::string_view name, std::size_t limit, std::string_view too_large) const
+{
     if (!available(name)) {
         return {{}, {}, "The config file is missing or unsafe."};
     }
     std::string error;
-    auto contents = read_file(root_ / name / config_file, max_core_config_bytes, error,
-                              "Wave can edit configs up to 256 KiB.");
+    auto contents = read_file(root_ / name / config_file, limit, error, too_large);
     return contents ? parse_config(std::move(*contents)) : CoreConfigDocument{{}, {}, std::move(error)};
 }
 
@@ -313,10 +370,8 @@ bool CoreConfigFiles::remove_apply_journal() const
     return trusted_path(root_, S_IFDIR) && remove_file(root_, root_ / apply_journal);
 }
 
-bool CoreConfigFiles::create(std::string_view name, bool reuse_existing, bool& created,
-                             const nlohmann::json& config) const
+bool CoreConfigFiles::create(std::string_view name, const nlohmann::json& config) const
 {
-    created = false;
     const auto directory = root_ / name;
     const auto path = directory / config_file;
     const auto contents = config.dump(2) + '\n';
@@ -331,9 +386,8 @@ bool CoreConfigFiles::create(std::string_view name, bool reuse_existing, bool& c
     if (file < 0) {
         if (new_directory) {
             ::rmdir(directory.c_str());
-            return false;
         }
-        return errno == EEXIST && reuse_existing && available(name);
+        return false;
     }
     const bool saved = write_config(file, contents);
     ::close(file);
@@ -344,7 +398,6 @@ bool CoreConfigFiles::create(std::string_view name, bool reuse_existing, bool& c
         }
         return false;
     }
-    created = true;
     return true;
 }
 

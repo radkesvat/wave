@@ -1,0 +1,9 @@
+#pragma once
+
+#include <string_view>
+
+namespace wave {
+
+inline constexpr std::string_view user_stats_markup = R"WAVE_USER_STATS(@user_stats_markup@)WAVE_USER_STATS";
+
+} // namespace wave

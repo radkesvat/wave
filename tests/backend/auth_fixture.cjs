@@ -67,13 +67,15 @@ function fixtureWaterWall(logs, observeShutdown) {
             }, 350);
         });
     }
-    for (const file of settings.configs) JSON.parse(readFileSync(file, 'utf8'));
+    const configNames = settings.configs.map(file => JSON.parse(readFileSync(file, 'utf8')).name);
     for (const { source, text } of logs) {
         const file = rotatingLogPath(settings, source);
         mkdirSync(dirname(file), { recursive: true });
         appendFileSync(file, text);
     }
-    writeFileSync('fixture-process.json', JSON.stringify({ pid: process.pid, args, cwd: process.cwd(), settings }));
+    writeFileSync('fixture-process.json', JSON.stringify({
+        pid: process.pid, args, cwd: process.cwd(), settings, configNames,
+    }));
     const parent = process.ppid;
     setInterval(() => {
         try {
@@ -103,6 +105,7 @@ async function seedCore(backend, { executable = false, logs = [], observeShutdow
 
 async function authFixture(t, webSite, {
     encrypted = true, prepareCore = true, basePath = panelBasePath, runAs, managed = false, setupToken, metricsRoot,
+    listenHost = bindHost,
 } = {}) {
     assert.ok(process.env.WAVE_BACKEND, 'Set WAVE_BACKEND to a native Wave build.');
     const cwd = await mkdtemp(join(tmpdir(), 'wave-auth-test-'));
@@ -146,7 +149,7 @@ async function authFixture(t, webSite, {
     const runtime = join(dirname(backend), '.wave-run');
     const ready = managed ? join(runtime, 'ready') : undefined;
     if (managed) await mkdir(runtime, { mode: 0o700 });
-    const listen = { host: bindHost, port };
+    const listen = { host: listenHost, port };
     const tls = encrypted ? await tlsFixture(cwd) : undefined;
     const installAttempted = prepareCore ? true : undefined;
     if (tls) {
@@ -210,7 +213,7 @@ async function authFixture(t, webSite, {
                 closed.then(([code, signal]) => { throw new Error(`Fixture stopped (${signal ?? code}). ${stderr}`); }),
             ]);
             assert.equal(line, useTls ? `Authenticated HTTPS listening on port ${port}`
-                : `Listening on http://${bindHost}:${port}/`);
+                : `Listening on http://${listenHost}:${port}/`);
         } finally {
             lines.close();
         }
@@ -275,7 +278,16 @@ function requestPreview(socket, action, fields = {}) {
     });
 }
 
+function assertPackedCoreLaunch(launch, expectedSettings, expectedConfigNames) {
+    const { configs, ...settings } = launch.settings;
+    assert.deepEqual(settings, expectedSettings);
+    assert.equal(configs.length, expectedConfigNames.length);
+    assert.equal(new Set(configs).size, configs.length);
+    assert.ok(configs.every(path => /^\/proc\/self\/fd\/\d+$/.test(path)));
+    assert.deepEqual(launch.configNames, expectedConfigNames);
+}
+
 module.exports = {
-    authFixture, emptyCatalogPath, fixtureSession, nextPreviewSnapshot, openPreview,
+    assertPackedCoreLaunch, authFixture, emptyCatalogPath, fixtureSession, nextPreviewSnapshot, openPreview,
     panelBasePath, requestPreview, rotatingLogPath, seedCore, timeout,
 };

@@ -438,7 +438,7 @@ test('changes the panel base path live and keeps authenticated sessions', async 
     assert.equal((await original.request('/', { headers })).status, 404);
 });
 
-test('saves validated panel TLS settings for restart and keeps preview backups separate', async t => {
+test('saves validated panel TLS settings for restart', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     const { ca, chainPath, keyPath } = await tlsFixture(fixture.cwd);
     const secure = { ...fixture, ca, origin: `https://${fixture.hostname}:${new URL(fixture.origin).port}` };
@@ -503,19 +503,6 @@ test('saves validated panel TLS settings for restart and keeps preview backups s
         const enabled = await save({ enabled: true, ...savedFields });
         assert.equal(enabled.ok, true);
         assert.deepEqual(enabled.data.settings.tls, tlsState(true, true));
-        assert.deepEqual(JSON.parse(await readDatabase()).tls, { enabled: true, ...savedFields });
-        const changedSample = await apply('apply_settings', { settings: { domain: 'sample.example.test' } });
-        assert.equal(changedSample.ok, true);
-        assert.equal(changedSample.data.settings.domain, 'sample.example.test');
-
-        const restored = await apply('restore_preview_backup', { backup: {
-            format: 'wave-preview-backup', version: 1, configs: [],
-            settings: { domain: 'backup.example.test', certificate_path: '', private_key_path: '',
-                tls: { enabled: false } },
-        } });
-        assert.equal(restored.ok, true);
-        assert.equal(restored.data.settings.domain, 'backup.example.test');
-        assert.deepEqual(restored.data.settings.tls, tlsState(true, true));
         assert.deepEqual(JSON.parse(await readDatabase()).tls, { enabled: true, ...savedFields });
         await assertListener();
     });

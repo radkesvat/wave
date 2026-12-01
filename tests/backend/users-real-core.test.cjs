@@ -7,6 +7,7 @@ const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview,
     seedCore, timeout } = require('./auth_fixture.cjs');
+const { issueStatsLink, setStatsPath } = require('./user_stats_fixture.cjs');
 
 const waterwall = process.env.WAVE_WATERWALL_V160;
 const node = 'AuthenticationServer';
@@ -101,11 +102,11 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     skip: waterwall ? false : 'Set WAVE_WATERWALL_V160 to a WaterWall 1.6.0 executable.',
     timeout: 60_000,
 }, async t => {
-    assert.match(execFileSync(waterwall, ['--version'], { encoding: 'utf8', timeout }), /\b1\.6\.0\s*$/);
     const fixture = await authFixture(t, undefined, { encrypted: false });
     const { program } = await seedCore(fixture.backend);
     await copyFile(waterwall, program);
     await chmod(program, 0o700);
+    assert.match(execFileSync(program, ['--version'], { cwd: fixture.cwd, encoding: 'utf8', timeout }), /\b1\.6\.0\s*$/);
     await fixture.start();
     const cookie = await fixtureSession(fixture);
     const { socket } = await openPreview(t, fixture.origin, cookie);
@@ -173,6 +174,9 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
             settings: { address: '127.0.0.1', port: producerPort },
         };
     });
+    const statsPath = '/real-core-fixture-usage';
+    const configuredStats = await setStatsPath(socket, managed.id, node, statsPath);
+    assert.equal(configuredStats.ok, true, configuredStats.feedback);
     for (const profile of [managed, monitor, noApi]) {
         await apply('set_core_config_enabled', { id: profile.id, enabled: true });
     }
@@ -271,6 +275,24 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     assert.notEqual(after.result.stats_revision, before.stats_revision);
     const usageInRoster = await managedRoster.waitFor(entry => entry.rows.some(user => user.stats.traffic.down === '29'));
     assert.deepEqual(usageInRoster.rows[0].stats.traffic, { up: '13', down: '29' });
+    const issued = await issueStatsLink(socket, managed.id, node, accountId);
+    assert.equal(issued.ok, true, issued.feedback);
+    const statsLink = new URL(issued.result.link, fixture.origin);
+    const readStats = async () => {
+        const response = await fetch(new URL(statsLink.pathname, fixture.origin), {
+            method: 'POST',
+            headers: { Origin: fixture.origin, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: statsLink.hash.slice(1) }),
+            signal: AbortSignal.timeout(timeout),
+        });
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const liveStats = await readStats();
+    assert.equal(liveStats.source, 'live');
+    assert.equal(liveStats.current_month, null);
+    assert.deepEqual(liveStats.traffic, { upload: '13', download: '29' });
+    assert.equal(liveStats.quota.upload, quota);
     const deniedReset = await send('reset_config_user_traffic', { ...target, roster: true });
     assert.equal(deniedReset.ok, false);
     assert.match(deniedReset.feedback, /stop WaterWall/i);
@@ -334,6 +356,10 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     assert.equal(fromDisk.enabled, true);
     assert.equal(fromDisk.limit.traffic.up, quota);
     assert.deepEqual(fromDisk.stats.traffic, { up: '13', down: '29' });
+    const savedStats = await readStats();
+    assert.equal(savedStats.source, 'saved');
+    assert.equal(savedStats.current_month, null);
+    assert.deepEqual(savedStats.traffic, liveStats.traffic);
     assert.equal((await apply('get_config_user_password', offline)).result.password === replacement, true);
     const reset = await apply('reset_config_user_traffic', { ...offline, roster: true });
     assert.deepEqual(reset.result, { user_id: accountId });

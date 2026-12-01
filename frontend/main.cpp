@@ -68,16 +68,20 @@ EM_JS(void, set_scrollbar_colors, (ImU32 track, ImU32 thumb, ImU32 hover, ImU32 
 });
 
 EM_JS(void, apply_browser_appearance,
-      (bool light, bool high_contrast, ImU32 canvas, ImU32 primary_text, ImU32 secondary_text, ImU32 terminal,
-       ImU32 toolbar, ImU32 divider, ImU32 control_border, ImU32 focus, ImU32 accent, ImU32 button_face,
-       ImU32 button_hover, ImU32 text_selection), {
+      (bool light, bool high_contrast, ImU32 canvas, ImU32 primary_text, ImU32 secondary_text,
+       ImU32 disabled_text, ImU32 terminal, ImU32 toolbar, ImU32 divider, ImU32 control_border, ImU32 focus,
+       ImU32 accent, ImU32 button_face, ImU32 button_hover, ImU32 button_pressed, ImU32 button_shadow,
+       ImU32 text_selection), {
+    const hexByte = byte => byte.toString(16).padStart(2, "0");
     const hex = color => "#" + [color & 255, (color >> 8) & 255, (color >> 16) & 255]
-        .map(byte => byte.toString(16).padStart(2, "0")).join("");
+        .map(hexByte).join("");
     Module['applyAppearance']({
         light: !!light, highContrast: !!high_contrast, canvas: hex(canvas), primaryText: hex(primary_text),
-        secondaryText: hex(secondary_text), terminal: hex(terminal), toolbar: hex(toolbar), divider: hex(divider),
+        secondaryText: hex(secondary_text), disabledText: hex(disabled_text), terminal: hex(terminal),
+        toolbar: hex(toolbar), divider: hex(divider),
         controlBorder: hex(control_border), focus: hex(focus), accent: hex(accent), buttonFace: hex(button_face),
-        buttonHover: hex(button_hover), textSelection: hex(text_selection)
+        buttonHover: hex(button_hover), buttonPressed: hex(button_pressed),
+        buttonShadow: hex(button_shadow) + hexByte(button_shadow >>> 24), textSelection: hex(text_selection)
     });
 });
 
@@ -96,6 +100,8 @@ EM_JS(void, update_config_links, (const char* encoded, int footer), {
 EM_JS(void, update_config_tabs, (const char* encoded, int tab), {
     Module['updateConfigTabs'](UTF8ToString(encoded), tab);
 });
+
+EM_JS(void, update_settings_tabs, (int tab), { Module['updateSettingsTabs'](tab); });
 
 EM_JS(void, update_navigation, (int page, bool open, bool menu, bool tools, bool modal, const char* donation), {
     Module['updateNavigation'](page, open, menu, tools, modal, UTF8ToString(donation));
@@ -146,6 +152,15 @@ EM_JS(void, install_document_visibility, (), {
     update();
 });
 
+EM_JS_DEPS(install_user_stats_transport, "$stringToNewUTF8,free");
+EM_JS(void, install_user_stats_transport, (), {
+    Module['setUserStatsTransport']((id, body) => {
+        const request = stringToNewUTF8(body);
+        try { return Module['_wave_request_user_stats'](id, request); }
+        finally { _free(request); }
+    }, id => Module['_wave_abandon_user_stats_request'](id));
+});
+
 EM_JS(void, warn_when_leaving_with_unsaved_draft, (bool pending), {
     if (!Module['warnForUnsavedDraft']) {
         Module['warnForUnsavedDraft'] = event => {
@@ -171,12 +186,13 @@ void apply_theme(wave::theme::Appearance appearance)
     using wave::theme::Color;
     using wave::theme::packed;
     wave::theme::apply(appearance);
-    apply_browser_appearance(appearance.preset == wave::theme::Preset::light, appearance.high_contrast,
-                             packed(Color::canvas), packed(Color::primary_text),
-                             packed(Color::secondary_text), packed(Color::terminal), packed(Color::toolbar),
-                             packed(Color::divider), packed(Color::control_border), packed(Color::focus),
-                             packed(Color::accent), packed(Color::button_face), packed(Color::button_hover),
-                             packed(Color::text_selection));
+    apply_browser_appearance(
+        appearance.preset == wave::theme::Preset::light, appearance.high_contrast, packed(Color::canvas),
+        packed(Color::primary_text), packed(Color::secondary_text), packed(Color::disabled_text),
+        packed(Color::terminal), packed(Color::toolbar), packed(Color::divider),
+        packed(Color::control_border), packed(Color::focus), packed(Color::accent),
+        packed(Color::button_face), packed(Color::button_hover), packed(Color::button_pressed),
+        packed(Color::button_shadow), packed(Color::text_selection));
     set_scrollbar_colors(ImGui::GetColorU32(ImGuiCol_ScrollbarBg), ImGui::GetColorU32(ImGuiCol_ScrollbarGrab),
                          ImGui::GetColorU32(ImGuiCol_ScrollbarGrabHovered),
                          ImGui::GetColorU32(ImGuiCol_ScrollbarGrabActive));
@@ -292,6 +308,7 @@ struct Application {
         };
         apply_theme(appearance);
         install_text_input();
+        install_user_stats_transport();
         install_document_visibility();
         register_header_controls(wave::panel_menu_control, wave::panel_tools_control);
         for (const auto& item : wave::panel_navigation()) {
@@ -403,6 +420,7 @@ struct Application {
                 panel.host_metrics = {};
                 wave::clear_workspace_backup_request();
                 session.abandon(panel.settings.reboot_resume.request);
+                wave::close_user_stats_settings(panel.settings.user_stats, session);
                 panel.settings = {};
                 theme_choice.reset();
                 session.abandon(theme_request);
@@ -428,6 +446,8 @@ struct Application {
             panel.workspaces.clear();
             session.abandon(panel.settings.core.request);
             panel.settings.core = {};
+            wave::close_user_stats_settings(panel.settings.user_stats, session);
+            panel.settings.user_stats = {};
             panel.logs.hidden_sources.clear();
             session.add_local_log("info", "Reloaded saved configuration settings.");
         }
@@ -509,6 +529,7 @@ struct Application {
         int drawable_height = 0;
         if (!fit_canvas(viewport_width, drawable_width, drawable_height)) {
             wave::finish_config_json_editor_frame();
+            wave::close_user_stats_settings(panel.settings.user_stats, session);
             return;
         }
 
@@ -579,6 +600,8 @@ struct Application {
             warn_when_leaving_with_unsaved_draft(draft_leave_warning);
         }
         update_config_controls();
+        update_settings_tabs(in_workspace && panel.page == wave::PanelPage::settings
+                                 ? static_cast<int>(panel.settings.tab) : -1);
         update_navigation(in_workspace ? panel.page_control() : 0, panel.navigation_open && in_workspace,
                           in_workspace && panel.menu_open, in_workspace && panel.tools_open,
                           !in_workspace || wave::dialog_open(), wave::panel_donation_label(session));
@@ -611,6 +634,29 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_panel_control(int control)
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_document_visibility(bool visible)
 {
     application.session.set_document_visible(visible);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_settings_tab(int index)
+{
+    using Tab = wave::SettingsViewState::Tab;
+    if (application.panel.entry.page == wave::EntryPage::workspace &&
+        application.panel.page == wave::PanelPage::settings && !wave::dialog_open() &&
+        index >= static_cast<int>(Tab::panel) && index <= static_cast<int>(Tab::user_stats)) {
+        application.panel.settings.requested_tab = static_cast<Tab>(index);
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE bool wave_request_user_stats(int id, const char* json)
+{
+    // The form can finish refreshing its data while a popup covers it.
+    return application.panel.entry.page == wave::EntryPage::workspace &&
+           application.panel.page == wave::PanelPage::settings &&
+           wave::request_user_stats_settings(application.panel.settings.user_stats, application.session, id, json);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void wave_abandon_user_stats_request(int id)
+{
+    wave::abandon_user_stats_request(application.panel.settings.user_stats, application.session, id);
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_config_tab(int index)

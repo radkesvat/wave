@@ -783,6 +783,16 @@ void PanelDatabase::save_core_configs(const Json& configs)
     impl_->save_fields({{"core_configs", configs}});
 }
 
+void PanelDatabase::save_core_configs_and_user_stats_links(const Json& configs, const Json& links)
+{
+    impl_->save_fields({{"core_configs", configs}, {"user_stats_links", links}});
+}
+
+void PanelDatabase::save_user_stats_links(const Json& links)
+{
+    impl_->save_fields({{"user_stats_links", links}});
+}
+
 void PanelDatabase::save_core_reboot_resume(const Json& state)
 {
     impl_->save_fields({{"core_reboot_resume", state}});
@@ -897,6 +907,7 @@ void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& res
     current["waterwall_version"] = manifest.at("waterwall_version");
     current["core_settings"] = manifest.at("core_settings");
     current["core_configs"] = manifest.at("configs");
+    current.erase("user_stats_links");
     if (auto state = current.find("core_reboot_resume"); state != current.end() && state->is_object()) {
         state->erase("launch");
         state->erase("outcome");

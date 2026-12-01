@@ -13,7 +13,7 @@ const { after, before, test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isDeepStrictEqual, promisify } = require('node:util');
 const { brotliDecompressSync } = require('node:zlib');
-const { authFixture, emptyCatalogPath, fixtureSession, nextPreviewSnapshot, openPreview, panelBasePath,
+const { assertPackedCoreLaunch, authFixture, emptyCatalogPath, fixtureSession, nextPreviewSnapshot, openPreview, panelBasePath,
     requestPreview, rotatingLogPath, seedCore } = require('./auth_fixture.cjs');
 const { bundledSchematicFile, copyBackend, coreReleaseDir, schematicFile } = require('./tls_fixture.cjs');
 
@@ -662,7 +662,7 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
         const child = JSON.parse(await waitForFile(coreFixture.processFile));
         assert.deepEqual(child.args, ['--config:stdin']);
         assert.equal(child.cwd, dirname(backend));
-        assert.deepEqual(child.settings, { ...settings, configs: ['configs/Main config/config.json'] });
+        assertPackedCoreLaunch(child, settings, ['Main config']);
         await assert.rejects(stat(join(dirname(backend), 'core.json')), { code: 'ENOENT' });
         await assert.rejects(stat(join(dirname(backend), 'waterwall_config')), { code: 'ENOENT' });
         assert.doesNotThrow(() => process.kill(child.pid, 0));
@@ -720,8 +720,7 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
         const replacement = JSON.parse(await waitForFile(coreFixture.processFile));
         assert.notEqual(replacement.pid, child.pid);
         assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
-        assert.deepEqual(replacement.settings,
-            { ...nextSettings, configs: ['configs/Main config/config.json', 'configs/Skip disabled/config.json'] });
+        assertPackedCoreLaunch(replacement, nextSettings, ['Main config', 'Skip disabled']);
 
         const stopped = nextPreviewSnapshot(observer.socket, frame => frame.data.server.core.state === 'stopped');
         assert.equal((await requestPreview(socket, 'stop_core')).ok, true);
@@ -1872,7 +1871,7 @@ test('preserves config files and keeps outdated core settings until the administ
         assert.equal((await requestPreview(restarted.socket, 'start_core')).ok, true);
         await running;
         const child = JSON.parse(await waitForFile(core.processFile));
-        assert.deepEqual(child.settings, { ...settings, configs: [`configs/${name}/config.json`] });
+        assertPackedCoreLaunch(child, settings, [name]);
         const stopped = nextPreviewSnapshot(restarted.socket, frame => frame.data.server.core.state === 'stopped');
         assert.equal((await requestPreview(restarted.socket, 'stop_core')).ok, true);
         await stopped;
@@ -3025,60 +3024,6 @@ test('scopes and validates each WaterWall management operation through the works
         assert.match(ambiguous.feedback, /dedicated listener port/);
         assert.equal((await requests()).length, beforeRetry);
         assert.deepEqual(await readFile(db), initialDb);
-    });
-
-test('restores backup metadata atomically and preserves running and edited config files',
-    { skip: process.platform !== 'linux' }, async t => {
-        const { socket, initial } = await connectPreview(t);
-        const observer = await connectPreview(t);
-        const selected = await createCoreConfig(socket, 'Running profile', true);
-        const running = nextPreviewSnapshot(observer.socket, frame => frame.data.server.core.state === 'running');
-        assert.equal((await requestPreview(socket, 'start_core')).ok, true);
-        const active = (await running).data.server.core.configs[0];
-        assert.deepEqual(active, { ...selected, active: true });
-        await waitForFile(coreFixture.processFile);
-        const standby = await createCoreConfig(socket, 'Standby profile', true);
-        const standbyFile = configPath(standby.name);
-        const edited = (await readFile(standbyFile, 'utf8')) + '\n';
-        await writeFile(standbyFile, edited);
-
-        const blocked = join(coreFixture.configDir, 'Blocked profile');
-        await mkdir(blocked);
-        await chmod(blocked, 0o722);
-        const stored = await readFile(database, 'utf8');
-        const settings = { ...initial.settings, domain: 'restored.example.invalid' };
-        const restoredName = 'Restored config';
-        const configs = [{ name: standby.name, enabled: false }, { name: restoredName, enabled: true }];
-        const backup = { format: 'wave-preview-backup', version: 1, settings, configs };
-        const restore = configs => requestPreview(socket, 'restore_preview_backup', { backup: { ...backup, configs } });
-        for (const name of [active.name, '../escape', 'Blocked profile']) {
-            const rejected = await restore([...configs, { name, enabled: false }]);
-            assert.equal(rejected.ok, false);
-            assert.equal(rejected.feedback_in_logs_only, true);
-            assert.ok(panelLogs(rejected, 'error').length > 0);
-            assert.deepEqual(rejected.data.server.core.configs, [active, standby]);
-        }
-        assert.equal(await readFile(database, 'utf8'), stored);
-        await assert.rejects(stat(configPath(restoredName)), { code: 'ENOENT' });
-
-        const restored = await restore(configs);
-        assert.equal(restored.ok, true, restored.feedback);
-        assert.deepEqual(restored.data.settings, settings);
-        assert.deepEqual(restored.data.server.core.configs.slice(0, 2), [active, { ...standby, enabled: false }]);
-        assert.deepEqual(JSON.parse(await readFile(configPath(restoredName), 'utf8')), {
-            name: restoredName, 'config-version': 1, 'core-minimum-version': 0, nodes: [],
-        });
-        const cleared = await restore([]);
-        assert.equal(cleared.ok, true, cleared.feedback);
-        assert.deepEqual(cleared.data.server.core.configs, [active]);
-        const { id, name, enabled } = active;
-        assert.deepEqual(JSON.parse(await readFile(database, 'utf8')).core_configs, [{ id, name, enabled }]);
-        assert.equal(await readFile(standbyFile, 'utf8'), edited);
-        assert.ok((await stat(configPath(restoredName))).isFile());
-
-        const stopped = nextPreviewSnapshot(observer.socket, frame => frame.data.server.core.state === 'stopped');
-        assert.equal((await requestPreview(socket, 'stop_core')).ok, true);
-        await stopped;
     });
 
 async function expectStartupFailure(args, diagnostic, executable = backend) {

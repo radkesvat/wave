@@ -2,6 +2,8 @@
 
 #include "theme_swatches.h"
 
+#include <imgui_internal.h>
+
 #include <array>
 #include <cstddef>
 
@@ -243,13 +245,38 @@ constexpr std::array high_contrast_presets{standard_high_contrast, with_high_con
 
 const Palette* current = &standard;
 
-void push_button_colors()
-{
-    ImGui::PushStyleColor(ImGuiCol_Button, rgba(Color::button_face));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgba(Color::button_hover));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgba(Color::button_pressed));
-    ImGui::PushStyleColor(ImGuiCol_BorderShadow, rgba(Color::button_shadow));
-}
+class ButtonStyle {
+  public:
+    ButtonStyle() : disabled_((ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Button, rgba(disabled_ ? Color::canvas : Color::button_face));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgba(disabled_ ? Color::canvas : Color::button_hover));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgba(disabled_ ? Color::canvas : Color::button_pressed));
+        ImGui::PushStyleColor(ImGuiCol_BorderShadow,
+                              rgba(disabled_ ? Color::transparent : Color::button_shadow));
+        if (disabled_) {
+            // Dedicated disabled colors keep labels readable at the original opacity.
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetCurrentContext()->DisabledAlphaBackup);
+            ImGui::PushStyleColor(ImGuiCol_Border, rgba(Color::divider));
+            ImGui::PushStyleColor(ImGuiCol_Text, rgba(Color::disabled_text));
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, rgba(Color::transparent));
+        }
+    }
+
+    ~ButtonStyle()
+    {
+        ImGui::PopStyleColor(disabled_ ? 7 : 4);
+        if (disabled_) {
+            ImGui::PopStyleVar();
+        }
+    }
+
+    ButtonStyle(const ButtonStyle&) = delete;
+    ButtonStyle& operator=(const ButtonStyle&) = delete;
+
+  private:
+    const bool disabled_;
+};
 
 } // namespace
 
@@ -291,7 +318,7 @@ void apply(Appearance appearance)
     style.SeparatorSize = border_width;
     style.SeparatorTextBorderSize = border_width;
     style.ScrollbarSize = scrollbar_size;
-    style.DisabledAlpha = appearance.high_contrast ? 0.90f : 0.82f;
+    style.DisabledAlpha = appearance.high_contrast ? 0.70f : 0.55f;
 
     const auto set = [&style](ImGuiCol slot, Color color) { style.Colors[slot] = rgba(color); };
     set(ImGuiCol_Text, Color::primary_text);
@@ -367,18 +394,14 @@ void apply_text_scale(int viewport_width)
 
 bool button(const char* label, const ImVec2& size)
 {
-    push_button_colors();
-    const bool pressed = ImGui::Button(label, size);
-    ImGui::PopStyleColor(4);
-    return pressed;
+    const ButtonStyle style;
+    return ImGui::Button(label, size);
 }
 
 bool small_button(const char* label)
 {
-    push_button_colors();
-    const bool pressed = ImGui::SmallButton(label);
-    ImGui::PopStyleColor(4);
-    return pressed;
+    const ButtonStyle style;
+    return ImGui::SmallButton(label);
 }
 
 } // namespace wave::theme

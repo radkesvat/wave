@@ -77,8 +77,11 @@ rounded corners. Tab corners have a radius of 2 logical pixels, matching
 the old panel's Default theme. Table rows, plot grids, and progress fills
 keep straight edges. Borders use logical pixels so they scale with the canvas.
 
-Workspace buttons use a lighter fill, a subtle shadow, and distinct colors
-for hover and press. The header uses flat Menu and Tools controls.
+Action buttons across the workspace and dialogs use a lighter fill, a subtle
+shadow, and distinct colors for hover and press. Disabled buttons have a flat,
+muted face, and disabled fields and switches are dimmed. High contrast gives
+disabled controls stronger text and borders. The header uses flat Menu and
+Tools controls.
 
 Wave embeds Poppins Medium 4.004. Workspace text uses 23 logical pixels from
 1600 CSS pixels and 18 at narrower widths. Secondary text and headings use
@@ -360,8 +363,7 @@ containing `enabled`. When enabling, include `domain`, `certificate_chain`,
 and `private_key` so the backend can validate them before saving. On an HTTP
 listener, `activate: true` in the action restarts the listener with HTTPS
 enabled. The reply includes the new address in `result.https_url`. When
-disabling, the backend retains the saved paths. The legacy `apply_settings`
-action still updates the sample values used by preview backups.
+disabling, the backend retains the saved paths.
 
 #### Server Status history
 
@@ -603,9 +605,15 @@ entries per source in memory.
 
 Wave validates the form and saves the overrides in `wave-db.json` under
 `core_settings`, grouped as `misc`, `log`, and `dns`. On **Start core**, Wave
-builds `core.json` from those groups and adds the paths of enabled configs.
-The generated file is passed through an anonymous in-memory
-file. Relative paths resolve from the directory containing `wave-backend`.
+builds `core.json` from those groups and prepares sealed in-memory copies of
+the enabled configs before queuing the launch. Wave accepts saved configs up
+to 5 MiB per file for launch. WaterWall reads the generated settings from
+standard input and each config from an inherited descriptor.
+Relative paths in the configs resolve from the directory containing
+`wave-backend`. Wave strips [User Stats](user-stats.md) metadata from these
+copies. Startup requires plain JSON. If a saved config contains WaterWall
+variables or JSON comments, Panel Controls names the config and asks you to
+resolve the variables and remove the comments before trying again.
 Enable at least one config before starting. Saved settings and enabled flags
 take effect on the next start.
 
@@ -910,7 +918,9 @@ recovery file when WaterWall can load the primary or recover from the backup.
 The export captures the last applied or directly saved configuration and
 excludes persistent running-config drafts, Wave session tokens, session
 records, pattern attempt history, the JWT signing key, and TLS certificate and
-key files.
+key files. It retains [User Stats](user-stats.md) paths and node identities.
+User Stats grants and their signing key stay local, and restoring a workspace
+retires its existing User Stats links.
 
 **Restore** validates the ZIP and shows the WaterWall version and the configs
 that will be added, replaced, or removed from the workspace. The destination
@@ -1027,7 +1037,6 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `edit_config_user` | Offline scope, string `user_id`, changed fields in `user`, and optional `page` or `roster: true`. Set a numeric override to `null` to restore its default. |
 | `reset_config_user_traffic` | Current offline scope, decimal string `user_id`, and optional `page` or `roster: true`. Sets the saved charged upload and download counters to zero. |
 | `delete_config_user` | Offline scope, string `user_id`, and optional `page` or `roster: true` |
-| `restore_preview_backup` | Legacy preview metadata JSON object as `backup` |
 
 Config snapshots report `has_draft` when a persistent draft exists. During
 apply and recovery, `server.core.draft_apply` reports the draft's config

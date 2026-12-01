@@ -7,6 +7,7 @@
 #include "core_settings.h"
 #include "panel_settings.h"
 #include "private_temp_directory.h"
+#include "user_stats_config.h"
 #include "waterwall_schematic.h"
 #include "waterwall_schematic_file.h"
 #include "wave_version.h"
@@ -203,6 +204,14 @@ void validate_manifest(const PanelDatabase& database, const Json& manifest)
     }
     if (const auto error = core_config_registry_error(configs, true); !error.empty()) {
         throw std::runtime_error("The workspace backup config registry " + std::string(error));
+    }
+}
+
+void validate_stats_paths(const Json& config, std::string_view name, std::string_view panel_base,
+                          UserStatsPaths& seen)
+{
+    if (const auto error = validate_user_stats_config(config, panel_base, seen); !error.empty()) {
+        throw std::runtime_error("Config " + std::string(name) + ": " + error);
     }
 }
 
@@ -574,6 +583,8 @@ BackupEntries capture_workspace_backup(const PanelDatabase& database, Json panel
     if (!configs.empty() && !exists_as(root, S_IFDIR)) {
         throw std::runtime_error("The workspace config directory is missing.");
     }
+    const auto panel_base = schematic_text(manifest.at("panel_settings").at(panel_base_path_key));
+    UserStatsPaths stats_paths;
     for (const auto& row : configs) {
         const auto name = schematic_text(row.at("name"));
         const auto path = CoreConfigFiles::relative_path(name).generic_string();
@@ -582,6 +593,7 @@ BackupEntries capture_workspace_backup(const PanelDatabase& database, Json panel
         }
         auto config = parse_object(entries.at(path), max_core_config_bytes, "config file");
         validate_config(config, name, row.at("enabled").get<bool>(), nullptr);
+        validate_stats_paths(config, name, panel_base, stats_paths);
         for (const auto& database : config_databases(config, name, directory, waterwall_schematic(), false).paths) {
             const auto recovery = database + ".backup";
             capture(database, max_backup_entry_bytes, true);
@@ -617,6 +629,10 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
     std::vector<std::string> absent;
     std::vector<std::string> missing;
     std::vector<std::string> warnings;
+    const auto panel_base = manifest.contains("panel_settings")
+                                ? std::string(schematic_text(manifest.at("panel_settings").at(panel_base_path_key)))
+                                : database.panel_base_path();
+    UserStatsPaths stats_paths;
     check_core_settings_dependencies(missing, directory, manifest.at("core_settings"), entries);
     for (const auto& row : manifest.at("configs")) {
         const auto name = schematic_text(row.at("name"));
@@ -629,6 +645,7 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
         auto config = parse_object(file->second, max_core_config_bytes, "config file");
         const bool enabled = row.at("enabled").get<bool>();
         validate_config(config, name, enabled, schematic.get());
+        validate_stats_paths(config, name, panel_base, stats_paths);
         if (!enabled) {
             check_config_compatibility(warnings, config, name, schema);
         }
@@ -724,6 +741,17 @@ void apply_workspace_backup(PanelDatabase& database, const WorkspaceBackup& back
     }
     if (!valid_restore_id(restore_id)) {
         throw std::runtime_error("The workspace restore ID is invalid.");
+    }
+    if (!backup.manifest.contains("panel_settings")) {
+        // A v1 restore keeps the panel path, which may have changed since validation.
+        const auto panel_base = database.panel_base_path();
+        UserStatsPaths stats_paths;
+        for (const auto& row : backup.manifest.at("configs")) {
+            const auto name = schematic_text(row.at("name"));
+            const auto path = CoreConfigFiles::relative_path(name).generic_string();
+            const auto config = parse_object(backup.files.at(path), max_core_config_bytes, "config file");
+            validate_stats_paths(config, name, panel_base, stats_paths);
+        }
     }
     const PrivateTempDirectory stage(directory, staging_prefix);
     if (stage.path().empty()) {

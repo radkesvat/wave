@@ -207,10 +207,7 @@ function fixture(coreState = 'running') {
                 configs: [{ id: 1, name: 'Default', enabled: true, active: true }],
             },
         },
-        settings: {
-            domain: 'wave.example.invalid',
-            certificate_path: 'preview/server.crt', private_key_path: 'preview/server.key',
-        },
+        settings: {},
         core_settings: { misc: { workers: 2 } },
     };
 }

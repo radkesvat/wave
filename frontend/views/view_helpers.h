@@ -92,14 +92,18 @@ inline bool toggle_switch(const char* id, ImVec2 hit_size, ImVec2 track_size, bo
     const ImVec2 max{min.x + track_size.x, min.y + track_size.y};
     const float radius = track_size.y / 2;
     const bool hovered = ImGui::IsItemHovered();
+    const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
     using theme::Color;
-    const auto track = enabled ? Color::accent : hovered ? Color::hover : Color::raised;
-    const auto thumb = enabled ? Color::canvas : Color::primary_text;
+    const auto track = disabled  ? Color::canvas
+                       : enabled ? Color::accent
+                       : hovered ? Color::hover
+                                 : Color::raised;
+    const auto thumb = disabled ? Color::disabled_text : enabled ? Color::canvas : Color::primary_text;
     auto& draw = *ImGui::GetWindowDrawList();
     draw.AddRectFilled(min, max, ImGui::GetColorU32(theme::packed(track)), radius);
-    if (!enabled) {
-        draw.AddRect(min, max, ImGui::GetColorU32(theme::packed(Color::control_border)), radius,
-                     theme::border_width);
+    if (!enabled || disabled) {
+        const auto border = disabled ? Color::divider : Color::control_border;
+        draw.AddRect(min, max, ImGui::GetColorU32(theme::packed(border)), radius, theme::border_width);
     }
     draw.AddCircleFilled({enabled ? max.x - radius : min.x + radius, min.y + radius}, radius - 3,
                          ImGui::GetColorU32(theme::packed(thumb)));

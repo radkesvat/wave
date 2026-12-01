@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#080c10">
+  <title>User Stats · Wave</title>
+  <style nonce="WAVE_USER_STATS_CSP_NONCE">
+    :root {
+      color-scheme: dark;
+      --ink: #eaebff;
+      --muted: #b5b4c5;
+      --accent: #f3814a;
+      --border: #3d3a43;
+      font: 100%/1.5 system-ui, sans-serif;
+      color: var(--ink);
+      background: #080c10 radial-gradient(ellipse at 50% -20%, #28232e, transparent 47rem);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    .wrap { width: min(100% - 2rem, 56rem); margin-inline: auto; }
+    .bar { border-bottom: 1px solid var(--border); background: #080709aa; }
+    .bar .wrap {
+      min-height: 3.75rem;
+      display: flex;
+      align-items: center;
+      font-size: 1.15rem;
+      font-weight: 720;
+    }
+    .brand::before {
+      content: "";
+      display: inline-block;
+      width: .75rem;
+      height: .75rem;
+      margin-inline-end: .6rem;
+      border: 2px solid var(--accent);
+      border-radius: 40% 60% 40% 60%;
+      vertical-align: .04em;
+    }
+    main { padding-block: clamp(2rem, 5vw, 4rem); }
+    .heading {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: .75rem;
+      margin-block-end: 1.45rem;
+    }
+    h1, h2, p, dl, dd { margin: 0; }
+    h1 { font-size: clamp(2.1rem, 6vw, 3.1rem); line-height: 1.12; letter-spacing: -.035em; }
+    h2 { font-size: 1.05rem; font-weight: 650; }
+    .status {
+      padding: .3rem .7rem;
+      border: 1px solid var(--border);
+      border-radius: 2rem;
+      font-size: .85rem;
+      font-weight: 650;
+    }
+    .status.enabled { color: #bce187; }
+    .status.disabled { color: #ffc36a; }
+    .card {
+      min-width: 0;
+      padding: clamp(1.05rem, 3vw, 1.6rem);
+      border: 1px solid var(--border);
+      border-radius: .9rem;
+      background: #1a171c;
+    }
+    .month {
+      margin-block-end: .9rem;
+      border-top-color: var(--accent);
+      background: linear-gradient(115deg, #251c20, #1a171c 62%);
+    }
+    .month .value {
+      margin-block: .35rem;
+      font-size: clamp(1.5rem, 4vw, 2.2rem);
+      font-weight: 700;
+      letter-spacing: -.025em;
+    }
+    .detail { color: var(--muted); font-size: .9rem; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
+    dl { margin-block-start: .65rem; }
+    dl div {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: .2rem .6rem;
+      padding-block: .52rem;
+      border-bottom: 1px solid var(--border);
+    }
+    dl div + div:last-child { border-bottom: 0; }
+    dt { color: var(--muted); }
+    dd { font-weight: 620; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .card .detail { margin-block-start: .55rem; }
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: .7rem;
+      margin-block-start: 1rem;
+    }
+    button {
+      min-height: 2.75rem;
+      padding: .45rem .8rem;
+      border: 1px solid #8a8495;
+      border-radius: .45rem;
+      color: var(--ink);
+      background: #2b2730;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { background: #37313b; }
+    button[aria-disabled="true"] { cursor: progress; opacity: .7; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    @media (max-width: 35rem) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="bar"><div class="wrap"><span class="brand">Wave</span></div></header>
+  <main class="wrap" aria-labelledby="heading">
+    <div class="heading">
+      <h1 id="heading" tabindex="-1">User Stats</h1>
+      <p class="status" id="account-status" hidden></p>
+    </div>
+    <p id="announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
+    <p id="message" class="card" hidden></p>
+    <div id="stats" hidden>
+      <section class="card month">
+        <h2>This month</h2>
+        <p class="value">Unavailable</p>
+        <p class="detail">WaterWall provides cumulative traffic counters without calendar-month totals.</p>
+      </section>
+      <div class="grid">
+        <section class="card">
+          <h2>Cumulative traffic</h2>
+          <dl>
+            <div><dt>Combined</dt><dd id="usage-total"></dd></div>
+            <div><dt>Upload</dt><dd id="usage-upload"></dd></div>
+            <div><dt>Download</dt><dd id="usage-download"></dd></div>
+          </dl>
+          <p class="detail">Charged bytes reported to WaterWall.</p>
+        </section>
+        <section class="card">
+          <h2>Traffic quota</h2>
+          <dl>
+            <div><dt>Combined</dt><dd id="quota-total"></dd></div>
+            <div><dt>Upload</dt><dd id="quota-upload"></dd></div>
+            <div><dt>Download</dt><dd id="quota-download"></dd></div>
+          </dl>
+          <p class="detail">Limits apply to charged traffic.</p>
+        </section>
+      </div>
+    </div>
+    <div class="actions">
+      <p class="detail" id="source" hidden></p>
+      <button id="refresh" type="button" hidden>Refresh stats</button>
+    </div>
+    <noscript><p class="card">Enable JavaScript and reopen your private link to view your stats.</p></noscript>
+  </main>
+  <script nonce="WAVE_USER_STATS_CSP_NONCE">
+    const element = id => document.getElementById(id);
+    const accountStatus = element("account-status");
+    const announcement = element("announcement");
+    const message = element("message");
+    const stats = element("stats");
+    const source = element("source");
+    const refresh = element("refresh");
+    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    let token = "";
+    let activeRequest;
+
+    function showAmount(id, bytes, quota = false) {
+      const value = element(id);
+      value.removeAttribute("title");
+      if (bytes === null || bytes === undefined) {
+        value.textContent = "Unavailable";
+        return;
+      }
+      const amount = BigInt(bytes);
+      if (quota && amount === 0n) {
+        value.textContent = "Unlimited";
+        return;
+      }
+      let scale = 1n;
+      let unit = 0;
+      while (unit + 1 < units.length && amount >= 1024n * scale) {
+        scale *= 1024n;
+        unit++;
+      }
+      const tenths = (amount * 10n + scale / 2n) / scale;
+      const fraction = tenths % 10n;
+      value.textContent = `${tenths / 10n}${fraction ? `.${fraction}` : ""} ${units[unit]}`;
+      value.title = `${amount.toLocaleString("en-US")} bytes`;
+    }
+
+    function showStats(data) {
+      if (typeof data.enabled === "boolean") {
+        accountStatus.className = `status ${data.enabled ? "enabled" : "disabled"}`;
+        accountStatus.textContent = data.enabled ? "Account enabled" : "Account disabled";
+        accountStatus.hidden = false;
+      }
+      const {upload, download} = data.traffic;
+      const total = upload === null || download === null ? null : BigInt(upload) + BigInt(download);
+      showAmount("usage-total", total);
+      showAmount("usage-upload", upload);
+      showAmount("usage-download", download);
+      for (const direction of ["total", "upload", "download"]) {
+        showAmount(`quota-${direction}`, data.quota[direction], true);
+      }
+      source.textContent = data.source === "live" ? "Live WaterWall snapshot" : "Saved WaterWall snapshot";
+      source.hidden = false;
+      stats.hidden = false;
+    }
+
+    function showMessage(text) {
+      message.textContent = text;
+      message.hidden = false;
+      announcement.textContent = text;
+    }
+
+    async function readStats() {
+      accountStatus.hidden = stats.hidden = source.hidden = true;
+      if (!token || token.length > 512) {
+        hideRefresh();
+        showMessage("Open the private link from your administrator to view your stats.");
+        return;
+      }
+      const request = new AbortController();
+      activeRequest = request;
+      const deadline = setTimeout(() => request.abort(), 10_000);
+      refresh.hidden = false;
+      refresh.setAttribute("aria-disabled", "true");
+      showMessage("Loading your stats…");
+      try {
+        const reply = await fetch(window.location.pathname, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({token}),
+          mode: "same-origin",
+          credentials: "omit",
+          // An empty referrer suppresses Referer while the same-origin policy preserves Origin.
+          referrer: "",
+          referrerPolicy: "same-origin",
+          cache: "no-store",
+          redirect: "error",
+          signal: request.signal
+        });
+        if (activeRequest !== request) return;
+        if (reply.status === 404) {
+          token = "";
+          hideRefresh();
+          showMessage("This link is unavailable. Ask your administrator for a current link.");
+          return;
+        }
+        if (reply.status === 503) {
+          showMessage("Usage data is temporarily unavailable.");
+          refresh.textContent = "Try again";
+          return;
+        }
+        if (!reply.ok) throw new Error("Stats request failed");
+        const data = await reply.json();
+        if (activeRequest !== request) return;
+        refresh.textContent = "Refresh stats";
+        message.hidden = true;
+        showStats(data);
+        announcement.textContent = "Stats updated.";
+      } catch {
+        if (activeRequest !== request) return;
+        showMessage(request.signal.aborted ? "Loading stats timed out. Try again."
+                                           : "Stats could not be loaded. Try again in a moment.");
+        refresh.textContent = "Try again";
+      } finally {
+        clearTimeout(deadline);
+        if (activeRequest === request) {
+          activeRequest = undefined;
+          refresh.removeAttribute("aria-disabled");
+        }
+      }
+    }
+
+    function hideRefresh() {
+      if (document.activeElement === refresh) element("heading").focus();
+      refresh.hidden = true;
+    }
+
+    function cancelRequest() {
+      activeRequest?.abort();
+      activeRequest = undefined;
+      refresh.removeAttribute("aria-disabled");
+    }
+
+    function openLink() {
+      cancelRequest();
+      token = window.location.hash.slice(1);
+      if (window.location.hash) window.history.replaceState(null, "", window.location.pathname);
+      readStats();
+    }
+
+    refresh.addEventListener("click", () => { if (!activeRequest) readStats(); });
+    window.addEventListener("hashchange", openLink);
+    window.addEventListener("pagehide", () => {
+      cancelRequest();
+      token = "";
+      readStats();
+    });
+    window.addEventListener("pageshow", event => {
+      if (event.persisted) readStats();
+    });
+    openLink();
+  </script>
+</body>
+</html>

@@ -664,11 +664,17 @@ void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession
         return;
     }
     using Tab = SettingsViewState::Tab;
-    for (const auto tab : {Tab::panel, Tab::core}) {
-        if (!ImGui::BeginTabItem(tab == Tab::panel ? "Panel" : "Core")) {
+    constexpr std::array tabs{std::pair{Tab::panel, "Panel"}, std::pair{Tab::core, "Core"},
+                              std::pair{Tab::user_stats, "User Stats"}};
+    for (const auto [tab, title] : tabs) {
+        const auto flags = state.requested_tab == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        if (!ImGui::BeginTabItem(title, nullptr, flags)) {
             continue;
         }
         state.tab = tab;
+        if (state.requested_tab == tab) {
+            state.requested_tab.reset();
+        }
         // Attach the top edge of the content frame to the tab bar.
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {6, 6});
@@ -683,8 +689,10 @@ void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession
             }
             if (tab == Tab::panel) {
                 render_panel_settings(state, auth, session, narrow, core_request_pending);
-            } else {
+            } else if (tab == Tab::core) {
                 render_core_settings(state.core, session);
+            } else {
+                render_user_stats_settings(state.user_stats);
             }
         }
         ImGui::EndChild();
@@ -698,6 +706,9 @@ std::string describe_settings(const SettingsViewState& state, const AuthSession&
 {
     if (state.tab == SettingsViewState::Tab::core) {
         return "Core tab. " + describe_core_settings(state.core);
+    }
+    if (state.tab == SettingsViewState::Tab::user_stats) {
+        return "User Stats tab.";
     }
     std::string description = "Panel tab. Administrator settings.";
     switch (auth.pattern_state()) {

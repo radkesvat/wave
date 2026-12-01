@@ -13,6 +13,7 @@
 namespace wave {
 
 inline constexpr std::size_t max_workspace_configs = 64;
+inline constexpr char core_config_editor_size_error[] = "Wave can edit configs up to 256 KiB.";
 
 std::string_view core_config_registry_error(const nlohmann::json& configs, bool exact_rows = false);
 
@@ -22,6 +23,9 @@ struct CoreConfigDocument {
     std::string error;
     std::string contents;
 };
+
+std::string core_config_syntax_error(std::string_view name, const CoreConfigDocument& document);
+std::string core_runtime_config(const CoreConfigDocument& document);
 
 struct CoreConfigDraft {
     CoreConfigDocument document;
@@ -34,11 +38,11 @@ class CoreConfigFiles {
   public:
     explicit CoreConfigFiles(const std::filesystem::path& directory);
 
-    bool create(std::string_view name, bool reuse_existing, bool& created,
-                const nlohmann::json& config) const;
+    bool create(std::string_view name, const nlohmann::json& config) const;
     bool remove(std::string_view name) const;
     bool available(std::string_view name) const;
     CoreConfigDocument read(std::string_view name) const;
+    CoreConfigDocument read_for_launch(std::string_view name) const;
     std::optional<std::string> save(std::string_view name, std::string_view serialized) const;
     bool has_draft(std::string_view name) const;
     std::optional<CoreConfigDraft> read_draft(std::string_view name) const;
@@ -52,6 +56,7 @@ class CoreConfigFiles {
     static std::string revision_of(std::string_view contents);
 
   private:
+    CoreConfigDocument read(std::string_view name, std::size_t limit, std::string_view too_large) const;
     std::filesystem::path root_;
 };
 

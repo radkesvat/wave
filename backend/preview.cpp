@@ -12,8 +12,10 @@
 #include "panel_base_path.h"
 #include "panel_settings.h"
 #include "panel_update.h"
-#include "preview_backup.h"
 #include "session_settings.h"
+#include "user_stats_config.h"
+#include "user_stats_links.h"
+#include "user_stats_page.h"
 #include "users_roster_stream.h"
 #include "waterwall.h"
 #include "waterwall_logs.h"
@@ -32,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -54,6 +57,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <sys/stat.h>
 
 namespace wave {
 namespace {
@@ -155,8 +160,7 @@ bool workspace_mutation(std::string_view action)
         "update_core",         "check_core_updates",
         "check_panel_updates", "check_updates",
         "create_core_config",  "set_core_config_enabled",
-        "remove_core_config",  "restore_preview_backup",
-        "apply_settings",      "apply_tls_settings",
+        "remove_core_config",  "apply_tls_settings",
         "apply_panel_port",
         "apply_core_settings", "apply_session_settings",
         "set_core_reboot_resume",
@@ -227,16 +231,9 @@ void sync_core_available_version(Json& core)
     core["latest_version"] = latest;
 }
 
-Json make_settings()
-{
-    return {{"domain", "wave.example.invalid"},
-            {"certificate_path", "preview/server.crt"},
-            {"private_key_path", "preview/server.key"}};
-}
-
 Json make_data()
 {
-    return {{"logs", Json::array()}, {"server", make_server()}, {"settings", make_settings()}};
+    return {{"logs", Json::array()}, {"server", make_server()}, {"settings", Json::object()}};
 }
 
 bool text_value(const Json& value, std::size_t limit, bool required = false)
@@ -383,33 +380,6 @@ bool integer_value(const Json& value, int minimum, int maximum)
     return minimum <= number && number <= maximum;
 }
 
-template <typename Valid> bool update_field(const Json& input, Json& result, const char* key, Valid valid)
-{
-    if (const auto value = input.find(key); value != input.end()) {
-        if (!valid(*value)) {
-            return false;
-        }
-        result[key] = *value;
-    }
-    return true;
-}
-
-bool update_text(const Json& input, Json& result, const char* key, std::size_t limit, bool required = false)
-{
-    return update_field(input, result, key,
-                        [&](const Json& value) { return text_value(value, limit, required); });
-}
-
-bool update_tls_settings(const Json& input, Json& result)
-{
-    return input.is_object() &&
-           (input.contains("domain") || input.contains("certificate_path") ||
-            input.contains("private_key_path")) &&
-           update_text(input, result, "domain", 160, true) &&
-           update_text(input, result, "certificate_path", 160) &&
-           update_text(input, result, "private_key_path", 160);
-}
-
 Json panel_tls_settings(const Json& saved, const std::optional<TlsSettings>& active)
 {
 #ifdef WAVE_ENABLE_AUTH
@@ -494,6 +464,50 @@ struct LiveUsersAccess {
     std::uint64_t database_generation = 0;
 };
 
+struct UserStatsTarget {
+    int config;
+    std::string node;
+    std::string path;
+    std::string saved_database;
+    UserStatsScope scope;
+    std::filesystem::path database_path;
+
+    bool operator==(const UserStatsTarget&) const = default;
+};
+
+using UserStatsRegistry = std::vector<std::pair<int, std::string>>;
+using UserStatsDatabasePaths = std::set<std::filesystem::path>;
+using UserStatsFileRevision = CoreConfigUsers::StatsFileRevision;
+
+struct SavedUserStatsSources {
+    std::map<std::string, UserStatsFileRevision, std::less<>> graphs;
+    UserStatsDatabasePaths other_databases;
+};
+
+std::optional<UserStatsFileRevision> user_stats_file_revision(const std::filesystem::path& path)
+{
+    struct stat info{};
+    if (::lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
+        return UserStatsFileRevision(info);
+    }
+    return std::nullopt;
+}
+
+bool user_stats_distinct_files(const std::filesystem::path& path, const UserStatsFileRevision& expected,
+                              const UserStatsDatabasePaths& other_databases)
+{
+    struct stat info{};
+    if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || UserStatsFileRevision(info) != expected) {
+        return false;
+    }
+    return std::ranges::all_of(other_databases, [&](const std::filesystem::path& other) {
+        if (::stat(other.c_str(), &info) != 0) {
+            return errno == ENOENT;
+        }
+        return S_ISREG(info.st_mode) && !UserStatsFileRevision(info).same_file(expected);
+    });
+}
+
 using RosterTime = std::chrono::steady_clock::time_point;
 
 struct UsersRosterScope {
@@ -566,6 +580,7 @@ class Preview {
         : host_(std::move(metrics_paths)), database_(std::move(database)), prepare_restart_(std::move(prepare_restart)),
           config_files_(database_->directory()),
           config_users_(database_->directory()),
+          user_stats_links_(*database_),
           core_(std::make_unique<WaterWall>(database_->directory(), waterwall_version())),
           core_logs_(database_->directory()),
           waterwall_bin_(waterwall_bin_directory(database_->directory())), log_panel_events_(log_panel_events)
@@ -800,6 +815,8 @@ class Preview {
         }
         offline_users_bindings_.clear();
         offline_users_config_errors_.clear();
+        user_stats_targets_.clear();
+        user_stats_links_.workspace_restored();
         next_config_id_ = 1;
         remove_unregistered_drafts(data_["server"]["core"]["configs"], backup.manifest.at("configs"));
         data_["server"]["core"]["configs"].clear();
@@ -812,6 +829,66 @@ class Preview {
         listener_restart_pending_ = reply.listener_restart.has_value();
         ++revision_;
         return reply;
+    }
+
+    bool matches_user_stats(std::string_view path)
+    {
+        std::lock_guard lock(mutex_);
+        return user_stats_route(path) && !reserved_user_stats_base_path(path, database_->panel_base_path());
+    }
+
+    bool guard_panel_path(std::string_view path, const std::function<void()>& save)
+    {
+        std::lock_guard lock(mutex_);
+        for (const auto& row : data_.at("server").at("core").at("configs")) {
+            const auto document = config_files_.read(row.at("name").get_ref<const std::string&>());
+            const auto& nodes = schematic_field(document.config, "nodes");
+            if (document.error.empty() && nodes.is_array() && std::ranges::any_of(nodes, [&](const Json& node) {
+                    return user_stats_paths_overlap(path, user_stats_base_path(node));
+                })) {
+                return false;
+            }
+        }
+        save();
+        return true;
+    }
+
+    Json public_user_stats(std::string_view path, std::string_view token)
+    {
+        std::unique_lock lock(mutex_);
+        const auto* route = user_stats_route(path);
+        if (!route || reserved_user_stats_base_path(path, database_->panel_base_path())) {
+            return nullptr;
+        }
+        const auto target = *route;
+        const auto account = user_stats_links_.authenticate(target.scope, token);
+        if (!account || !current_user_stats_target(target)) {
+            return nullptr;
+        }
+        const auto result = read_user_stats_account(target, account->id, lock);
+        const auto* current = user_stats_route(path);
+        if (!current || *current != target || reserved_user_stats_base_path(path, database_->panel_base_path()) ||
+            !current_user_stats_target(target) ||
+            user_stats_links_.authenticate(target.scope, token) != account) {
+            return nullptr;
+        }
+        if (!result.ok && schematic_field(result.result, "code") != "not_found") {
+            throw std::runtime_error("User Stats source unavailable.");
+        }
+        const auto& user = schematic_field(result.result, "user");
+        const auto verified_account = user_stats_account(user);
+        if (result.ok && !verified_account) {
+            throw std::runtime_error("User Stats account identity unavailable.");
+        }
+        if (verified_account != account) {
+            try {
+                user_stats_links_.revoke(target.scope, account->id);
+            } catch (const std::runtime_error&) {
+                // Deny the request even if the retired grant cannot be written back.
+            }
+            return nullptr;
+        }
+        return user_stats_data(user, account->id, result.result.at("source") == "live");
     }
 
     std::string overview()
@@ -847,11 +924,12 @@ class Preview {
         return frame.dump(-1, ' ', false, Json::error_handler_t::replace);
     }
 
-    WorkspaceReply http_action(std::string_view message, const std::function<bool()>& session)
+    WorkspaceReply http_action(std::string_view message, const std::function<bool()>& session,
+                               bool secure_stats_transport)
     {
         std::uint64_t sent_revision = 0;
         std::uint64_t sent_schematic = 0;
-        return handle_message(message, sent_revision, sent_schematic, nullptr, session);
+        return handle_message(message, sent_revision, sent_schematic, nullptr, session, secure_stats_transport);
     }
 
     void finish_listener_restart(bool applied)
@@ -871,7 +949,7 @@ class Preview {
     }
 
     void serve(httplib::ws::WebSocket& socket, const std::function<bool()>& session,
-               const RestartPanel& restart_panel, bool accepts_brotli)
+               const RestartPanel& restart_panel, bool accepts_brotli, bool secure_stats_transport)
     {
         // Only this handler writes to its socket. A short read timeout lets it
         // publish shared state changes while the current browser is idle.
@@ -899,7 +977,7 @@ class Preview {
                              ? WorkspaceReply{changed_snapshot(sent_revision, sent_schematic), {}}
                              : handle_message(result == httplib::ws::Text ? std::string_view(message)
                                                                          : std::string_view{},
-                                              sent_revision, sent_schematic, &roster, session);
+                                              sent_revision, sent_schematic, &roster, session, secure_stats_transport);
             if (frame.listener_restart) {
                 // The change is saved even if the client has already disconnected.
                 if (session()) {
@@ -1650,7 +1728,7 @@ class Preview {
 
     WorkspaceReply handle_message(std::string_view message, std::uint64_t& sent_revision,
                                   std::uint64_t& sent_schematic, UsersRosterSubscription* roster,
-                                  const std::function<bool()>& session)
+                                  const std::function<bool()>& session, bool secure_stats_transport)
     {
         const bool invalid_frame =
             message.size() > max_workspace_action_bytes || message.find('\0') != std::string_view::npos;
@@ -1677,7 +1755,6 @@ class Preview {
             bytes > max_request_bytes &&
             !(action == "save_core_config" || action == "save_core_config_draft" ||
               (action == "apply_core_settings" && bytes <= core_settings::max_bytes + 256) ||
-              (action == "restore_preview_backup" && bytes <= max_preview_restore_request_bytes) ||
               ((action == "create_config_user" || action == "edit_config_user") &&
                bytes <= max_user_request_bytes) ||
               (live_write && bytes <= max_live_user_request_bytes));
@@ -1703,16 +1780,18 @@ class Preview {
                            (revision == request.end()
                                 ? !allow_missing_revision
                                 : !revision->is_number_unsigned() || *revision != schematic_revision_);
-        const bool changes_workspace = workspace_mutation(action) &&
-                                       (uses_core_schematic(action) || edits_config_registry ||
-                                        action == "restore_preview_backup");
+        const bool stats_action = action.starts_with("user_stats_");
+        const bool changes_workspace = (workspace_mutation(action) &&
+                                        (uses_core_schematic(action) || edits_config_registry)) ||
+                                       action == "user_stats_set_path";
         std::optional<PanelListenerRestart> listener_restart;
         auto reply = action.empty() ? Reply{false, "Send a JSON panel action."}
                      : too_large    ? Reply{false, "That panel request is too large."}
                      : roster_action ? Reply{false, "The account roster requires a WebSocket connection."}
-                     : workspace_recovery_required_ && (changes_workspace || live_write)
+                     : workspace_recovery_required_ && (changes_workspace || live_write || stats_action)
                          ? Reply{false, "Restart Wave to finish workspace restore recovery."}
                      : stale        ? Reply{false, "WaterWall changed version. Reload the form and retry."}
+                     : stats_action ? manage_user_stats(action, request, lock, session, secure_stats_transport)
                      : live_operation ? live_config_users(*live_operation, request, lock)
                                       : dispatch(action, request, listener_restart);
         if (reply.ok && changes_workspace && action != "save_core_config_draft" &&
@@ -1725,7 +1804,7 @@ class Preview {
         if (!reply.ok && !reply.feedback.empty() && (live_write || workspace_mutation(action))) {
             log("error", reply.feedback);
             reply.changed = true;
-            reply.feedback_in_logs_only = !live_write;
+            reply.feedback_in_logs_only = !live_write && schematic_field(reply.result, "user_stats_link_retired") != true;
         }
         sync_core();
         if (reply.changed) {
@@ -1840,6 +1919,11 @@ class Preview {
             core.erase("draft_apply");
         }
         core["run_revision"] = live_run_;
+        if (startup_error_.empty()) {
+            core.erase("startup_error");
+        } else {
+            core["startup_error"] = startup_error_;
+        }
         const auto& error = core_error();
         if (error.empty()) {
             if (const auto previous = core.find("state"); previous != core.end()) {
@@ -1863,17 +1947,6 @@ class Preview {
     const std::string& core_error() const
     {
         return restart_error_.empty() ? core_->error() : restart_error_;
-    }
-
-    Reply apply_settings(const Json& input)
-    {
-        const auto values = input.find("settings");
-        auto settings = data_["settings"];
-        if (values == input.end() || !update_tls_settings(*values, settings)) {
-            return {false, "Enter a valid preview domain or PEM path."};
-        }
-        data_["settings"] = std::move(settings);
-        return complete("Applied sample TLS settings.");
     }
 
     Reply apply_tls_settings(const Json& input, std::optional<PanelListenerRestart>& activation)
@@ -2045,106 +2118,6 @@ class Preview {
         return complete("Saved core settings for the next launch.");
     }
 
-    Reply restore_backup(const Json& input)
-    {
-        if (draft_restart_ || draft_journal_error_) {
-            return {false, "Resolve the configuration draft restart before restoring a backup."};
-        }
-        const auto invalid = Reply{false, "Choose a valid Wave preview backup."};
-        const auto backup = input.find("backup");
-        if (backup == input.end() || !backup->is_object() || !backup->contains("format") ||
-            (*backup)["format"] != preview_backup_format || !backup->contains("version") ||
-            !(*backup)["version"].is_number_integer() || (*backup)["version"] != preview_backup_version) {
-            return invalid;
-        }
-        const auto tls = backup->find("settings");
-        const auto saved_configs = backup->find("configs");
-        auto settings = data_["settings"];
-        if (tls == backup->end() ||
-            !std::ranges::all_of(preview_backup_tls_fields,
-                                 [&](const char* field) { return tls->contains(field); }) ||
-            !update_tls_settings(*tls, settings) || saved_configs == backup->end() ||
-            !saved_configs->is_array() || saved_configs->size() > max_workspace_configs) {
-            return invalid;
-        }
-
-        auto& current = data_["server"]["core"]["configs"];
-        auto configs = Json::array();
-        for (const auto& config : current) {
-            if (config["active"] == true) {
-                configs.push_back(config);
-            }
-        }
-        if (configs.size() + saved_configs->size() > max_workspace_configs) {
-            return invalid;
-        }
-        int next_id = next_config_id_;
-        for (const auto& config : *saved_configs) {
-            const auto raw_name = config.find("name");
-            const auto* text = raw_name == config.end() ? nullptr : raw_name->get_ptr<const std::string*>();
-            const auto name = text ? core_config_name(*text) : std::string_view{};
-            const auto enabled = config.find("enabled");
-            if (name.empty() || enabled == config.end() || !enabled->is_boolean() ||
-                std::ranges::any_of(configs, [&](const Json& item) { return item["name"] == name; })) {
-                return invalid;
-            }
-            const auto existing =
-                std::ranges::find_if(current, [&](const Json& item) { return item["name"] == name; });
-            if (existing == current.end() && next_id == std::numeric_limits<int>::max()) {
-                return {false, "The config list is full."};
-            }
-            if (existing == current.end()) {
-                configs.push_back({{"id", next_id++}, {"name", name}, {"enabled", *enabled}, {"active", false}});
-            } else {
-                configs.push_back(*existing);
-                configs.back()["enabled"] = *enabled;
-            }
-        }
-
-        std::vector<std::string_view> created;
-        std::map<int, CoreConfigDocument> restored_graphs;
-        std::string_view error;
-        for (auto& config : configs) {
-            if (config["active"] == true) {
-                continue;
-            }
-            const auto& name = config["name"].get_ref<const std::string&>();
-            bool new_file;
-            if (!config_files_.create(name, true, new_file, make_empty_core_config(name))) {
-                error = "Could not prepare the files for the restored configs.";
-                break;
-            }
-            if (new_file) {
-                created.push_back(name);
-            }
-            restored_graphs.emplace(config["id"].get<int>(), config_files_.read(name));
-        }
-        if (error.empty() && !store_configs(configs)) {
-            error = "Could not save restored configs in wave-db.json.";
-        }
-        if (!error.empty()) {
-            for (const auto name : created) {
-                config_files_.remove(name);
-            }
-            return {false, std::string(error)};
-        }
-        data_["settings"] = std::move(settings);
-        for (auto& config : configs) {
-            if (const auto graph = restored_graphs.find(config["id"].get<int>()); graph != restored_graphs.end()) {
-                update_read_config_tabs(config, graph->second);
-            }
-        }
-        const auto removed = [&](const auto& entry) {
-            return std::ranges::none_of(configs, [&](const Json& config) { return config["id"] == entry.first; });
-        };
-        std::erase_if(offline_users_bindings_, removed);
-        std::erase_if(offline_users_config_errors_, removed);
-        remove_unregistered_drafts(current, configs);
-        current = std::move(configs);
-        next_config_id_ = next_id;
-        return complete("Restored sample TLS settings and the inactive config list.");
-    }
-
     bool store_core_reboot_resume(Json next)
     {
         try {
@@ -2240,27 +2213,27 @@ class Preview {
         log("info", core_reboot_resume_["outcome"].at("message").get_ref<const std::string&>());
         auto error = resume_last_core_launch();
         if (!error.empty()) {
-            reboot_resume_failed(std::move(error));
+            finish_reboot_resume("failed", "Automatic WaterWall start failed. " + std::move(error));
         }
     }
 
     std::string resume_last_core_launch()
     {
         if (draft_restart_ || draft_journal_error_) {
-            return "a configuration draft restart still needs attention";
+            return "A configuration draft restart still needs attention.";
         }
         if (core_->state() != "stopped") {
-            return "the WaterWall executable is missing or unavailable";
+            return "The WaterWall executable is missing or unavailable.";
         }
         const auto& launch = core_reboot_resume_.at("launch");
         if (schematic_field(launch, "version") != waterwall_version()) {
-            return "the selected WaterWall version changed since the last launch";
+            return "The selected WaterWall version changed since the last launch.";
         }
         const auto& settings = schematic_field(launch, "settings");
         const auto& files = schematic_field(launch, "configs");
         if (!files.is_array() || files.empty() || files.size() > max_workspace_configs || !settings.is_object() ||
             core_settings::normalize(settings).settings != settings) {
-            return "the saved WaterWall launch record is invalid";
+            return "The saved WaterWall launch record is invalid.";
         }
         std::vector<std::string> missing;
         check_core_settings_dependencies(missing, database_->directory(), settings);
@@ -2268,38 +2241,42 @@ class Preview {
         for (const auto& file : files) {
             const auto& id = schematic_field(file, "id");
             if (!integer_value(id, 1, std::numeric_limits<int>::max())) {
-                return "the saved WaterWall launch record is invalid";
+                return "The saved WaterWall launch record is invalid.";
             }
             const auto config_id = id.get<int>();
             const auto* config = roster_config(config_id);
             if (!config || config->at("name") != schematic_field(file, "name")) {
-                return "a configuration from the last WaterWall launch is no longer registered";
+                return "A configuration from the last WaterWall launch is no longer registered.";
             }
             const auto& name = config->at("name").get_ref<const std::string&>();
             if (!config_files_.available(name)) {
-                return "the configuration file for " + name + " is missing or unsafe";
+                return "The configuration file for " + name + " is missing or unsafe.";
             }
-            auto document = config_files_.read(name);
+            auto document = config_files_.read_for_launch(name);
+            if (auto error = core_config_syntax_error(name, document); !error.empty()) {
+                startup_error_ = std::move(error);
+                return startup_error_;
+            }
             if (!document.error.empty()) {
                 log("error", name + " could not be read. " + document.error);
-                return "Wave could not read the configuration file for " + name;
+                return "Wave could not read the configuration file for " + name + '.';
             }
             if (schematic_field(file, "revision") != document.revision) {
-                return "the configuration file for " + name + " changed since the last launch";
+                return "The configuration file for " + name + " changed since the last launch.";
             }
             check_config_dependencies(missing, database_->directory(), document.config, name);
             if (!documents.emplace(config_id, std::move(document)).second) {
-                return "the saved WaterWall launch record is invalid";
+                return "The saved WaterWall launch record is invalid.";
             }
         }
         if (!missing.empty()) {
             log("error", missing.front());
-            return "a file or directory required by the last launch is missing";
+            return "A file or directory required by the last launch is missing.";
         }
         auto reply = launch_core(settings, std::move(documents), launch);
         if (!reply.ok) {
             log("error", reply.feedback);
-            return "Wave could not prepare the saved configuration (see the panel logs for details)";
+            return "Wave could not prepare the saved configuration. See the panel logs for details.";
         }
         return {};
     }
@@ -2436,6 +2413,7 @@ class Preview {
         if (core_->state() != "stopped") {
             return {false, "WaterWall must be installed and stopped before it can be started."};
         }
+        startup_error_.clear();
         if (data_.contains("core_settings_notice")) {
             return {false, "Review and save the core settings in Settings → Core before starting WaterWall."};
         }
@@ -2450,7 +2428,7 @@ class Preview {
                     }
                     return {false, "Configuration file is missing or unsafe for " + name + '.'};
                 }
-                documents.emplace(config["id"].get<int>(), config_files_.read(name));
+                documents.emplace(config["id"].get<int>(), config_files_.read_for_launch(name));
             }
         }
         if (documents.empty()) {
@@ -2473,7 +2451,21 @@ class Preview {
         } else {
             files = resume_launch.at("configs");
         }
-        auto paths = Json::array();
+        std::vector<std::string> launch_configs;
+        launch_configs.reserve(files.size());
+        for (const auto& file : files) {
+            const auto id = file.at("id").get<int>();
+            const auto& name = file.at("name").get_ref<const std::string&>();
+            const auto& document = documents.at(id);
+            if (auto error = core_config_syntax_error(name, document); !error.empty()) {
+                startup_error_ = std::move(error);
+                return {false, startup_error_};
+            }
+            if (!document.error.empty()) {
+                return {false, name + ": Cannot safely snapshot the saved configuration. " + document.error};
+            }
+            launch_configs.push_back(core_runtime_config(document));
+        }
         for (const auto& file : files) {
             const auto id = file.at("id").get<int>();
             const auto& name = file.at("name").get_ref<const std::string&>();
@@ -2492,22 +2484,20 @@ class Preview {
                     }
                 }
             }
-            paths.push_back(CoreConfigFiles::relative_path(name).generic_string());
         }
-        auto effective_settings = settings;
-        settings[schematic_text(waterwall_schematic().at("core_settings").at("config_list_key"))] =
-            std::move(paths);
-        if (auto error = core_->start(settings.dump()); !error.empty()) {
+        const auto config_list_key = schematic_text(waterwall_schematic().at("core_settings").at("config_list_key"));
+        if (auto error = core_->start(settings, config_list_key, launch_configs); !error.empty()) {
             return {false, std::move(error)};
         }
+        startup_error_.clear();
         restart_error_.clear();
         core_logs_.start(settings);
         live_configs_ = std::move(documents);
         if (resume_launch.is_null() && !host_boot_.id.empty()) {
             pending_launch_record_ = PendingLaunchRecord{
-                {{"version", waterwall_version()}, {"settings", effective_settings}, {"configs", std::move(files)}}};
+                {{"version", waterwall_version()}, {"settings", settings}, {"configs", std::move(files)}}};
         }
-        live_core_settings_ = std::move(effective_settings);
+        live_core_settings_ = std::move(settings);
         ++live_run_;
         resolve_live_users_access();
         for (auto& config : configs) {
@@ -2582,7 +2572,10 @@ class Preview {
         for (const auto& row : restart.plan.at("configs")) {
             const auto id = row.at("id").get<int>();
             const auto& name = row.at("name").get_ref<const std::string&>();
-            auto file = config_files_.read(name);
+            auto file = id == restart.id ? config_files_.read(name) : config_files_.read_for_launch(name);
+            if (auto error = core_config_syntax_error(name, file); !error.empty()) {
+                return error;
+            }
             if (!file.error.empty()) {
                 return name + ": " + file.error;
             }
@@ -2636,7 +2629,9 @@ class Preview {
                            running != live_configs_.end();
         add_check("running", "WaterWall is running this configuration",
                   ready ? "" : "Start this configuration and wait for any core operation to finish.");
-        const bool current = ready && running->second.error.empty() && draft.base_revision == running->second.revision;
+        const bool current = ready && running->second.error.empty() &&
+                             running->second.contents.size() <= max_core_config_bytes &&
+                             draft.base_revision == running->second.revision;
         if (!current) {
             if (ready) {
                 add_check("base", "Draft matches the running configuration",
@@ -2646,7 +2641,10 @@ class Preview {
                               {"status", "pending"}, {"message", "WaterWall checks these when it starts."}});
             return std::nullopt;
         }
-        auto graph_error = validate_config_graph(draft.document.config, running->second.config);
+        auto graph_error = core_config_syntax_error(schematic_text(row.at("name")), draft.document);
+        if (graph_error.empty()) {
+            graph_error = validate_config_graph(draft.document.config, running->second.config);
+        }
         if (graph_error.empty() && draft.document.config == running->second.config) {
             graph_error = "The draft has no changes to apply.";
         }
@@ -2717,6 +2715,9 @@ class Preview {
         }
         auto& target = documents.at(restart.id);
         if (returning) {
+            if (auto error = core_config_syntax_error(name, restart.previous); !error.empty()) {
+                return {false, std::move(error)};
+            }
             if (target.revision != restart.previous.revision &&
                 !config_files_.save(name, restart.previous.contents)) {
                 return {false, "Could not restore the previous configuration file."};
@@ -3036,6 +3037,7 @@ class Preview {
         activate_waterwall_schematic(std::move(next.schematic));
         core_ = std::move(next.candidate);
         core_logs_.stop();
+        startup_error_.clear();
         restart_error_.clear();
         ++schematic_revision_;
         ++live_run_;
@@ -3172,8 +3174,7 @@ class Preview {
         }
         auto changed = configs;
         changed.push_back({{"id", next_config_id_}, {"name", name}, {"enabled", false}, {"active", false}});
-        bool created;
-        if (!config_files_.create(name, false, created, config)) {
+        if (!config_files_.create(name, config)) {
             return {false, "Could not create the config folder and file."};
         }
         std::vector<std::string> created_databases;
@@ -3216,11 +3217,14 @@ class Preview {
         const auto name = (*config)["name"].get<std::string>();
         if (action == "remove_core_config") {
             changed.erase(config);
-            if (!store_configs(changed)) {
-                return {false, "Could not update configs in wave-db.json."};
+            try {
+                user_stats_links_.save_config_removal(name, saved_config_registry(changed));
+            } catch (const std::runtime_error&) {
+                return {false, "Could not update configs and User Stats links in wave-db.json."};
             }
             offline_users_bindings_.erase(id->get<int>());
             offline_users_config_errors_.erase(id->get<int>());
+            user_stats_targets_.erase(id->get<int>());
             configs = std::move(changed);
             if (!config_files_.remove(name)) {
                 return complete("Unregistered config " + name + ". Its file could not be removed.",
@@ -3245,6 +3249,7 @@ class Preview {
 
     bool unverify_saved_binding(int config, const std::string& error)
     {
+        user_stats_targets_.erase(config);
         if (const auto found = offline_users_config_errors_.find(config);
             found != offline_users_config_errors_.end() && found->second == error) {
             return false;
@@ -3261,6 +3266,9 @@ class Preview {
 
     bool update_read_config_tabs(Json& row, const CoreConfigDocument& document)
     {
+        if (document.contents.size() > max_core_config_bytes) {
+            return unverify_saved_binding(row["id"].get<int>(), core_config_editor_size_error);
+        }
         if (!document.error.empty()) {
             return unverify_saved_binding(row["id"].get<int>(), document.error);
         }
@@ -3308,6 +3316,7 @@ class Preview {
             }
         }
 
+        update_user_stats_targets(id, config_name, config);
         const bool live = has_waterwall_users_api(config);
         bool changed = offline_users_config_errors_.erase(id) != 0 || row.contains("live_users") != live;
         if (live) {
@@ -3434,6 +3443,537 @@ class Preview {
         }
         access["run_id"] = std::move(run_id);
         return access;
+    }
+
+    std::filesystem::path user_stats_database_path(const Json& node, std::string_view database_key) const
+    {
+        const auto raw = schematic_text(schematic_field(schematic_field(node, "settings"), database_key));
+        if (raw.empty() || raw.find('\0') != raw.npos) {
+            return {};
+        }
+        // Preserve the actual path WaterWall opens. Collapsing ".." can change the target after a symlink.
+        return database_->directory() / std::filesystem::path(raw);
+    }
+
+    UserStatsTarget make_user_stats_target(int id, std::string_view config_name, const Json& node) const
+    {
+        const auto database = auth_database_name(node, config_name, database_->directory());
+        const auto name = schematic_text(schematic_field(node, "name"));
+        const auto key = schematic_text(schematic_field(waterwall_node(auth_server_type), "database_key"));
+        auto database_path = user_stats_database_path(node, key);
+        return {id, std::string(name), std::string(user_stats_base_path(node)), database,
+                {std::string(user_stats_node_id(node)), std::string(config_name),
+                 !database.empty() ? database : database_path.lexically_normal().generic_string()},
+                std::move(database_path)};
+    }
+
+    bool unique_user_stats_database(const UserStatsTarget& target, const Json& graph) const
+    {
+        return std::ranges::none_of(schematic_field(graph, "nodes"), [&](const Json& node) {
+            return schematic_field(node, "type") == auth_server_type &&
+                   schematic_field(node, "name") != target.node &&
+                   make_user_stats_target(target.config, target.scope.config, node).scope.database ==
+                       target.scope.database;
+        });
+    }
+
+    void update_user_stats_targets(int id, std::string_view name, const Json& config)
+    {
+        std::vector<UserStatsTarget> targets;
+        UserStatsPaths paths;
+        if (validate_user_stats_config(config, {}, paths).empty()) {
+            for (const auto& node : schematic_field(config, "nodes")) {
+                if (!user_stats_base_path(node).empty()) {
+                    targets.push_back(make_user_stats_target(id, name, node));
+                }
+            }
+        }
+        if (targets.empty()) {
+            user_stats_targets_.erase(id);
+        } else {
+            user_stats_targets_.insert_or_assign(id, std::move(targets));
+        }
+    }
+
+    const UserStatsTarget* user_stats_route(std::string_view path) const
+    {
+        if (workspace_recovery_required_) {
+            return nullptr;
+        }
+        const UserStatsTarget* match = nullptr;
+        for (const auto& [id, targets] : user_stats_targets_) {
+            for (const auto& target : targets) {
+                if (target.path == path) {
+                    if (match) {
+                        return nullptr;
+                    }
+                    match = &target;
+                }
+            }
+        }
+        if (match) {
+            for (const auto& [id, targets] : user_stats_targets_) {
+                for (const auto& target : targets) {
+                    if (&target != match && (target.scope.node_id == match->scope.node_id ||
+                        has_panel_prefix(target.path, path) || has_panel_prefix(path, target.path))) {
+                        return nullptr;
+                    }
+                }
+            }
+        }
+        return match;
+    }
+
+    static const Json* auth_node_in(const Json& graph, std::string_view name)
+    {
+        const auto& nodes = schematic_field(graph, "nodes");
+        if (!nodes.is_array()) {
+            return nullptr;
+        }
+        const Json* found = nullptr;
+        for (const auto& node : nodes) {
+            if (schematic_field(node, "name") == name) {
+                if (found || schematic_field(node, "type") != auth_server_type) {
+                    return nullptr;
+                }
+                found = &node;
+            }
+        }
+        return found;
+    }
+
+    bool current_user_stats_target(const UserStatsTarget& target) const
+    {
+        const auto saved = config_files_.read(target.scope.config);
+        const auto* node = saved.error.empty() ? auth_node_in(saved.config, target.node) : nullptr;
+        return node && make_user_stats_target(target.config, target.scope.config, *node) == target &&
+               unique_user_stats_database(target, saved.config);
+    }
+
+    bool live_user_stats_target(const UserStatsTarget& target, const CoreConfigDocument& live) const
+    {
+        const auto* node = auth_node_in(live.config, target.node);
+        return node && make_user_stats_target(target.config, target.scope.config, *node) == target;
+    }
+
+    UserStatsRegistry user_stats_registry() const
+    {
+        UserStatsRegistry registry;
+        for (const auto& row : data_.at("server").at("core").at("configs")) {
+            registry.emplace_back(row.at("id").get<int>(), row.at("name").get_ref<const std::string&>());
+        }
+        return registry;
+    }
+
+    bool collect_other_user_stats_databases(const Json& graph, bool selected_config, std::string_view selected_node,
+                                            std::string_view database_key, UserStatsDatabasePaths& paths) const
+    {
+        const auto& nodes = schematic_field(graph, "nodes");
+        if (!nodes.is_array()) {
+            return false;
+        }
+        for (const auto& node : nodes) {
+            if (schematic_field(node, "type") != auth_server_type ||
+                (selected_config && schematic_field(node, "name") == selected_node)) {
+                continue;
+            }
+            auto path = user_stats_database_path(node, database_key);
+            if (path.empty()) {
+                return false;
+            }
+            paths.insert(std::move(path));
+        }
+        return true;
+    }
+
+    bool inspect_saved_user_stats_sources(const UserStatsRegistry& registry, const UserStatsTarget& target,
+                                          std::string_view database_key, SavedUserStatsSources& sources) const
+    {
+        for (const auto& [id, name] : registry) {
+            const auto path = database_->directory() / CoreConfigFiles::relative_path(name);
+            const auto revision = user_stats_file_revision(path);
+            const auto document = config_files_.read(name);
+            if (!revision || !document.error.empty() || revision != user_stats_file_revision(path) ||
+                !collect_other_user_stats_databases(document.config, id == target.config, target.node,
+                                                    database_key, sources.other_databases)) {
+                return false;
+            }
+            sources.graphs.emplace(name, *revision);
+        }
+        return true;
+    }
+
+    bool current_saved_user_stats_sources(const SavedUserStatsSources& sources) const
+    {
+        return std::ranges::all_of(sources.graphs, [&](const auto& graph) {
+            return config_files_.available(graph.first) &&
+                   user_stats_file_revision(database_->directory() / CoreConfigFiles::relative_path(graph.first)) ==
+                       graph.second;
+        });
+    }
+
+    Reply set_user_stats_path(const Json& input, const UserStatsTarget& target, CoreConfigDocument document)
+    {
+        const auto& value = schematic_field(input, "base_path");
+        if (!value.is_string()) {
+            return {false, "Enter a User Stats base path."};
+        }
+        const auto raw = schematic_text(value);
+        const auto path = raw.empty() ? std::optional(std::string{}) : normalize_user_stats_base_path(raw);
+        if (!path) {
+            return {false, "Use a leading slash and ASCII letters, numbers, underscores, or hyphens in each segment."};
+        }
+        if (*path == target.path) {
+            return {true, "The User Stats path already has that setting."};
+        }
+        if (!path->empty() && !unique_user_stats_database(target, document.config)) {
+            return {false, "Use a separate user database for each AuthenticationServer with User Stats."};
+        }
+        const auto& name = target.scope.config;
+        if (draft_restart_contains(target.config) || config_files_.has_draft(name)) {
+            return {false, "Apply or discard this configuration's draft before changing its User Stats path."};
+        }
+        const auto live = live_configs_.find(target.config);
+        if (live != live_configs_.end() && document.revision != live->second.revision) {
+            return {false, "The saved graph differs from the running configuration. Review it before changing this path."};
+        }
+        for (auto& node : document.config.at("nodes")) {
+            if (schematic_field(node, "name") == target.node) {
+                if (path->empty()) {
+                    remove_user_stats_settings(node);
+                } else {
+                    const auto id = valid_user_stats_node_id(target.scope.node_id)
+                        ? target.scope.node_id : new_user_stats_id();
+                    set_user_stats_settings(node, *path, id);
+                }
+                break;
+            }
+        }
+
+        if (!path->empty()) {
+            UserStatsPaths paths;
+            const auto panel_path = database_->panel_base_path();
+            auto error = validate_user_stats_config(document.config, panel_path, paths);
+            for (const auto& row : data_.at("server").at("core").at("configs")) {
+                if (!error.empty()) {
+                    break;
+                }
+                if (row.at("id") != target.config) {
+                    const auto other = config_files_.read(row.at("name").get_ref<const std::string&>());
+                    if (other.error.empty()) {
+                        error = validate_user_stats_config(other.config, panel_path, paths);
+                    }
+                }
+            }
+            if (!error.empty()) {
+                return {false, std::move(error)};
+            }
+        }
+        auto contents = document.config.dump(2) + '\n';
+        if (contents.size() > max_core_config_bytes) {
+            return {false, "Wave can save configs up to 256 KiB."};
+        }
+        const auto saved = config_files_.save(name, contents);
+        if (!saved) {
+            return {false, "Could not save the User Stats path."};
+        }
+        update_user_stats_targets(target.config, name, document.config);
+        bool resume_saved = true;
+        if (live != live_configs_.end()) {
+            const auto previous = document.revision;
+            document.revision = *saved;
+            document.contents = std::move(contents);
+            live->second = std::move(document);
+            const auto update_record = [&](Json& launch) {
+                const auto entries = launch.find("configs");
+                if (entries == launch.end() || !entries->is_array()) {
+                    return false;
+                }
+                bool changed = false;
+                for (auto& entry : *entries) {
+                    if (schematic_field(entry, "id") == target.config &&
+                        schematic_field(entry, "revision") == previous) {
+                        entry["revision"] = *saved;
+                        changed = true;
+                    }
+                }
+                return changed;
+            };
+            if (pending_launch_record_) {
+                update_record(pending_launch_record_->plan);
+            }
+            if (core_reboot_resume_.contains("launch")) {
+                auto next = core_reboot_resume_;
+                if (update_record(next.at("launch"))) {
+                    resume_saved = store_core_reboot_resume(std::move(next));
+                }
+            }
+        }
+        std::string feedback = "Saved the User Stats path.";
+        if (!resume_saved) {
+            feedback += " Could not update the WaterWall reboot resume record.";
+        }
+        if (path->empty()) {
+            try {
+                user_stats_links_.retire(target.scope);
+            } catch (const std::runtime_error&) {
+                feedback += " Old links are disabled. Could not clean up their saved grant records.";
+            }
+        }
+        return {true, std::move(feedback), true};
+    }
+
+    Reply read_user_stats_account(const UserStatsTarget& target, std::string_view user_id,
+                                  std::unique_lock<std::mutex>& lock)
+    {
+        const auto live = live_configs_.find(target.config);
+        if (live != live_configs_.end()) {
+            if (!live_user_stats_target(target, live->second)) {
+                return {false, "The saved user database differs from the running configuration."};
+            }
+            auto reply = live_config_users(WaterWallUsersOperation::get,
+                {{"config_id", target.config}, {"node", target.node}, {"source", "live"},
+                 {"run_id", users_run_id(target.config, target.node)}, {"user_id", user_id}}, lock);
+            if (reply.ok) {
+                reply.result["source"] = "live";
+            }
+            return reply;
+        }
+        if (draft_restart_contains(target.config) || target.saved_database.empty()) {
+            return {false, "The saved account is unavailable. Use a managed database or grant live Get User access."};
+        }
+        const auto unavailable = [] {
+            return Reply{false, "The saved account or database attribution could not be verified."};
+        };
+        if (target.database_path.empty() || !current_user_stats_target(target)) {
+            return unavailable();
+        }
+        const auto registry = user_stats_registry();
+        const auto run = live_run_;
+        const std::string database_key(schematic_text(schematic_field(waterwall_node(auth_server_type), "database_key")));
+        SavedUserStatsSources sources;
+        for (const auto& [id, launched] : live_configs_) {
+            if (!launched.error.empty() ||
+                !collect_other_user_stats_databases(launched.config, false, {}, database_key, sources.other_databases)) {
+                return unavailable();
+            }
+        }
+
+        const auto read_snapshot = [&]() -> CoreConfigUsers::SavedStats {
+            if (!inspect_saved_user_stats_sources(registry, target, database_key, sources)) {
+                return {};
+            }
+            const auto expected = config_users_.stats_file_revision(target.scope.config, target.saved_database);
+            if (!expected || !user_stats_distinct_files(target.database_path, *expected, sources.other_databases)) {
+                return {};
+            }
+            return config_users_.read_stats_account(target.scope.config, target.saved_database, user_id, *expected);
+        };
+        CoreConfigUsers::SavedStats read;
+        lock.unlock();
+        try {
+            read = read_snapshot();
+        } catch (const std::exception&) {
+            // Treat an incomplete read like any other unverifiable source.
+        }
+        lock.lock();
+
+        // A graph, launch, database, or grant can change while the snapshot is being read.
+        // The callers check the route and grant or admin session again before returning any result.
+        if (!read.revision || run != live_run_ || live_configs_.contains(target.config) ||
+            draft_restart_contains(target.config) || registry != user_stats_registry() ||
+            !current_saved_user_stats_sources(sources) ||
+            config_users_.stats_file_revision(target.scope.config, target.saved_database) != read.revision ||
+            !user_stats_distinct_files(target.database_path, *read.revision, sources.other_databases)) {
+            return unavailable();
+        }
+        if (read.account.is_null()) {
+            return {false, "That AuthenticationServer user is unavailable.", false, {{"code", "not_found"}}};
+        }
+        return {true, {}, false, {{"source", "saved"}, {"user", std::move(read.account)}}};
+    }
+
+    Reply list_user_stats_users(const Json& input, const UserStatsTarget& target, std::unique_lock<std::mutex>& lock)
+    {
+        const auto& offset = schematic_field(input, "offset");
+        const auto& query = schematic_field(input, "query");
+        const auto& cursor = schematic_field(input, "cursor");
+        if ((!offset.is_null() && !integer_value(offset, 0, std::numeric_limits<int>::max())) ||
+            (!query.is_null() && !text_value(query, 512)) || (!cursor.is_null() && !text_value(cursor, 64))) {
+            return {false, "Choose a valid User Stats users page."};
+        }
+        Json source;
+        const auto launched = live_configs_.find(target.config);
+        const bool live = launched != live_configs_.end();
+        if (live) {
+            if (!live_user_stats_target(target, launched->second)) {
+                return {false, "The saved user database differs from the running configuration."};
+            }
+            auto request = Json{{"config_id", target.config}, {"node", target.node}, {"source", "live"},
+                                {"run_id", users_run_id(target.config, target.node)}};
+            if (!cursor.is_null()) {
+                request["cursor"] = cursor;
+            }
+            auto reply = live_config_users(WaterWallUsersOperation::list, request, lock);
+            if (!reply.ok) {
+                return reply;
+            }
+            source = std::move(reply.result);
+        } else {
+            if (draft_restart_contains(target.config) || target.saved_database.empty()) {
+                return {false, "The saved roster is unavailable. Use a managed database or grant live List Users access."};
+            }
+            const auto page = offset.is_null() ? 0 : offset.get<int>() / 50;
+            auto reply = config_users_.execute("get_config_users", target.scope.config, target.saved_database,
+                                               {{"page", page}, {"search", schematic_text(query)}});
+            if (!reply.success) {
+                return {false, std::move(reply.message)};
+            }
+            source = std::move(reply.result);
+        }
+        if (!current_user_stats_target(target)) {
+            return {false, "This node's User Stats settings changed. Reload the user list."};
+        }
+        auto users = Json::array();
+        const auto active = user_stats_links_.active_users(target.scope);
+        for (const auto& row : source.at("users")) {
+            const auto summary = make_users_roster_row(row);
+            const auto id = schematic_text(schematic_field(summary, "id"));
+            if (valid_waterwall_user_id(id)) {
+                users.push_back({{"id", id}, {"username", schematic_field(summary, "name")},
+                                 {"link_active", active.contains(id)}});
+            }
+        }
+        const auto& next_cursor = schematic_field(source, "next_cursor");
+        const auto next_page = live ? 0 : source.at("page").get<std::size_t>() + 1;
+        const auto more = live ? !next_cursor.is_null() : next_page < source.at("page_count").get<std::size_t>();
+        return {true, {}, false, {{"users", std::move(users)}, {"has_more", more},
+                                  {"next_cursor", next_cursor}, {"next_offset", !live && more ? Json(next_page * 50) : Json()},
+                                  {"source", live ? "live" : "saved"}}};
+    }
+
+    Reply manage_user_stats(std::string_view action, const Json& input, std::unique_lock<std::mutex>& lock,
+                            const std::function<bool()>& session, bool secure_stats_transport)
+    {
+        const auto& configs = data_.at("server").at("core").at("configs");
+        if (action == "user_stats_list") {
+            auto nodes = Json::array();
+            for (const auto& row : configs) {
+                const auto& name = row.at("name").get_ref<const std::string&>();
+                const auto document = config_files_.read(name);
+                if (!document.error.empty()) {
+                    continue;
+                }
+                for (const auto& node : schematic_field(document.config, "nodes")) {
+                    if (schematic_field(node, "type") == auth_server_type) {
+                        nodes.push_back({{"config_id", row.at("id")}, {"config_name", name},
+                                         {"node", schematic_field(node, "name")}, {"base_path", user_stats_base_path(node)},
+                                         {"node_id", user_stats_node_id(node)}});
+                    }
+                }
+            }
+            return {true, {}, false, {{"nodes", std::move(nodes)}}};
+        }
+        const auto& id = schematic_field(input, "config_id");
+        const auto name = schematic_text(schematic_field(input, "node"));
+        if (!integer_value(id, 1, std::numeric_limits<int>::max()) || !valid_core_node_name(name)) {
+            return {false, "Choose an AuthenticationServer node."};
+        }
+        const auto config = std::ranges::find_if(configs, [&](const Json& row) { return row.at("id") == id; });
+        if (config == configs.end()) {
+            return {false, "That configuration is unavailable."};
+        }
+        const auto& config_name = config->at("name").get_ref<const std::string&>();
+        auto document = config_files_.read(config_name);
+        const auto* node = document.error.empty() ? auth_node_in(document.config, name) : nullptr;
+        if (!node) {
+            return {false, "That AuthenticationServer node is unavailable."};
+        }
+        const auto target = make_user_stats_target(id.get<int>(), config_name, *node);
+        const auto& expected_node = schematic_field(input, "node_id");
+        if (!expected_node.is_string() || expected_node != target.scope.node_id) {
+            return {false, "The selected AuthenticationServer changed. Refresh the User Stats nodes."};
+        }
+        if (action == "user_stats_set_path") {
+            if (schematic_field(input, "previous_base_path") != target.path) {
+                return {false, "This node's User Stats path changed. Refresh the nodes before saving."};
+            }
+            if (const auto panel = node->find("panel-settings"); panel != node->end() && !panel->is_object()) {
+                return {false, "The node's saved panel settings must be an object."};
+            }
+            return set_user_stats_path(input, target, std::move(document));
+        }
+        const auto user_id = schematic_text(schematic_field(input, "user_id"));
+        if (valid_user_stats_node_id(target.scope.node_id)) {
+            if (action == "user_stats_grants") {
+                auto grants = Json::array();
+                for (const auto id : user_stats_links_.active_users(target.scope)) {
+                    if (valid_waterwall_user_id(id)) {
+                        grants.push_back({{"id", id}});
+                    }
+                }
+                return {true, {}, false, {{"grants", std::move(grants)}}};
+            }
+            if (action == "user_stats_revoke_link") {
+                if (!valid_waterwall_user_id(user_id)) {
+                    return {false, "Choose a valid account ID."};
+                }
+                try {
+                    user_stats_links_.revoke(target.scope, user_id);
+                    return {true, "Revoked the User Stats link."};
+                } catch (const std::runtime_error&) {
+                    return {false, "Could not save the User Stats link change."};
+                }
+            }
+        }
+        const auto* route = user_stats_route(target.path);
+        if (!route || *route != target || reserved_user_stats_base_path(target.path, database_->panel_base_path())) {
+            return {false, "Save an available User Stats path for this node first."};
+        }
+        if (action == "user_stats_users") {
+            return list_user_stats_users(input, target, lock);
+        }
+        const bool confirming = action == "user_stats_confirm_link";
+        if (!confirming && action != "user_stats_issue_link") {
+            return {false, "That User Stats action is unavailable."};
+        }
+        if (!secure_stats_transport) {
+            return {false, "Open Wave over HTTPS to create a private User Stats link."};
+        }
+        if (!valid_waterwall_user_id(user_id)) {
+            return {false, "Choose a valid account ID."};
+        }
+        const auto confirmation = schematic_text(schematic_field(input, "confirmation"));
+        if (!confirming && (confirmation.empty() || confirmation.size() > 96)) {
+            return {false, "Confirm the current account before creating a private link."};
+        }
+        try {
+            const auto reply = read_user_stats_account(target, user_id, lock);
+            const auto* current = user_stats_route(target.path);
+            if (!session() || !current || *current != target || !current_user_stats_target(target)) {
+                return {false, "The session or node settings changed. Reopen User Stats and try again."};
+            }
+            if (!reply.ok) {
+                return {false, reply.feedback};
+            }
+            const auto& user = schematic_field(reply.result, "user");
+            const auto account = user_stats_account(user);
+            if (!account || account->id != user_id) {
+                return {false, "This account needs a stable creation timestamp to receive a User Stats link."};
+            }
+            if (confirming) {
+                const auto proof = user_stats_links_.confirm(target.scope, *account, target.config, target.path);
+                return {true, {}, false, {{"confirmation", proof}, {"user_id", account->id},
+                                          {"created_at", account->created_at}, {"username", schematic_field(user, "name")}}};
+            }
+            if (!user_stats_links_.confirmed(target.scope, *account, target.config, target.path, confirmation)) {
+                return {false, "The account or confirmation changed. Confirm the current account and try again."};
+            }
+            const auto token = user_stats_links_.issue(target.scope, *account);
+            return {true, "Created a private User Stats link.", false, {{"link", target.path + '#' + token}}};
+        } catch (const std::runtime_error&) {
+            return {false, "Could not save the User Stats link change."};
+        }
     }
 
     Reply live_config_users(WaterWallUsersOperation operation, const Json& input,
@@ -3649,6 +4189,9 @@ class Preview {
             return draft_restart_->previous;
         }
         if (const auto live = live_configs_.find(id); live != live_configs_.end()) {
+            if (live->second.contents.size() > max_core_config_bytes) {
+                return {{}, {}, core_config_editor_size_error};
+            }
             return live->second;
         }
         return config_files_.read(row.at("name").get_ref<const std::string&>());
@@ -3697,6 +4240,7 @@ class Preview {
             return {false, "The draft belongs to a different configuration version. Reload it before saving again."};
         }
         auto config = input.value("config", Json{});
+        strip_user_stats_settings(config);
         if (auto error = validate_config_graph(config, base.config); !error.empty()) {
             return {false, std::move(error)};
         }
@@ -3719,6 +4263,7 @@ class Preview {
         if (auto error = configure_auth_databases(config, bindings, name, database_->directory()); !error.empty()) {
             return {false, std::move(error)};
         }
+        preserve_user_stats_settings(config, base.config, name, database_->directory());
         const auto contents = config.dump(2) + '\n';
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save drafts up to 256 KiB."};
@@ -3810,6 +4355,7 @@ class Preview {
             return {false, "The config changed on disk. Reload it before saving again."};
         }
         auto config = input.value("config", Json{});
+        strip_user_stats_settings(config);
         if (auto error = validate_config_graph(config, document.config); !error.empty()) {
             return {false, std::move(error)};
         }
@@ -3821,6 +4367,7 @@ class Preview {
             !error.empty()) {
             return {false, std::move(error)};
         }
+        preserve_user_stats_settings(config, document.config, name, database_->directory());
         const auto contents = config.dump(2) + '\n';
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save configs up to 256 KiB."};
@@ -3862,11 +4409,23 @@ class Preview {
         if (binding->database.empty()) {
             return {false, "Save the node with a database in its config folder before managing its users."};
         }
+        bool link_retired = false;
+        std::function<void()> before_delete_commit;
+        if (action == "delete_config_user") {
+            before_delete_commit = [&] {
+                const auto user = schematic_text(schematic_field(input, "user_id"));
+                link_retired = user_stats_links_.retire_saved_account(name, binding->database, user);
+            };
+        }
         const bool watch_saved = workspace_mutation(action) && std::ranges::any_of(roster_targets_, [&](const auto& entry) {
             const auto& [scope, target] = entry;
             return !scope.live && target->config_name == name && target->database == binding->database;
         });
-        auto result = config_users_.execute(action, name, binding->database, input, watch_saved);
+        auto result = config_users_.execute(action, name, binding->database, input, watch_saved, before_delete_commit);
+        if (!result.success && link_retired) {
+            result.message += " Wave retired the User Stats link. Retry the deletion or create a replacement link.";
+            result.result = {{"user_stats_link_retired", true}};
+        }
         if (result.database_unavailable) {
             invalidate_saved_rosters(name, binding->database, result.message);
         }
@@ -3926,9 +4485,6 @@ class Preview {
             data_["logs"].clear();
             return {true, "Logs cleared.", true};
         }
-        if (action == "apply_settings") {
-            return apply_settings(input);
-        }
         if (action == "apply_tls_settings") {
             return apply_tls_settings(input, listener_restart);
         }
@@ -3946,9 +4502,6 @@ class Preview {
         }
         if (action == "apply_core_settings") {
             return apply_core_settings(input);
-        }
-        if (action == "restore_preview_backup") {
-            return restore_backup(input);
         }
         if (action == "diagnostics") {
             auto feedback = "WaterWall is " + std::string(core_->state()) + '.';
@@ -3969,6 +4522,7 @@ class Preview {
     PreparePanelRestart prepare_restart_;
     CoreConfigFiles config_files_;
     CoreConfigUsers config_users_;
+    UserStatsLinks user_stats_links_;
     std::unique_ptr<WaterWall> core_;
     WaterWallLogs core_logs_;
     std::filesystem::path waterwall_bin_;
@@ -3985,6 +4539,7 @@ class Preview {
     bool restart_pending_ = false;
     bool listener_restart_pending_ = false;
     bool shutting_down_ = false;
+    std::string startup_error_;
     std::string restart_error_;
     std::optional<DraftRestart> draft_restart_;
     bool draft_journal_error_ = false;
@@ -4002,6 +4557,7 @@ class Preview {
     std::map<std::pair<int, std::string>, LiveUsersAccess> live_users_access_;
     std::map<int, OfflineUsersBindings> offline_users_bindings_;
     std::map<int, std::string> offline_users_config_errors_;
+    std::map<int, std::vector<UserStatsTarget>> user_stats_targets_;
     std::uint64_t offline_users_generation_ = 0;
     const std::string users_session_id_ = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     std::uint64_t live_run_ = 0;
@@ -4155,7 +4711,7 @@ void send_workspace_http(httplib::Response& response, std::string payload, const
 void configure_workspace_http_routes(httplib::Server& server, const std::shared_ptr<Preview>& preview,
                                      const std::shared_ptr<AuthStore>& store,
                                      const std::shared_ptr<PanelDatabase>& database,
-                                     const RestartPanel& restart_panel)
+                                     const RestartPanel& restart_panel, const std::string& listen_host)
 {
     const auto route = panel_route(workspace_http_route);
     server.Get(route, [preview, store, database](const httplib::Request& req, httplib::Response& res) {
@@ -4173,8 +4729,8 @@ void configure_workspace_http_routes(httplib::Server& server, const std::shared_
                             session);
     });
     post_panel_json(server, route,
-                    [preview, store, database, restart_panel](const httplib::Request& req, httplib::Response& res,
-                                                             std::string_view body) {
+                    [preview, store, database, restart_panel, listen_host](const httplib::Request& req,
+                                                                        httplib::Response& res, std::string_view body) {
                         const auto session = workspace_http_session(store, database, req);
                         if (!session()) {
                             res.status = 401;
@@ -4185,7 +4741,7 @@ void configure_workspace_http_routes(httplib::Server& server, const std::shared_
                             res.status = 409;
                             return;
                         }
-                        auto reply = preview->http_action(body, session);
+                        auto reply = preview->http_action(body, session, user_stats_transport_allowed(req, listen_host));
                         send_workspace_http(res, std::move(reply.payload), session);
                         if (reply.listener_restart) {
                             restart_panel(std::move(*reply.listener_restart));
@@ -4272,9 +4828,9 @@ PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_
                                                    std::move(metrics_paths));
     return {
         [preview, store = std::move(store), database = std::move(database), restart_panel = std::move(restart_panel)](
-            httplib::Server& server) {
+            httplib::Server& server, const std::string& listen_host) {
             configure_backup_routes(server, store, preview, restart_panel);
-            configure_workspace_http_routes(server, preview, store, database, restart_panel);
+            configure_workspace_http_routes(server, preview, store, database, restart_panel, listen_host);
             configure_metrics_history_route(server, preview, store, database);
             server.WebSocket(panel_route("/ws/overview"),
                              [preview, store, database](const httplib::Request& req, httplib::ws::WebSocket& socket) {
@@ -4287,16 +4843,23 @@ PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_
                                  }
                              });
             server.WebSocket(panel_route("/ws/workspace"),
-                             [preview, store, database, restart_panel](const httplib::Request& req,
-                                                                     httplib::ws::WebSocket& socket) {
+                             [preview, store, database, restart_panel, listen_host](const httplib::Request& req,
+                                                                                  httplib::ws::WebSocket& socket) {
                                  const bool accepts_brotli = req.get_param_value_count("snapshot_encoding") == 1 &&
                                                              req.get_param_value("snapshot_encoding") == "br";
                                  preview->serve(socket, websocket_session(store, database, req), restart_panel,
-                                                accepts_brotli);
+                                                accepts_brotli, user_stats_transport_allowed(req, listen_host));
                              });
         },
         [preview](bool applied) { preview->finish_listener_restart(applied); },
         [preview] { preview->request_shutdown(); },
+        {
+            [preview](std::string_view path) { return preview->matches_user_stats(path); },
+            [preview](std::string_view path, std::string_view token) { return preview->public_user_stats(path, token); },
+            [preview](std::string_view path, const std::function<void()>& save) {
+                return preview->guard_panel_path(path, save);
+            },
+        },
     };
 }
 

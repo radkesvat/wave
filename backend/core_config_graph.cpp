@@ -3,6 +3,7 @@
 #include "core_config_json.h"
 #include "core_config_users.h"
 #include "schematic_rules.h"
+#include "user_stats_config.h"
 #include "waterwall_node_links.h"
 #include "waterwall_users.h"
 
@@ -240,6 +241,11 @@ std::string validate_config_graph(const Json& config, const Json& previous, cons
         }
     }
 
+    UserStatsPaths stats_paths;
+    if (auto error = validate_user_stats_config(config, {}, stats_paths); !error.empty()) {
+        return error;
+    }
+
     std::map<std::string_view, std::string_view> next_nodes;
     for (const auto& [name, node] : named) {
         const auto type = text((*node)["type"]);
@@ -351,6 +357,34 @@ std::string configure_auth_databases(Json& config, const OfflineUsersBindings& p
         }
     }
     return {};
+}
+
+void preserve_user_stats_settings(Json& config, const Json& previous, std::string_view config_name,
+                                  const fs::path& executable_directory)
+{
+    std::map<std::string, const Json*, std::less<>> settings_by_database;
+    for (const auto& node : field(previous, "nodes")) {
+        const auto& settings = user_stats_settings(node);
+        if (field(node, "type") != auth_server_type || settings.is_null()) {
+            continue;
+        }
+        auto database = auth_database_name(node, config_name, executable_directory);
+        if (!database.empty()) {
+            settings_by_database.emplace(std::move(database), &settings);
+        }
+    }
+    if (settings_by_database.empty()) {
+        return;
+    }
+    // The managed database follows the node through graph renames.
+    for (auto& node : config.at("nodes")) {
+        if (field(node, "type") == auth_server_type) {
+            const auto database = auth_database_name(node, config_name, executable_directory);
+            if (const auto existing = settings_by_database.find(database); existing != settings_by_database.end()) {
+                node["panel-settings"][user_stats_key] = *existing->second;
+            }
+        }
+    }
 }
 
 } // namespace wave

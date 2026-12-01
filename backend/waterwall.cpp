@@ -5,8 +5,11 @@
 #include "waterwall_schematic.h"
 #include "waterwall_schematic_file.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cerrno>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -38,10 +41,14 @@ bool prepare_directory(const fs::path& path)
     return (::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST) && trusted_directory(path);
 }
 
-int core_input(std::string_view json)
+int core_input(const char* label, std::string_view json)
 {
-    const int fd = above_stdio(::memfd_create("core.json", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+    const int fd = above_stdio(::memfd_create(label, MFD_CLOEXEC | MFD_ALLOW_SEALING));
     if (fd < 0) {
+        return -1;
+    }
+    if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+        ::close(fd);
         return -1;
     }
     while (!json.empty()) {
@@ -64,7 +71,7 @@ int core_input(std::string_view json)
 }
 
 // Takes ownership of the configuration descriptor.
-pid_t launch(const fs::path& executable, const fs::path& directory, int input)
+pid_t launch(const fs::path& executable, const fs::path& directory, int input, std::span<const int> configs)
 {
     int result_pipe[2];
     if (::pipe2(result_pipe, O_CLOEXEC) != 0) {
@@ -88,8 +95,11 @@ pid_t launch(const fs::path& executable, const fs::path& directory, int input)
         if (::prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && ::getppid() == parent && ::chdir(working_dir) == 0 &&
             ::dup2(input, STDIN_FILENO) >= 0) {
             ::close(input);
-            close_inherited_files(result_pipe[1], descriptor_limit);
-            ::execl(program, program, "--config:stdin", static_cast<char*>(nullptr));
+            close_inherited_files(result_pipe[1], descriptor_limit, configs);
+            // WaterWall opens these read-only copies by their /proc/self/fd paths.
+            if (std::ranges::all_of(configs, [](int fd) { return ::fcntl(fd, F_SETFD, 0) == 0; })) {
+                ::execl(program, program, "--config:stdin", static_cast<char*>(nullptr));
+            }
         }
         const char failed = 1;
         const auto written = ::write(result_pipe[1], &failed, sizeof(failed));
@@ -116,6 +126,18 @@ pid_t launch(const fs::path& executable, const fs::path& directory, int input)
 
 } // namespace
 
+struct WaterWall::PendingConfig {
+    std::string settings;
+    std::vector<int> files;
+
+    ~PendingConfig()
+    {
+        for (const int file : files) {
+            ::close(file);
+        }
+    }
+};
+
 WaterWall::WaterWall(const fs::path& directory, std::string_view version)
     : working_dir_(directory),
       release_dir_(waterwall_release_directory(waterwall_bin_directory(directory), version)),
@@ -140,7 +162,7 @@ std::string_view WaterWall::state() const
     if (installation_.valid()) {
         return "installing";
     }
-    if (core_json_) {
+    if (pending_config_) {
         return "starting";
     }
     if (pid_ > 0) {
@@ -201,13 +223,27 @@ std::string WaterWall::install(const nlohmann::json& schematic)
     return {};
 }
 
-std::string WaterWall::start(std::string core_json)
+std::string WaterWall::start(const nlohmann::json& settings, std::string_view config_list_key,
+                            std::span<const std::string> configs)
 {
     if (state() != "stopped") {
         return "WaterWall must be installed and stopped before it can be started.";
     }
+    auto pending = std::make_unique<PendingConfig>();
+    pending->files.reserve(configs.size());
+    auto effective = settings;
+    auto& paths = effective[config_list_key] = nlohmann::json::array();
+    for (const auto& config : configs) {
+        const int file = core_input("config.json", config);
+        if (file < 0) {
+            return "Cannot prepare a WaterWall node configuration.";
+        }
+        pending->files.push_back(file);
+        paths.push_back("/proc/self/fd/" + std::to_string(file));
+    }
+    pending->settings = effective.dump();
     error_.clear();
-    core_json_ = std::move(core_json);
+    pending_config_ = std::move(pending);
     return {};
 }
 
@@ -228,15 +264,15 @@ void WaterWall::update()
     if (installation_.valid() && installation_.wait_for(0s) == std::future_status::ready) {
         error_ = installation_.get();
     }
-    if (core_json_) {
+    if (pending_config_) {
         if (!installed()) {
             error_ = "Cannot launch the WaterWall executable.";
-        } else if (const int input = core_input(*core_json_); input < 0) {
+        } else if (const int input = core_input("core.json", pending_config_->settings); input < 0) {
             error_ = "Cannot prepare the WaterWall core configuration.";
-        } else if ((pid_ = launch(executable_, working_dir_, input)) < 0) {
+        } else if ((pid_ = launch(executable_, working_dir_, input, pending_config_->files)) < 0) {
             error_ = "Cannot launch the WaterWall executable.";
         }
-        core_json_.reset();
+        pending_config_.reset();
     }
     if (pid_ <= 0) {
         return;
@@ -255,7 +291,7 @@ void WaterWall::update()
 
 void WaterWall::shutdown()
 {
-    core_json_.reset();
+    pending_config_.reset();
     installer_.request_stop();
     if (pid_ > 0 && !stop_deadline_ && !stop().empty()) {
         return;

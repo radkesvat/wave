@@ -263,13 +263,15 @@ struct ControlsLayout {
     bool reconnect;
     std::string_view core_state;
     std::string state_label;
+    std::string_view startup_error;
     std::string notice;
 
     ControlsLayout(const PreviewSession& session, const Json& core, float width, bool compact)
         : width(width), frame_height(control_height(compact ? 32.0f : 40.0f)), has_core(core.is_object()),
           has_catalog(field(core, "available_versions").is_array()),
           reconnect(session.status() == PreviewStatus::unavailable), core_state(string_field(core, "state")),
-          state_label(core_state_label(core)), notice(controls_notice(core, session))
+          state_label(core_state_label(core)), startup_error(string_field(core, "startup_error")),
+          notice(controls_notice(core, session))
     {
     }
 
@@ -291,6 +293,7 @@ struct ControlsLayout {
             line(state_label);
             const int button_rows = show_install() ? 2 : 3;
             height += button_rows * (frame_height + gap) + 2 * gap;
+            line(startup_error);
         }
         if (has_catalog) {
             line(target_label);
@@ -911,6 +914,9 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
                 open_dialog(state, ControlsDialog::restart);
             }
         }
+        if (!layout.startup_error.empty()) {
+            wrapped(layout.startup_error, Color::error);
+        }
         ImGui::Spacing();
     }
     draw_core_versions(state, session, core, layout, disabled);
@@ -1066,6 +1072,10 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
         description = "Panel Controls. ";
         if (core.is_object()) {
             description += core_state_label(core) + ' ';
+            if (const auto error = string_field(core, "startup_error"); !error.empty()) {
+                description += error;
+                description += ' ';
+            }
         }
         if (const auto active = string_field(core, "version"); !active.empty()) {
             const auto target =

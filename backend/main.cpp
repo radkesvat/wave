@@ -136,7 +136,7 @@ bool validate_site(const std::filesystem::path& site_dir, bool secure)
 
 void configure_workspace_routes(httplib::Server& server, const std::shared_ptr<wave::AuthStore>& store,
                                 const std::shared_ptr<wave::PanelDatabase>& database,
-                                const wave::PreviewRoutes& preview)
+                                const wave::PreviewRoutes& preview, const std::string& listen_host)
 {
     server.WebSocket(wave::panel_route("/ws"), [store, database](const httplib::Request& req, httplib::ws::WebSocket& socket) {
         using namespace std::chrono_literals;
@@ -154,7 +154,8 @@ void configure_workspace_routes(httplib::Server& server, const std::shared_ptr<w
         }
     });
     wave::configure_console_route(server, store, database);
-    preview.configure(server);
+    preview.configure(server, listen_host);
+    wave::configure_user_stats_post(server, preview.user_stats);
 }
 
 void configure_listener_socket(httplib::Server& server)
@@ -234,10 +235,8 @@ int main(int argc, char* argv[])
             std::cout << "TLS configuration is valid.\n";
             return EXIT_SUCCESS;
         }
-        const auto authority = secure ? wave::tls_authority(settings.tls->domain, settings.listen_port) : "";
         wave::select_waterwall_schematic(*database);
         store = std::make_shared<wave::AuthStore>(database);
-        wave::configure_authenticated_routes(*server, options.site_dir, store, database, secure, authority);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;
@@ -271,8 +270,9 @@ int main(int argc, char* argv[])
             const auto& target = restart.settings;
             const auto authority = target.tls ? wave::tls_authority(target.tls->domain, target.listen_port) : "";
             wave::configure_authenticated_routes(*restart.listener, options.site_dir, store, database,
-                                                 target.tls.has_value(), authority);
-            configure_workspace_routes(*restart.listener, store, database, preview);
+                                                 target.tls.has_value(), authority, target.listen_host,
+                                                 preview.user_stats);
+            configure_workspace_routes(*restart.listener, store, database, preview, target.listen_host);
             configure_listener_socket(*restart.listener);
             restart.port = target.listen_port;
             restart.bind_after_stop = restart.port == port;
@@ -306,7 +306,10 @@ int main(int argc, char* argv[])
                 }
             }
         }, !options.ready_file.empty(), metrics_paths);
-        configure_workspace_routes(*server, store, database, preview);
+        const auto authority = secure ? wave::tls_authority(settings.tls->domain, settings.listen_port) : "";
+        wave::configure_authenticated_routes(*server, options.site_dir, store, database, secure, authority,
+                                             settings.listen_host, preview.user_stats);
+        configure_workspace_routes(*server, store, database, preview, settings.listen_host);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

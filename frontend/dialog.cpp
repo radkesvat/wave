@@ -199,7 +199,7 @@ int Dialog::footer()
         ImGui::SetCursorScreenPos(
             {start.x + button.x, actions_top + (last_row_ - button.row_from_bottom) * step});
         ImGui::BeginDisabled(button.action.disabled);
-        if (ImGui::Button(button.action.label, {button.width, button_height_})) {
+        if (theme::button(button.action.label, {button.width, button_height_})) {
             activated = index;
         }
         ImGui::EndDisabled();

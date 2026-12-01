@@ -48,6 +48,8 @@ class PanelDatabase {
     void save_auth(const nlohmann::json& admins, const nlohmann::json& auth);
     void save_core_settings(const nlohmann::json& settings);
     void save_core_configs(const nlohmann::json& configs);
+    void save_core_configs_and_user_stats_links(const nlohmann::json& configs, const nlohmann::json& links);
+    void save_user_stats_links(const nlohmann::json& links);
     void save_core_reboot_resume(const nlohmann::json& state);
     nlohmann::json capture_panel_backup() const;
     void validate_panel_backup(const nlohmann::json& panel) const;

@@ -4,7 +4,7 @@ const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isDeepStrictEqual } = require('node:util');
-const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, seedCore, timeout } =
+const { assertPackedCoreLaunch, authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, seedCore, timeout } =
     require('./auth_fixture.cjs');
 
 const previousBoot = '00000000-0000-4000-8000-000000000001';
@@ -83,12 +83,12 @@ async function rebootFixture(t) {
         await perform('start_core');
         await running;
         const launched = await waitForLaunch(core.processFile, previousPid);
-        const { configs, ...settings } = launched.settings;
+        const { configs: _, ...settings } = launched.settings;
         const deadline = Date.now() + 15_000;
         for (;;) {
             const record = await launchRecord();
             if (record && isDeepStrictEqual(record.settings, settings) &&
-                isDeepStrictEqual(record.configs.map(config => `configs/${config.name}/config.json`), configs)) {
+                isDeepStrictEqual(record.configs.map(config => config.name), launched.configNames)) {
                 return launched;
             }
             assert.ok(Date.now() < deadline, 'Expected Wave to remember the healthy WaterWall launch.');
@@ -121,6 +121,9 @@ test('resumes the last launch on a different boot after opting in while running'
     const gateway = await wave.createConfig('Gateway');
     const monitor = await wave.createConfig('Monitor');
     const staged = await wave.createConfig('Staged config', false);
+    const monitorFile = wave.file('Monitor');
+    const monitorConfig = (await readFile(monitorFile, 'utf8')).padEnd(256 * 1024 + 1, ' ');
+    await writeFile(monitorFile, monitorConfig);
     const effective = { misc: { workers: 2 } };
     const stagedSettings = { misc: { workers: 3 } };
     await wave.perform('apply_core_settings', { settings: effective });
@@ -150,8 +153,8 @@ test('resumes the last launch on a different boot after opting in while running'
     assert.deepEqual(resumed.configs.filter(row => row.active).map(row => row.id), [gateway, monitor]);
     assert.ok(resumed.configs.find(row => row.id === staged).enabled);
     const launched = await waitForLaunch(wave.core.processFile, prior.pid);
-    assert.deepEqual(prior.settings, { ...effective, configs: ['configs/Gateway/config.json', 'configs/Monitor/config.json'] });
-    assert.deepEqual(launched.settings, prior.settings);
+    assertPackedCoreLaunch(prior, effective, ['Gateway', 'Monitor']);
+    assertPackedCoreLaunch(launched, effective, ['Gateway', 'Monitor']);
     const graph = await wave.getConfig(gateway);
     assert.deepEqual(graph.config, saved.config);
     assert.deepEqual(graph.draft.config, draft);
@@ -223,6 +226,19 @@ test('refuses missing or externally changed launch files and does not retry on t
     assert.equal(changed.reboot_resume.status, 'failed');
     assert.match(changed.reboot_resume.message, /Required gateway.*changed/i);
     await wave.assertKeptStopped(first);
+
+    const commented = '// External comment\n' + saved;
+    const unsupported = await wave.bootOutcome(await wave.restartWave({
+        coldBoot: true, beforeStart: () => writeFile(file, commented),
+    }));
+    assert.equal(unsupported.reboot_resume.status, 'failed');
+    assert.equal(unsupported.state, 'stopped');
+    const message = `Config "${name}" contains WaterWall variables or JSON comments. ` +
+        'Resolve the variables and remove the comments, then try again.';
+    assert.equal(unsupported.startup_error, message);
+    assert.ok(unsupported.reboot_resume.message.includes(message), unsupported.reboot_resume.message);
+    assert.equal(await readFile(file, 'utf8'), commented);
+    await wave.assertKeptStopped(first);
 });
 
 test('records one failed automatic launch and allows a manual start', linuxOnly, async t => {
@@ -259,7 +275,7 @@ test('records one failed automatic launch and allows a manual start', linuxOnly,
 
     await seedCore(wave.fixture.backend, { executable: true, observeShutdown: true });
     const manual = await wave.startCore(first.pid);
-    assert.deepEqual(manual.settings, { ...changedSettings, configs: first.settings.configs });
+    assertPackedCoreLaunch(manual, changedSettings, first.configNames);
 });
 
 test('resumes accepted drafts and waits for explicit recovery of a failed draft', linuxOnly, async t => {
@@ -312,7 +328,8 @@ test('resumes accepted drafts and waits for explicit recovery of a failed draft'
     const afterRecovery = await wave.bootOutcome(await wave.restartWave({ coldBoot: true }));
     assert.equal(afterRecovery.reboot_resume.status, 'resumed', afterRecovery.reboot_resume.message);
     const returned = await waitForLaunch(wave.core.processFile, recoveredLaunch.pid);
-    assert.deepEqual(returned.settings, first.settings);
+    const { configs: _, ...originalSettings } = first.settings;
+    assertPackedCoreLaunch(returned, originalSettings, first.configNames);
     const graph = await wave.getConfig(id);
     assert.deepEqual(graph.config, accepted);
     assert.deepEqual(graph.draft.config, rejected);

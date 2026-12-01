@@ -5,17 +5,24 @@ const { createConnection } = require('node:net');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, seedCore, timeout } =
+const { assertPackedCoreLaunch, authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview,
+    seedCore, timeout } =
     require('./auth_fixture.cjs');
+const { setStatsPath } = require('./user_stats_fixture.cjs');
 
-function fixtureCore() {
+async function fixtureCore(allowConfigRead) {
     const assert = require('node:assert/strict');
-    const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+    const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
     const { createServer } = require('node:net');
+    const { setTimeout: delay } = require('node:timers/promises');
     assert.deepEqual(process.argv.slice(2), ['--config:stdin']);
     const settings = JSON.parse(readFileSync(0, 'utf8'));
-    const configs = settings.configs.map(path => JSON.parse(readFileSync(path, 'utf8')));
-    const launch = { pid: process.pid, settings, configs };
+    while (allowConfigRead && !existsSync(allowConfigRead)) {
+        await delay(20);
+    }
+    const contents = settings.configs.map(path => readFileSync(path, 'utf8'));
+    const configs = contents.map(input => JSON.parse(input));
+    const launch = { pid: process.pid, settings, configs, contents, configNames: configs.map(config => config.name) };
     appendFileSync('fixture-launches.jsonl', JSON.stringify(launch) + '\n');
     if (configs.some(config => config.nodes.some(node => node.settings?.port === 9444))) process.exit(17);
     const connections = new Set();
@@ -68,10 +75,12 @@ async function assertEcho(socket, payload) {
     }
 }
 
-async function draftFixture(t) {
+async function draftFixture(t, { delayedOpen = false } = {}) {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     const core = await seedCore(fixture.backend);
-    await writeFile(core.program, `#!/usr/bin/env node\n(${fixtureCore})();\n`, { mode: 0o700 });
+    const allowConfigRead = delayedOpen ? join(dirname(fixture.backend), 'fixture-allow-config-read') : '';
+    await writeFile(core.program, `#!/usr/bin/env node\n(${fixtureCore})(${JSON.stringify(allowConfigRead)});\n`,
+        { mode: 0o700 });
     await fixture.start();
     let session = await fixtureSession(fixture);
     const open = () => openPreview(t, fixture.origin, session);
@@ -111,7 +120,7 @@ async function draftFixture(t) {
     const file = name => join(core.configDir, name, 'config.json');
     const launchesFile = join(dirname(fixture.backend), 'fixture-launches.jsonl');
     const launches = async () => (await readFile(launchesFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    return { core, client, open, send, perform, create, coreState, start, restartWave, file, launches };
+    return { core, client, open, send, perform, create, coreState, start, restartWave, file, launches, allowConfigRead };
 }
 
 const name = 'Main gateway';
@@ -258,6 +267,9 @@ test('restarts exactly the affected run and retires the applied draft after the 
         const fixture = await draftFixture(t);
         const { core, perform, coreState, file, launches } = fixture;
         const id = await createProfiles(fixture);
+        const peer = file(activeNames[1]);
+        const largePeer = (await readFile(peer, 'utf8')).padEnd(256 * 1024 + 1, ' ');
+        await writeFile(peer, largePeer);
         const started = await fixture.start();
         const before = (await fixture.open()).initial.server.core;
         await perform('apply_core_settings', { settings: { misc: { workers: 3 } } });
@@ -266,6 +278,12 @@ test('restarts exactly the affected run and retires the applied draft after the 
         const running = await getDraft(fixture, id);
         const changed = withPort(running.config, 9443);
         const { draft } = await saveDraft(fixture, id, changed, running);
+        await writeFile(peer, '// External comment\n' + largePeer);
+        const blocked = await perform('preflight_core_config_draft', { id, revision: draft.revision });
+        assert.equal(blocked.result.token, null);
+        assert.match(blocked.result.checks.find(check => check.id === 'files').message,
+            /Config "Internal guard" contains WaterWall variables or JSON comments/);
+        await writeFile(peer, largePeer);
         const token = await preflight(fixture, id, draft.revision);
         await unlink(core.processFile);
 
@@ -277,8 +295,10 @@ test('restarts exactly the affected run and retires the applied draft after the 
         assert.notEqual(restarted.pid, started.pid);
         assert.ok(after.run_revision > before.run_revision);
         assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
-        assert.deepEqual(restarted.settings, started.settings);
+        const { configs: _, ...originalSettings } = started.settings;
+        assertPackedCoreLaunch(restarted, originalSettings, started.configNames);
         assert.deepEqual(restarted.configs, [changed, ...started.configs.slice(1)]);
+        assert.equal(restarted.contents[1], largePeer);
         assert.deepEqual(after.configs.filter(config => config.active).map(config => config.name).sort(),
             [...activeNames].sort());
         assert.deepEqual(JSON.parse(await readFile(file(name), 'utf8')), changed);
@@ -286,6 +306,180 @@ test('restarts exactly the affected run and retires the applied draft after the 
         assert.deepEqual(runningAfter.config, changed);
         assert.equal(runningAfter.draft, null);
         assert.equal((await launches()).length, 2);
+    });
+
+test('preserves User Stats settings through graph saves and drafts and omits them at core startup',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { core, perform, send, coreState, file } = fixture;
+        const type = 'AuthenticationServer';
+        const id = await fixture.create(name, [{ name: 'Accounts', type }, sink], true);
+        await fixture.create('Unchanged profile', [sink], true);
+        const graph = () => getDraft(fixture, id);
+        const setPath = (node, path) => setStatsPath(fixture.client.socket, id, node, path);
+        const stats = node => node['panel-settings']?.['user-stats'];
+        const containsStats = config => config.nodes.some(node => Object.hasOwn(node['panel-settings'] ?? {}, 'user-stats'));
+
+        const before = await graph();
+        const enabled = await setPath('Accounts', '/Shared/Accounts/');
+        assert.equal(enabled.ok, true, enabled.feedback);
+        const configured = await graph();
+        const original = stats(configured.config.nodes[0]);
+        assert.equal(original['base-path'], '/shared/accounts');
+        assert.match(original['node-id'], /^[a-f0-9]{32}$/);
+        assert.equal((await send('save_core_config', { id, ...before })).ok, false);
+
+        const edited = structuredClone(configured.config);
+        edited.nodes[0].name = 'Renamed accounts';
+        delete edited.nodes[0]['panel-settings']['user-stats'];
+        edited.nodes[1]['panel-settings'] = { 'user-stats': { ...original, 'base-path': '/spoofed' } };
+        await perform('save_core_config', { id, config: edited, revision: configured.revision });
+        const saved = JSON.parse(await readFile(file(name), 'utf8'));
+        assert.deepEqual(stats(saved.nodes[0]), original);
+        assert.equal(stats(saved.nodes[1]), undefined);
+
+        const started = await fixture.start();
+        assert.equal(started.settings.configs.length, 2);
+        assert.ok(started.settings.configs.every(path => /^\/proc\/self\/fd\/\d+$/.test(path)));
+        assert.equal(started.contents[1], await readFile(file('Unchanged profile'), 'utf8'));
+        assert.equal(started.configs.some(containsStats), false);
+        assert.equal(started.configs[0].nodes[0].settings['db-path'], saved.nodes[0].settings['db-path']);
+        const activePath = await setPath('Renamed accounts', '/shared/revised');
+        assert.equal(activePath.ok, true, activePath.feedback);
+        assert.equal((await waitForJson(core.processFile)).pid, started.pid);
+
+        const running = await graph();
+        const draftChange = structuredClone(running.config);
+        const current = stats(draftChange.nodes[0]);
+        assert.deepEqual(current, { ...original, 'base-path': '/shared/revised' });
+        current['base-path'] = '/spoofed-draft';
+        draftChange.nodes[0].name = 'Draft accounts';
+        const { draft } = await saveDraft(fixture, id, draftChange, running);
+        assert.deepEqual(stats(draft.config.nodes[0]), stats(running.config.nodes[0]));
+        assert.equal((await setPath('Renamed accounts', '/shared/while-drafting')).ok, false);
+        const preflight = await perform('preflight_core_config_draft', { id, revision: draft.revision });
+        assert.equal(typeof preflight.result.token, 'string');
+
+        await unlink(core.processFile);
+        const healthy = coreState(state => state.state === 'running' && !state.draft_apply &&
+            !state.configs.find(config => config.id === id).has_draft, 15_000);
+        await perform('apply_core_config_draft', { id, token: preflight.result.token });
+        const restarted = await waitForJson(core.processFile);
+        await healthy;
+        assert.notEqual(restarted.pid, started.pid);
+        assert.equal(restarted.configs[0].nodes[0].name, 'Draft accounts');
+        assert.equal(restarted.configs.some(containsStats), false);
+        assert.deepEqual(stats(JSON.parse(await readFile(file(name), 'utf8')).nodes[0]), stats(running.config.nodes[0]));
+    });
+
+test('packs every startup file before the first User Stats opt-in',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t, { delayedOpen: true });
+        const { allowConfigRead, core, file, perform } = fixture;
+        const id = await fixture.create(name, [{ name: 'Accounts', type: 'AuthenticationServer' }, sink], true);
+        const peerName = 'Unchanged profile';
+        await fixture.create(peerName, [sink], true);
+        const peer = await readFile(file(peerName), 'utf8');
+        const original = await readFile(file(name), 'utf8');
+
+        assert.equal((await perform('start_core')).data.server.core.state, 'starting');
+        const saved = await setStatsPath(fixture.client.socket, id, 'Accounts', '/first-opt-in');
+        assert.equal(saved.ok, true, saved.feedback);
+        const optedIn = await readFile(file(name), 'utf8');
+        assert.ok(optedIn.includes('"user-stats"'));
+
+        await writeFile(allowConfigRead, '');
+        const launch = await waitForJson(core.processFile);
+        assert.equal(launch.settings.configs.length, 2);
+        assert.ok(launch.settings.configs.every(path => /^\/proc\/self\/fd\/\d+$/.test(path)));
+        assert.deepEqual(launch.contents, [original, peer]);
+    });
+
+test('requires plain saved JSON for WaterWall starts and restarts',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { core, coreState, file, perform, send } = fixture;
+        await fixture.create(name, [{ ...sink, name: 'user-stats' }], true);
+        const filename = file(name);
+        const config = JSON.parse(await readFile(filename, 'utf8'));
+        config.notes = { variables: 'An example URL https://example.test/a/*b*/ and a literal "$name$"' };
+        const plain = JSON.stringify(config);
+        const message = `Config "${name}" contains WaterWall variables or JSON comments. ` +
+            'Resolve the variables and remove the comments, then try again.';
+        const unsupported = [
+            '// A comment\n' + plain,
+            '/* A comment */\n' + plain,
+            JSON.stringify({ ...config, variables: { node: 'user-stats' } }),
+            plain.replace('"name":"user-stats"', '"name":$node$'),
+        ];
+        for (const contents of unsupported) {
+            await writeFile(filename, contents);
+            const refused = await send('start_core');
+            assert.equal(refused.ok, false);
+            assert.equal(refused.feedback, message);
+            assert.equal(refused.data.server.core.state, 'stopped');
+            assert.equal(refused.data.server.core.startup_error, message);
+            assert.equal(await readFile(filename, 'utf8'), contents);
+        }
+        await writeFile(filename, plain.slice(0, -1));
+        const malformed = await send('start_core');
+        assert.equal(malformed.ok, false);
+        assert.match(malformed.feedback, /valid JSON object/);
+        assert.doesNotMatch(malformed.feedback, /variables or JSON comments/);
+        assert.equal(malformed.data.server.core.startup_error, undefined);
+        await assert.rejects(stat(core.processFile), { code: 'ENOENT' });
+
+        await writeFile(filename, plain);
+        assert.deepEqual((await fixture.start()).contents, [plain]);
+        assert.equal((await perform('refresh')).data.server.core.startup_error, undefined);
+
+        await writeFile(filename, unsupported[0]);
+        const rejected = coreState(state => state.startup_error === message);
+        await perform('restart_core');
+        assert.equal((await rejected).state, 'stopped');
+        assert.equal((await fixture.launches()).length, 1);
+        assert.equal(await readFile(filename, 'utf8'), unsupported[0]);
+    });
+
+test('starts configs up to the launch limit while keeping the graph editor limit',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { create, file, send } = fixture;
+        const largeName = 'Large profile';
+        const largeId = await create(largeName, [sink], true);
+        const statsId = await create(name, [{ name: 'Accounts', type: 'AuthenticationServer' }, sink], true);
+        const optedIn = await setStatsPath(fixture.client.socket, statsId, 'Accounts', '/large-config-stats');
+        assert.equal(optedIn.ok, true, optedIn.feedback);
+
+        const launchLimit = 5 * 1024 * 1024;
+        const plain = (await readFile(file(largeName), 'utf8')).padEnd(launchLimit, ' ');
+        const statsConfig = (await readFile(file(name), 'utf8'))
+            .replace('"user-stats"', '"user-stat\\u0073"').padEnd(256 * 1024 + 1, ' ');
+        await writeFile(file(name), statsConfig);
+        await writeFile(file(largeName), plain + ' ');
+
+        const refused = await send('start_core');
+        assert.equal(refused.ok, false);
+        assert.match(refused.feedback, /5 MiB/);
+        assert.equal(refused.data.server.core.state, 'stopped');
+
+        await writeFile(file(largeName), plain);
+        const offlineGraph = await send('get_core_config', { id: largeId });
+        assert.equal(offlineGraph.ok, false);
+        assert.match(offlineGraph.feedback, /256 KiB/);
+
+        const started = await fixture.start();
+        assert.deepEqual(started.configNames, [largeName, name]);
+        assert.ok(started.settings.configs.every(path => /^\/proc\/self\/fd\/\d+$/.test(path)));
+        assert.ok(started.contents[0] === plain, 'The launch snapshot preserves the plain config bytes');
+        const expected = JSON.parse(statsConfig);
+        assert.ok(expected.nodes[0]['panel-settings']['user-stats']);
+        delete expected.nodes[0]['panel-settings']['user-stats'];
+        assert.deepEqual(started.configs[1], expected);
+
+        const runningGraph = await send('get_core_config', { id: statsId });
+        assert.equal(runningGraph.ok, false);
+        assert.match(runningGraph.feedback, /256 KiB/);
     });
 
 test('offers recovery after immediate startup failure and returns only the previous configuration',
@@ -328,7 +522,8 @@ test('offers recovery after immediate startup failure and returns only the previ
         const previousLaunch = await waitForJson(core.processFile);
         await recovered;
         assert.notEqual(previousLaunch.pid, started.pid);
-        assert.deepEqual(previousLaunch.settings, started.settings);
+        const { configs: _, ...originalSettings } = started.settings;
+        assertPackedCoreLaunch(previousLaunch, originalSettings, started.configNames);
         assert.deepEqual(previousLaunch.configs, started.configs);
         assert.deepEqual(JSON.parse(await readFile(file(name), 'utf8')), previous.config);
         assert.equal(await readFile(accountFile, 'utf8'), accountBytes);

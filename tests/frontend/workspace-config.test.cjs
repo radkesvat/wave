@@ -1134,7 +1134,15 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
             }, ...branchNodes('upstream')],
         };
         saved.reply({ feedback: 'Saved Lab graph.', feedback_in_logs_only: true,
-            result: { config: document, revision: 'saved', editable: true } });
+            result: { config: {
+                ...document,
+                nodes: document.nodes.map(node => node.type !== 'AuthenticationServer' ? node : {
+                    ...node,
+                    'panel-settings': { ...node['panel-settings'], 'user-stats': {
+                        'base-path': '/statistics/fixture', 'node-id': '6b3f62bea9ec47fb96aa14b323ffde49',
+                    } },
+                }),
+            }, revision: 'saved', editable: true } });
         await status(page, /Latest log: Saved Lab graph\./);
         await saveGraphChanges(page);
         assert.equal(preview.actions.length, 2, 'Save becomes idle again after acknowledgement.');
@@ -1152,6 +1160,7 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
         const settingsFold = text.locator('.cm-line:has(.cm-foldPlaceholder)')
             .filter({ hasText: /^\s*"settings": \{/ }).first();
         await text.waitFor({ timeout });
+        assert.doesNotMatch(await text.textContent(), /user-stats|statistics\/fixture/);
         await level2.click({ timeout });
         await nodesFold.waitFor({ timeout });
         await level3.click({ timeout });
@@ -1203,6 +1212,63 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
             'Text mode makes the full saved JSON selectable.');
     } finally {
         await page.close();
+    }
+});
+
+test('keeps unchanged JSON with User Stats settings clean in the graph and draft', async () => {
+    const name = 'JSON metadata fixture';
+    const node = {
+        name: 'accounts', type: 'AuthenticationServer',
+        settings: { 'db-path': `configs/${name}/auth-0123456789abcdef0123456789abcdef.json` },
+        'panel-settings': { x: 60, y: 50 },
+    };
+    const config = { name, nodes: [{ ...node, 'panel-settings': { ...node['panel-settings'], 'user-stats': {
+        'base-path': '/statistics/fixture', 'node-id': '6b3f62bea9ec47fb96aa14b323ffde49',
+    } } }] };
+    for (const persistent of [false, true]) {
+        const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
+        const data = fixture(persistent ? 'running' : 'stopped');
+        data.server.core.configs = [{ id: 7, name, enabled: persistent, active: persistent, has_draft: persistent }];
+        const preview = await mockPreview(page, data);
+        const editor = page.locator('#wave-json-editor');
+        try {
+            await page.goto(workspace.url);
+            await page.getByRole('link', { name, exact: true }).focus();
+            await page.keyboard.press('Enter');
+            const loaded = await preview.action(0);
+            loaded.reply({ result: { config, revision: 'saved', editable: !persistent,
+                draft: persistent ? { config, revision: 'draft', base_revision: 'saved' } : null } });
+            if (persistent) {
+                await status(page, /Draft version.*Draft saved\./);
+                const [top, bottom] = await graphToolbar(page, 600, 120, 225);
+                await click(page, 268, (top + bottom) / 2);
+                await click(page, 268, bottom + 18);
+                await status(page, /Edit configuration JSON\./);
+                await editor.locator('.cm-content').waitFor({ timeout });
+            } else {
+                await status(page, /Nodes tab\. Nodes\. 1 node\./);
+                await openConfigJsonEditor(page);
+            }
+            await confirmDialog(page, (x, y) => click(page, x, y), 740);
+            await editor.waitFor({ state: 'hidden', timeout });
+            await settleCanvas(page);
+            assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved|Saving draft/);
+            assert.equal(preview.actions.length, 1, 'Applying untouched JSON sends no save.');
+
+            if (!persistent) {
+                await openConfigJsonEditor(page);
+                await pasteConfigJson(page, JSON.stringify([{ ...node, name: 'renamed accounts' }]));
+                await status(page, /Unsaved changes\./);
+                await openConfigJsonEditor(page);
+                await pasteConfigJson(page, JSON.stringify([node]));
+                await editor.waitFor({ state: 'hidden', timeout });
+                await settleCanvas(page);
+                assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes/);
+                assert.equal(preview.actions.length, 1, 'Reverting the edit returns to the saved graph.');
+            }
+        } finally {
+            await page.close();
+        }
     }
 });
 

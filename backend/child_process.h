@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <span>
 
 #include <fcntl.h>
 #include <linux/close_range.h>
@@ -30,7 +31,7 @@ inline rlim_t open_file_limit()
         : 1024;
 }
 
-inline void close_inherited_files(int error_pipe, rlim_t descriptor_limit)
+inline void close_inherited_files(int error_pipe, rlim_t descriptor_limit, std::span<const int> keep = {})
 {
 #ifdef SYS_close_range
     if (::syscall(SYS_close_range, 3u, std::numeric_limits<unsigned int>::max(), CLOSE_RANGE_CLOEXEC) == 0) {
@@ -38,7 +39,7 @@ inline void close_inherited_files(int error_pipe, rlim_t descriptor_limit)
     }
 #endif
     for (int fd = 3; static_cast<rlim_t>(fd) < descriptor_limit; ++fd) {
-        if (fd != error_pipe) {
+        if (fd != error_pipe && std::ranges::find(keep, fd) == keep.end()) {
             ::close(fd);
         }
     }

@@ -710,7 +710,7 @@ void mini_keyboard(PanelState& state)
     }
     ImGui::SetNextItemWidth(-1);
     ImGui::InputText("##scratch", state.input_sample, sizeof(state.input_sample));
-    if (ImGui::Button("Copy")) {
+    if (theme::button("Copy")) {
         ImGui::SetClipboardText(state.input_sample);
     }
 }
@@ -1044,7 +1044,8 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
         render_dialogs(state, session);
         render_panel_update_dialog(state.panel_controls.updates, session);
     }
-    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    const bool popup_open = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    if (popup_open) {
         state.console = {};
         if (auto* workspace = state.config_workspace()) {
             workspace->nodes.viewport = {};
@@ -1057,6 +1058,7 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
     if (tool_window_open) {
         state.console = {};
     }
+    finish_user_stats_settings_frame(state.settings.user_stats, session, popup_open || tool_window_open);
     ImGui::End();
 }
 
