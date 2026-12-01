@@ -48,7 +48,8 @@ Dialog::Dialog(const char* title, float width, std::span<const DialogAction> act
         return;
     }
     const auto viewport = visible_canvas();
-    const auto [open, entry_top, busy, footer_error, reveal_footer_error] = options;
+    const auto [open, entry_top, busy, footer_error, reveal_footer_error, preferred_height,
+                left_align_first_action] = options;
     busy_ = busy.value_or(false);
     footer_error_ = footer_error;
     reveal_footer_error_ = reveal_footer_error;
@@ -70,11 +71,23 @@ Dialog::Dialog(const char* title, float width, std::span<const DialogAction> act
         // Leave room beside the primary action in both the idle and busy states.
         const float left =
             busy ? std::min(busy_spinner_width + style.ItemSpacing.x, available_width * 0.5f) : 0;
+        const auto label_width = [](const DialogAction& action) {
+            return std::ceil(ImGui::CalcTextSize(action.label, nullptr, true).x) + 2 * padding.x;
+        };
+        float minimum_width = 94.0f * scale;
+        if (left_align_first_action && !actions.empty()) {
+            float required = left + (actions.size() - 1) * style.ItemSpacing.x;
+            for (const auto& action : actions) {
+                required += std::max(minimum_width, label_width(action));
+            }
+            // On narrow screens use the labels' padded widths before splitting the footer into rows.
+            if (required > available_width) {
+                minimum_width = 0;
+            }
+        }
         // Fit rows from the right so the primary action stays at the bottom right.
         for (auto it = actions.rbegin(); it != actions.rend(); ++it) {
-            const float text_width = ImGui::CalcTextSize(it->label, nullptr, true).x;
-            const float preferred =
-                std::min(available_width, std::max(94.0f * scale, std::ceil(text_width) + 2 * padding.x));
+            const float preferred = std::min(available_width, std::max(minimum_width, label_width(*it)));
             if (!buttons_.empty() && right - preferred < (last_row_ == 0 ? left : 0)) {
                 ++last_row_;
                 right = available_width;
@@ -83,11 +96,16 @@ Dialog::Dialog(const char* title, float width, std::span<const DialogAction> act
             buttons_.push_back({*it, right - button_width, button_width, last_row_});
             right -= button_width + style.ItemSpacing.x;
         }
+        if (left_align_first_action && !buttons_.empty()) {
+            auto& first = buttons_.back();
+            first.x = first.row_from_bottom == 0 ? left : 0;
+        }
         if (!footer_error_.empty()) {
             const auto start = footer_error_.data();
             const auto end = start + footer_error_.size();
             const auto text_size = ImGui::CalcTextSize(start, end);
-            if (busy_ || last_row_ > 0 || text_size.x > right || text_size.y > button_height_) {
+            if (left_align_first_action || busy_ || last_row_ > 0 || text_size.x > right ||
+                text_size.y > button_height_) {
                 action_offset_ = ImGui::CalcTextSize(start, end, false, available_width).y + row_gap;
             }
         }
@@ -107,7 +125,9 @@ Dialog::Dialog(const char* title, float width, std::span<const DialogAction> act
         top = viewport.top;
     }
     const float height = std::max(1.0f, bottom - top);
-    const float content_height = height - chrome_height;
+    const float height_limit =
+        preferred_height > 0 ? std::min(height, preferred_height * scale + 2 * margin) : height;
+    const float content_height = height_limit - chrome_height;
     const float footer_height =
         action_offset_ + (last_row_ + 1) * (button_height_ + row_gap) + theme::border_width + row_gap;
     // Keep a label and its field visible together when deciding whether to pin the actions.

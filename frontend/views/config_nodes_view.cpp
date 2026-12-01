@@ -13,7 +13,9 @@
 #include <misc/cpp/imgui_stdlib.h>
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
+#include <charconv>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -688,6 +690,22 @@ Json editable_config(Json config)
     return config;
 }
 
+void begin_node_settings(State& state, const Json& settings = nullptr, bool custom_json = false)
+{
+    state.settings_text = settings.is_null() ? "{}" : settings.dump(2);
+    state.custom_json = custom_json;
+    state.settings_json_view = custom_json || !waterwall_node(state.node_type).is_object() ||
+                               (!settings.is_null() && !settings.is_object());
+    state.invalid_setting_inputs.clear();
+    state.previous_draft_text_id = ImGui::GetCurrentContext()->InputTextState.ID;
+}
+
+const char* settings_text_id(const State& state, const char* label)
+{
+    // ImGui retains the last text input's undo history when its ID and text match, even across dialogs.
+    return ImGui::GetID(label) == state.previous_draft_text_id ? "##fresh-settings-input" : label;
+}
+
 void open_dialog(State& state, State::Dialog dialog)
 {
     state.dialog = dialog;
@@ -696,23 +714,20 @@ void open_dialog(State& state, State::Dialog dialog)
     state.link_from.reset();
     state.last_clicked_node.reset();
     state.type_picker.reset();
+    state.node_transition = {};
     if (dialog == State::Dialog::add) {
         state.type_picker.emplace("");
         state.node_name.clear();
         state.node_type.clear();
         state.node_next.clear();
-        state.custom_json = false;
-        state.settings_text = "{}";
-        state.invalid_setting_inputs.clear();
+        begin_node_settings(state);
     } else if (dialog == State::Dialog::edit) {
         const auto& node = nodes(state)[*state.selected];
         state.node_name = name_of(node);
         state.node_type = string_field(node, "type");
         state.node_next = string_field(node, "next");
-        state.custom_json = bool_field(field(node, "panel-settings"), "custom-json");
-        const auto& settings = field(node, "settings");
-        state.settings_text = settings.is_null() ? "{}" : settings.dump(2);
-        state.invalid_setting_inputs.clear();
+        begin_node_settings(state, field(node, "settings"),
+                            bool_field(field(node, "panel-settings"), "custom-json"));
     } else if (dialog == State::Dialog::json) {
         state.json_text = editable_config(showing_base(state) ? state.base : state.saved).dump(2);
     } else if (dialog == State::Dialog::edit_json) {
@@ -947,7 +962,7 @@ bool select_target(const State& state, const char* label, std::string& target, b
                    bool empty_value_is_present = false)
 {
     ImGui::PushID(label);
-    ImGui::TextUnformatted(label);
+    wrapped(label);
     help_marker(help);
     ImGui::SetNextItemWidth(-1);
     bool changed = false;
@@ -991,15 +1006,11 @@ bool is_link_container(std::string_view path, const NodeLinkField& link)
 {
     for (const char* group : {link.object, link.collection}) {
         if (group) {
-            if (!path.starts_with('/')) {
+            const auto prefix = (Json::json_pointer{} / group).to_string();
+            if (!path.starts_with(prefix)) {
                 return false;
             }
-            path.remove_prefix(1);
-            const auto delimiter = path.find('/');
-            if (path.substr(0, delimiter) != group) {
-                return false;
-            }
-            path.remove_prefix(delimiter == path.npos ? path.size() : delimiter);
+            path.remove_prefix(prefix.size());
         }
     }
     return link.collection ? path.starts_with('/') && path.size() > 1 &&
@@ -1161,8 +1172,9 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
         input_hint = setting.allow_random_port ? "Enter a port, random(min,max), or select a mode"
                                                : "Enter a port or select a mode";
     }
-    const bool typed = multiline ? ImGui::InputTextMultiline("##value", &input, {-1, 76})
-                                 : ImGui::InputTextWithHint("##value", input_hint, &input);
+    const auto id = settings_text_id(state, "##value");
+    const bool typed = multiline ? ImGui::InputTextMultiline(id, &input, {-1, 76})
+                                 : ImGui::InputTextWithHint(id, input_hint, &input);
     bool changed = false;
     if (typed) {
         state.invalid_setting_inputs.erase(path);
@@ -1221,92 +1233,297 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
 bool edit_setting_fields(State& state, Json& settings, bool adding, std::span<const spec::Field> fields,
                          const std::string& path = {});
 
-bool edit_setting_group(State& state, Json& settings, bool adding, const spec::Field& setting,
-                        const char* key, const std::string& path)
+bool setting_group_heading(const spec::Field& setting, const char* key, const Json* stored)
 {
-    using enum spec::Kind;
-    const auto help = setting_help(setting, key);
-    const auto flags = help.empty() ? ImGuiTreeNodeFlags_SpanAvailWidth
-                                    : ImGuiTreeNodeFlags_SpanLabelWidth | ImGuiTreeNodeFlags_AllowOverlap;
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const auto flags = ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanLabelWidth |
+                       ImGuiTreeNodeFlags_FramePadding;
     const bool expanded = ImGui::TreeNodeEx("##group", flags, "%s", setting.label);
+    const auto help = setting_help(setting, key);
     if (help.empty()) {
         ImGui::SetItemTooltip("%s", key);
     } else {
         help_marker(help);
     }
-    if (!expanded) {
+
+    std::string status = "Not set";
+    if (stored && stored->is_null() && setting.nullable) {
+        status = "Null";
+    } else if (stored) {
+        const auto count = stored->size();
+        if (setting.kind == spec::Kind::object && stored->is_object()) {
+            status = std::format("{} {}", count, count == 1 ? "field" : "fields");
+        } else if (setting.kind != spec::Kind::object && stored->is_array()) {
+            status = std::format("{} {}", count, count == 1 ? "entry" : "entries");
+        } else {
+            status = "Invalid value";
+        }
+    }
+    const float inset = 12.f * ImGui::GetFontSize() / theme::secondary_font_size;
+    const float x = right - inset - ImGui::CalcTextSize(status.c_str()).x;
+    if (x >= ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x) {
+        ImGui::SameLine();
+        ImGui::SetCursorScreenPos({x, ImGui::GetCursorScreenPos().y});
+    }
+    ImGui::TextDisabled("%s", status.c_str());
+    return expanded;
+}
+
+bool remove_setting_entry(std::size_t index, const char* field_label, float size)
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::rgba(Color::transparent));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+    const bool pressed = ImGui::Button("##remove-entry", {size, size});
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemVisible()) {
+        const auto origin = ImGui::GetItemRectMin();
+        const ImVec2 center{origin.x + size / 2, origin.y + size / 2};
+        const float u = ImGui::GetFontSize() / 16.f;
+        const auto point = [&](float x, float y) { return ImVec2{center.x + x * u, center.y + y * u}; };
+        const bool hovered = ImGui::IsItemHovered();
+        const auto color = ImGui::GetColorU32(theme::rgba(hovered ? Color::error : Color::secondary_text));
+        auto& draw = *ImGui::GetWindowDrawList();
+        draw.AddLine(point(-5.5f, -4), point(5.5f, -4), color, 1.4f * u);
+        draw.AddLine(point(-2, -6.5f), point(2, -6.5f), color, 1.4f * u);
+        draw.AddRect(point(-4, -3.5f), point(4, 6), color, 1.5f * u, 1.4f * u);
+        draw.AddLine(point(-1.3f, -1), point(-1.3f, 3.5f), color, u);
+        draw.AddLine(point(1.3f, -1), point(1.3f, 3.5f), color, u);
+        if (ImGui::BeginItemTooltip()) {
+            help_text(std::format("Remove entry {} from {}", index + 1, field_label));
+            ImGui::EndTooltip();
+        }
+        if (hovered) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+    }
+    return pressed;
+}
+
+std::string_view entry_identifier(const Json& row, const spec::Field& setting)
+{
+    // Use identity/target fields for a collapsed row. Other text fields can hold credentials.
+    for (const auto& child : setting.children) {
+        const std::string_view key = child.key;
+        if (child.kind == spec::Kind::node_target || key == "name" || key == "username" || key == "address") {
+            const auto value = string_field(row, spec::field_key(row, child));
+            if (!value.empty()) {
+                return value.substr(0, value.find_first_of("\r\n"));
+            }
+        }
+    }
+    return {};
+}
+
+bool edit_setting_entries(State& state, Json& rows, bool adding, const spec::Field& setting,
+                          const std::string& path, float row_height, int new_entry)
+{
+    const bool strings = setting.kind == spec::Kind::string_list;
+    auto* storage = ImGui::GetStateStorage();
+    bool changed = false;
+    std::optional<std::size_t> remove;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const int index = static_cast<int>(i);
+        int widget_id = index;
+        if (!strings) {
+            // Keep each object's disclosures, including nested fields, attached to it when a sibling is
+            // removed.
+            const auto slot = ImGui::GetID(index);
+            widget_id = storage->GetInt(slot);
+            if (widget_id == 0 || index == new_entry) {
+                const auto serial = ImGui::GetID("Last entry ID");
+                widget_id = storage->GetInt(serial) + 1;
+                storage->SetInt(serial, widget_id);
+                storage->SetInt(slot, widget_id);
+            }
+        }
+        ImGui::PushID(widget_id);
+        auto& row = rows[i];
+        bool expanded = false;
+        const auto left = ImGui::GetCursorScreenPos();
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float value_width = std::max(1.f, ImGui::GetContentRegionAvail().x - row_height - gap);
+        const float padding_y = (row_height - ImGui::GetFontSize()) / 2;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {ImGui::GetStyle().FramePadding.x, padding_y});
+        if (strings) {
+            auto input = row.is_string() ? row.get_ref<const std::string&>() : row.dump();
+            ImGui::SetNextItemWidth(value_width);
+            if (index == new_entry) {
+                ImGui::SetKeyboardFocusHere();
+            }
+            if (ImGui::InputTextWithHint(settings_text_id(state, "##value"), "Enter a value", &input)) {
+                row = std::move(input);
+                changed = true;
+            }
+        } else {
+            // Reserve the trailing button's hit area even for very long identifiers.
+            ImGui::PushClipRect(left, {left.x + value_width, left.y + row_height}, true);
+            ImGui::SetNextItemOpen(index == 0 || index == new_entry,
+                                   index == new_entry ? ImGuiCond_Always : ImGuiCond_Once);
+            const auto label = std::format("Entry {}", i + 1);
+            expanded =
+                ImGui::TreeNodeEx("##entry",
+                                  ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth |
+                                      ImGuiTreeNodeFlags_FramePadding,
+                                  "%s", label.c_str());
+            const auto summary = entry_identifier(row, setting);
+            if (!summary.empty() && ImGui::IsItemVisible()) {
+                const float x =
+                    left.x + ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(label.c_str()).x + gap;
+                ImGui::GetWindowDrawList()->AddText({x, left.y + padding_y},
+                                                    ImGui::GetColorU32(theme::rgba(Color::secondary_text)),
+                                                    summary.data(), summary.data() + summary.size());
+            }
+            ImGui::PopClipRect();
+        }
+        ImGui::PopStyleVar();
+        ImGui::SameLine();
+        ImGui::SetCursorScreenPos({left.x + value_width + gap, left.y});
+        if (remove_setting_entry(i, setting.label, row_height)) {
+            remove = i;
+        }
+        if (expanded) {
+            if (row.is_object()) {
+                changed |=
+                    edit_setting_fields(state, row, adding, setting.children, std::format("{}/{}", path, i));
+            } else {
+                wrapped("This entry needs a JSON object.", Color::warning);
+            }
+        }
+        ImGui::PopID();
+        if (!strings && i + 1 < rows.size()) {
+            ImGui::Separator();
+        }
+    }
+    if (remove) {
+        rows.erase(rows.begin() + static_cast<Json::difference_type>(*remove));
+        state.erase_setting_entry_inputs(path, *remove);
+        if (!strings) {
+            for (int i = static_cast<int>(*remove); i < static_cast<int>(rows.size()); ++i) {
+                storage->SetInt(ImGui::GetID(i), storage->GetInt(ImGui::GetID(i + 1)));
+            }
+            storage->SetInt(ImGui::GetID(static_cast<int>(rows.size())), 0);
+        }
+        changed = true;
+    }
+    return changed;
+}
+
+enum class GroupAction {
+    none,
+    add_entry,
+    set_empty,
+    unset
+};
+
+GroupAction setting_group_actions(spec::Kind kind, bool present, bool valid, float height)
+{
+    const bool object = kind == spec::Kind::object;
+    const bool add = !object && valid;
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float right = ImGui::GetCursorScreenPos().x + width;
+    GroupAction action = GroupAction::none;
+    if (add) {
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::accent));
+        if (ImGui::Button("+ Add entry", {0, height})) {
+            action = GroupAction::add_entry;
+        }
+        ImGui::PopStyleColor();
+    }
+    if (present || kind == spec::Kind::string_list || object) {
+        const float options_width = button_width("Options");
+        if (add && width >= button_width("+ Add entry") + ImGui::GetStyle().ItemSpacing.x + options_width) {
+            ImGui::SameLine();
+        }
+        ImGui::SetCursorScreenPos({right - std::min(width, options_width), ImGui::GetCursorScreenPos().y});
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+        ImGui::PushStyleColor(ImGuiCol_Button, theme::rgba(Color::transparent));
+        if (ImGui::Button("Options", {std::min(width, options_width), height})) {
+            ImGui::OpenPopup("Field options");
+        }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        if (ImGui::BeginPopup("Field options")) {
+            if (present) {
+                if (ImGui::MenuItem("Unset field")) {
+                    action = GroupAction::unset;
+                }
+            } else if (ImGui::MenuItem(object ? "Set empty object" : "Set empty list")) {
+                action = GroupAction::set_empty;
+            }
+            ImGui::EndPopup();
+        }
+    }
+    return action;
+}
+
+bool edit_setting_group(State& state, Json& settings, bool adding, const spec::Field& setting,
+                        const char* key, const std::string& path)
+{
+    const auto item = settings.find(key);
+    const bool present = item != settings.end();
+    if (!setting_group_heading(setting, key, present ? &*item : nullptr)) {
         return false;
     }
-    const bool is_object = setting.kind == spec::Kind::object;
-    const auto item = settings.find(key);
+    const bool object = setting.kind == spec::Kind::object;
+    const bool use_empty_editor = !present || (item->is_null() && setting.nullable);
+    auto value = use_empty_editor ? (object ? Json::object() : Json::array()) : *item;
+    const bool valid = object ? value.is_object() : value.is_array();
+    const float scale = ImGui::GetFontSize() / theme::secondary_font_size;
+    const bool compact = ImGui::GetIO().DisplaySize.x < 670 * scale;
+    const float pad = (compact ? 8.f : 12.f) * scale;
+    const float row_height = std::max(ImGui::GetFrameHeight(), (compact ? 40.f : 32.f) * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, 8 * scale});
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(Color::pane));
+    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
+    const bool visible =
+        ImGui::BeginChild("Field editor", {0, 0},
+                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
+                              ImGuiChildFlags_AlwaysAutoResize | ImGuiChildFlags_NavFlattened,
+                          ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
     bool changed = false;
-    auto value = item == settings.end() ? (is_object ? Json::object() : Json::array()) : *item;
-    const bool valid = is_object ? value.is_object() : value.is_array();
-    if (!valid) {
-        wrapped("Use Custom JSON to repair this value, or clear it to start over.", Color::warning);
-    } else if (is_object) {
-        changed = edit_setting_fields(state, value, adding, setting.children, path);
-        if (item == settings.end() && theme::small_button("Add empty group")) {
-            changed = true;
+    if (visible) {
+        auto* storage = ImGui::GetStateStorage();
+        const auto new_id = ImGui::GetID("New entry");
+        const int new_entry = storage->GetInt(new_id, -1);
+        if (new_entry >= 0) {
+            storage->SetInt(new_id, -1);
         }
-    } else {
-        std::optional<std::size_t> remove;
-        for (std::size_t i = 0; i < value.size(); ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            auto& row = value[i];
-            if (setting.kind == string_list) {
-                auto input = row.is_string() ? row.get<std::string>() : row.dump();
-                ImGui::SetNextItemWidth(-1);
-                if (ImGui::InputText("##entry", &input)) {
-                    row = std::move(input);
-                    changed = true;
-                }
-            } else {
-                ImGui::SeparatorText(std::format("Entry {}", i + 1).c_str());
-                if (row.is_object()) {
-                    changed |= edit_setting_fields(state, row, adding, setting.children,
-                                                   std::format("{}/{}", path, i));
-                } else {
-                    wrapped("This entry needs a JSON object.", Color::warning);
-                }
-            }
-            if (theme::small_button("Remove entry")) {
-                remove = i;
-            }
-            ImGui::PopID();
+        if (!valid) {
+            wrapped("Repair this value in Settings JSON or choose Options to unset the field.",
+                    Color::warning);
+        } else if (object) {
+            changed = edit_setting_fields(state, value, adding, setting.children, path);
+        } else {
+            changed = edit_setting_entries(state, value, adding, setting, path, row_height, new_entry);
         }
-        if (remove) {
-            value.erase(value.begin() + static_cast<Json::difference_type>(*remove));
+        if (!valid || object || !value.empty()) {
+            ImGui::Separator();
+        }
+        const auto action = setting_group_actions(setting.kind, present, valid, row_height);
+        if (action == GroupAction::add_entry) {
+            storage->SetInt(new_id, static_cast<int>(value.size()));
+            value.push_back(setting.kind == spec::Kind::string_list ? Json("") : Json::object());
+        }
+        if (action == GroupAction::unset) {
             const auto prefix = path + '/';
             std::erase_if(state.invalid_setting_inputs,
                           [&](const auto& entry) { return entry.first.starts_with(prefix); });
-            changed = true;
-        }
-        if (theme::small_button("Add entry")) {
-            value.push_back(setting.kind == string_list ? Json("") : Json::object());
-            changed = true;
-        }
-        if (setting.kind == string_list && item == settings.end()) {
-            ImGui::SameLine();
-            if (theme::small_button("Use empty list")) {
-                changed = true;
-            }
-        }
-    }
-    if (item != settings.end() && theme::small_button("Clear value")) {
-        const auto prefix = path + '/';
-        std::erase_if(state.invalid_setting_inputs,
-                      [&](const auto& entry) { return entry.first.starts_with(prefix); });
-        settings.erase(key);
-        changed = true;
-    } else if (changed) {
-        if (setting.kind == object_list && value.empty()) {
             settings.erase(key);
-        } else {
-            settings[key] = std::move(value);
+            changed = true;
+        } else if (changed || action != GroupAction::none) {
+            if (setting.kind == spec::Kind::object_list && value.empty()) {
+                settings.erase(key);
+            } else {
+                settings[key] = std::move(value);
+            }
+            changed = true;
         }
     }
-    ImGui::TreePop();
+    ImGui::EndChild();
     return changed;
 }
 
@@ -1333,15 +1550,16 @@ bool edit_setting_fields(State& state, Json& settings, bool adding, std::span<co
             }
             continue;
         }
-        ImGui::PushID(setting.key);
+        ImGui::PushID(&setting);
         const auto* key = spec::field_key(settings, setting);
+        const auto child_path = path + (Json::json_pointer{} / setting.key).to_string();
         if (path.empty() && database_key(state.node_type) == setting.key) {
             wrapped("Wave assigns the user database path when you save.", Color::secondary_text);
         } else if ((setting.kind == object && !setting.children.empty()) || setting.kind == object_list ||
                    setting.kind == string_list) {
-            changed |= edit_setting_group(state, settings, adding, setting, key, path + '/' + setting.key);
+            changed |= edit_setting_group(state, settings, adding, setting, key, child_path);
         } else {
-            ImGui::TextUnformatted(setting.label);
+            wrapped(setting.label);
             const auto help = setting_help(setting, key);
             if (help.empty()) {
                 ImGui::SetItemTooltip("%s", key);
@@ -1352,7 +1570,7 @@ bool edit_setting_fields(State& state, Json& settings, bool adding, std::span<co
             if (setting.kind == boolean || setting.kind == choice) {
                 changed |= edit_setting_choice(settings, setting, key);
             } else {
-                changed |= edit_setting_input(state, settings, setting, key, path + '/' + setting.key);
+                changed |= edit_setting_input(state, settings, setting, key, child_path);
             }
         }
         ImGui::PopID();
@@ -1366,115 +1584,209 @@ bool edit_setting_fields(State& state, Json& settings, bool adding, std::span<co
     return changed;
 }
 
-void edit_node(State& state, bool adding)
+void node_details(State& state, bool adding, const Json& settings)
 {
-    if (state.type_picker) {
-        const bool first_choice = adding && state.node_type.empty();
-        Dialog popup(title(state.dialog), 860, {{first_choice ? "Cancel" : "Back to settings"}});
-        if (!popup) {
-            return;
-        }
-        const auto choice =
-            draw_node_type_picker(*state.type_picker, state.node_type, popup.body_height_limit());
-        const auto action = popup.footer();
-        if (choice) {
-            if (*choice != state.node_type) {
-                state.node_type = *choice;
-                state.invalid_setting_inputs.clear();
-                state.error.clear();
-            }
-            state.type_picker.reset();
-        } else if (action == 0 || ImGui::Shortcut(ImGuiKey_Escape)) {
-            if (first_choice) {
-                close_dialog(state);
-            } else {
-                state.type_picker.reset();
-            }
-        }
-        return;
-    }
-    Dialog popup(title(state.dialog), 560, {{"Cancel"}, {adding ? "Add node" : "Apply changes"}});
-    if (!popup) {
-        return;
-    }
+    ImGui::TextUnformatted("Node details");
+    ImGui::Separator();
+    ImGui::Spacing();
     ImGui::TextUnformatted("Name");
     help_marker("Names must be unique in this configuration. Renaming updates the links and named references "
                 "Wave recognizes.");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##node-name", &state.node_name);
-    ImGui::TextUnformatted("Type");
-    const auto type_label = state.node_type.empty() ? "Choose a node type" : state.node_type.c_str();
-    if (ImGui::Button("##node-type", {-1, 0})) {
-        state.type_picker.emplace(state.node_type);
-        ImGui::SetScrollY(0);
+    ImGui::InputTextWithHint("##node-name", "Enter a unique name", &state.node_name);
+    if (!state.node_type.empty() && allows_node_next(state.node_type, settings)) {
+        ImGui::Spacing();
+        const auto& next = field(waterwall_node(state.node_type), "next_field");
+        const auto label = string_field(next, "label", "Next node");
+        select_target(
+            state, label.data(), state.node_next, adding,
+            string_field(next, "hint",
+                         "Choose the next node in this chain. The graph shows this connection in blue."));
     }
-    const auto start = ImGui::GetItemRectMin();
-    const auto end = ImGui::GetItemRectMax();
-    const auto pad = ImGui::GetStyle().FramePadding;
-    const auto action_x = end.x - pad.x - ImGui::CalcTextSize("Browse").x;
-    auto& draw = *ImGui::GetWindowDrawList();
-    const ImVec4 clip{start.x, start.y, action_x - pad.x, end.y};
-    draw.AddText(nullptr, 0, {start.x + pad.x, start.y + pad.y}, packed(Color::primary_text), type_label,
-                 nullptr, 0, &clip);
-    draw.AddText({action_x, start.y + pad.y}, packed(Color::accent), "Browse");
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Settings JSON");
+}
+
+bool settings_view_tab(const char* label, bool active, bool compact)
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::rgba(active ? Color::selected : Color::toolbar));
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(active ? Color::primary_text : Color::secondary_text));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+    const bool pressed =
+        ImGui::Button(label, {button_width(label) + 10, compact ? 40.f : ImGui::GetFrameHeight()});
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    if (active) {
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddLine({min.x + 5, max.y - 1}, {max.x - 5, max.y - 1},
+                                            packed(Color::accent), theme::selection_width);
+    }
+    return pressed;
+}
+
+void node_settings_controls(State& state, bool adding, Json& settings, const std::string& settings_error,
+                            bool compact)
+{
+    if (settings_view_tab("Fields", !state.settings_json_view, compact)) {
+        state.settings_json_view = false;
+    }
     ImGui::SameLine();
-    if (ImGui::Checkbox("Custom JSON", &state.custom_json)) {
-        state.error.clear();
-        if (!state.custom_json) {
-            parse_node_settings(state.settings_text, state.error);
-            state.custom_json = !state.error.empty();
+    if (settings_view_tab("Settings JSON", state.settings_json_view, compact)) {
+        state.settings_json_view = true;
+    }
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // On phones the details and fields share one scroll area. On desktop keep the tabs above the scrolling
+    // fields.
+    if (!compact && ImGui::IsWindowAppearing()) {
+        ImGui::SetNextWindowScroll({0, 0});
+    }
+    const bool show_contents =
+        compact || ImGui::BeginChild(state.settings_json_view ? "JSON editor" : "Guided fields", {},
+                                     ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
+    if (show_contents) {
+        if (state.settings_json_view || state.custom_json) {
+            if (ImGui::Checkbox("Custom JSON", &state.custom_json)) {
+                state.error.clear();
+                if (!state.custom_json && !settings_error.empty()) {
+                    state.custom_json = true;
+                    state.error = settings_error;
+                }
+                state.invalid_setting_inputs.clear();
+            }
+            help_marker(
+                "Editing Settings JSON enables Custom JSON and pauses the fields, including named targets. "
+                "Clear the checkbox to use the fields once the JSON is valid. Name and Next stay editable.");
         }
-        state.invalid_setting_inputs.clear();
+        if (state.settings_json_view) {
+            const float editor_height = compact ? 180.f : std::max(90.f, ImGui::GetContentRegionAvail().y);
+            if (ImGui::InputTextMultiline(settings_text_id(state, "##node-settings"), &state.settings_text,
+                                          {-1, editor_height})) {
+                state.custom_json = true;
+                state.invalid_setting_inputs.clear();
+                state.error.clear();
+            }
+        } else {
+            if (!settings_error.empty()) {
+                wrapped(settings_error + " Open Settings JSON to correct it.", Color::error);
+            }
+            const auto fields = spec::fields(state.node_type);
+            if (fields.empty() && node_link_fields(state.node_type).empty()) {
+                const bool known = waterwall_node(state.node_type).is_object();
+                wrapped(known ? std::format("WaterWall {} exposes no settings for this node.",
+                                            waterwall_version())
+                              : "Use Settings JSON to edit this imported node’s settings.",
+                        Color::secondary_text);
+            } else {
+                if (state.custom_json && settings_error.empty()) {
+                    wrapped("Clear Custom JSON to edit these fields.", Color::secondary_text);
+                }
+                ImGui::BeginDisabled(state.custom_json || !settings_error.empty());
+                if (edit_setting_fields(state, settings, adding, fields) && !state.custom_json &&
+                    settings_error.empty()) {
+                    state.settings_text = settings.dump(2);
+                    state.error.clear();
+                }
+                ImGui::EndDisabled();
+            }
+        }
     }
-    help_marker("Editing Settings JSON enables Custom JSON and pauses the settings controls, including named "
-                "targets. Clear the checkbox to use those controls once the JSON is valid. The node name and "
-                "top-level Next remain editable. Wave checks the JSON and graph links before saving.");
-    if (ImGui::InputTextMultiline("##node-settings", &state.settings_text, {-1, 134})) {
-        state.custom_json = true;
-        state.invalid_setting_inputs.clear();
-        state.error.clear();
+    if (!compact) {
+        ImGui::EndChild();
     }
+}
+
+bool begin_node_panel(const char* id, float width, bool compact, float scale)
+{
+    auto flags = ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened;
+    if (compact) {
+        flags |= ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize;
+    }
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(Color::toolbar));
+    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12 * scale, 10 * scale});
+    const bool visible = ImGui::BeginChild(id, {width, 0}, flags);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    return visible;
+}
+
+void draw_node_settings(State& state, bool adding)
+{
+    const float scale = ImGui::GetFontSize() / theme::secondary_font_size;
+    const bool compact = ImGui::GetContentRegionAvail().x < 670 * scale;
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.48f);
+    wrapped(state.node_type.empty() ? std::string_view{"Node settings"} : std::string_view{state.node_type});
+    ImGui::PopFont();
+    ImGui::Spacing();
     std::string settings_error;
     auto settings = parse_node_settings(state.settings_text, settings_error);
     if (!settings_error.empty()) {
         settings = Json::object();
     }
-    if (!state.node_type.empty()) {
-        const auto& node = waterwall_node(state.node_type);
-        if (allows_node_next(state.node_type, settings)) {
-            const auto& next = field(node, "next_field");
-            const auto label = string_field(next, "label", "Next node");
-            select_target(
-                state, label.data(), state.node_next, adding,
-                string_field(next, "hint",
-                             "Choose the next node in this chain. The graph shows this connection in blue."));
+
+    if (begin_node_panel("Node details", compact ? 0.f : 218.f * scale, compact, scale)) {
+        node_details(state, adding, settings);
+    }
+    ImGui::EndChild();
+    if (!compact) {
+        ImGui::SameLine(0, 12 * scale);
+    }
+    if (begin_node_panel("Node options", 0, compact, scale)) {
+        node_settings_controls(state, adding, settings, settings_error, compact);
+    }
+    ImGui::EndChild();
+}
+
+void edit_node(State& state, bool adding)
+{
+    using Direction = NodeDialogTransition::Direction;
+    const bool library = state.type_picker.has_value();
+    const bool first_choice = adding && state.node_type.empty();
+    const std::array actions{DialogAction{library && !first_choice ? "Back to settings" : "Cancel"},
+                             DialogAction{"Back"}, DialogAction{adding ? "Add node" : "Apply changes"}};
+    const auto error = library ? std::string{} : state.error;
+    const float scale = ImGui::GetFontSize() / theme::secondary_font_size;
+    const bool compact = visible_canvas().width < 670 * scale + 48;
+    Dialog popup(title(state.dialog), 860, std::span(actions).first(library ? 1 : actions.size()),
+                 {.footer_error = error,
+                  .preferred_height = compact ? 643.f : 550.f,
+                  .left_align_first_action = !library || first_choice});
+    if (!popup) {
+        return;
+    }
+    std::optional<std::string> choice;
+    const float height = popup.body_height_limit();
+    if (state.node_transition.begin(library ? "Node library page" : "Node settings page", height)) {
+        if (ImGui::IsWindowAppearing()) {
+            ImGui::SetScrollY(0);
         }
-        ImGui::SeparatorText(std::format("{} settings", state.node_type).c_str());
-        const auto fields = spec::fields(state.node_type);
-        if (fields.empty() && node_link_fields(state.node_type).empty()) {
-            if (node.is_object()) {
-                wrapped(std::format("WaterWall {} exposes no settings for this node.", waterwall_version()),
-                        Color::secondary_text);
-            } else {
-                wrapped("Use Custom JSON to edit this imported node’s settings.", Color::secondary_text);
-            }
+        if (library) {
+            choice = draw_node_type_picker(*state.type_picker, state.node_type, height);
         } else {
-            ImGui::BeginDisabled(state.custom_json || !settings_error.empty());
-            if (edit_setting_fields(state, settings, adding, fields) && !state.custom_json &&
-                settings_error.empty()) {
-                state.settings_text = settings.dump(2);
+            draw_node_settings(state, adding);
+        }
+    }
+    state.node_transition.end();
+    const auto action = popup.footer();
+    if (library) {
+        const bool back = action == 0 || ImGui::Shortcut(ImGuiKey_Escape);
+        if (choice || (back && !first_choice)) {
+            if (choice && state.node_type != *choice) {
+                state.node_type = std::move(*choice);
+                begin_node_settings(state);
                 state.error.clear();
             }
-            ImGui::EndDisabled();
+            state.type_picker.reset();
+            state.node_transition.start(Direction::forward);
+        } else if (back) {
+            close_dialog(state);
         }
-    }
-    if (!state.error.empty()) {
-        wrapped(state.error, Color::error);
-    }
-    const auto action = popup.footer();
-    if (action == 0 || (action == 1 && apply_node(state, adding))) {
+    } else if (action == 1) {
+        state.type_picker.emplace(state.node_type);
+        state.node_transition.start(Direction::backward);
+    } else if (action == 0 || (action == 2 && apply_node(state, adding))) {
         close_dialog(state);
     }
 }
@@ -2227,6 +2539,31 @@ void render_graph_pane(State& state, PreviewSession& session, bool narrow)
 
 } // namespace
 
+void ConfigNodesState::erase_setting_entry_inputs(std::string_view list_path, std::size_t removed_index)
+{
+    const auto prefix = std::string(list_path) + '/';
+    decltype(invalid_setting_inputs) shifted;
+    for (auto it = invalid_setting_inputs.lower_bound(prefix);
+         it != invalid_setting_inputs.end() && it->first.starts_with(prefix);) {
+        const auto suffix = std::string_view(it->first).substr(prefix.size());
+        const auto row = suffix.substr(0, suffix.find('/'));
+        std::size_t index = 0;
+        const auto end = row.data() + row.size();
+        const auto parsed = std::from_chars(row.data(), end, index);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || index < removed_index) {
+            ++it;
+            continue;
+        }
+        auto entry = invalid_setting_inputs.extract(it++);
+        if (index > removed_index) {
+            entry.key().replace(prefix.size(), row.size(), std::to_string(index - 1));
+            shifted.insert(std::move(entry));
+        }
+    }
+    // Decimal indices sort lexically, so a shifted key can still be occupied during the loop.
+    invalid_setting_inputs.merge(shifted);
+}
+
 bool ConfigNodesState::Bounds::contains(float x, float y) const
 {
     return x >= left && x < right && y >= top && y < bottom;
@@ -2582,6 +2919,9 @@ std::string describe_config_nodes(const ConfigNodesState& state)
         if ((state.dialog == State::Dialog::add || state.dialog == State::Dialog::edit) &&
             state.custom_json) {
             description += " Custom JSON enabled.";
+        }
+        if (!state.type_picker && (state.dialog == State::Dialog::add || state.dialog == State::Dialog::edit)) {
+            description += state.settings_json_view ? " Settings JSON view." : " Fields view.";
         }
     }
     if (state.dirty && !state.has_persistent_draft()) {

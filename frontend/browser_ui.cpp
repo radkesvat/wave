@@ -13,6 +13,13 @@ bool config_editor_drawn = false;
 bool config_editor_ready = false;
 
 // clang-format off
+EM_JS(bool, browser_prefers_reduced_motion, (), {
+    if (!Module['motionPreference']) {
+        Module['motionPreference'] = matchMedia('(prefers-reduced-motion: reduce)');
+    }
+    return Module['motionPreference'].matches;
+});
+
 EM_JS(void, read_visible_canvas, (float* left, float* top, float* width, float* height), {
     const canvas = Module['canvas'].getBoundingClientRect();
     const view = Module['contentViewport']();
@@ -100,6 +107,11 @@ CanvasViewport visible_canvas()
     CanvasViewport viewport{};
     read_visible_canvas(&viewport.left, &viewport.top, &viewport.width, &viewport.height);
     return viewport;
+}
+
+bool prefers_reduced_motion()
+{
+    return browser_prefers_reduced_motion();
 }
 
 void reveal_canvas_item(float top, float bottom)

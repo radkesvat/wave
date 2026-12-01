@@ -145,6 +145,13 @@ inline std::string_view visible_help_description()
                                                         : std::string_view{};
 }
 
+inline void help_text(std::string_view description)
+{
+    text(description);
+    detail::help_frame = ImGui::GetFrameCount();
+    detail::help_description = description;
+}
+
 inline constexpr char help_marker_label[] = "(?)";
 
 inline void help_marker(std::string_view description, bool same_line = true)
@@ -182,10 +189,8 @@ inline void help_marker(std::string_view description, bool same_line = true)
     const auto draw_help = [&] {
         const float width = std::clamp(ImGui::GetIO().DisplaySize.x - 40, 1.0f, 360.0f);
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-        text(description);
+        help_text(description);
         ImGui::PopTextWrapPos();
-        detail::help_description = description;
-        detail::help_frame = ImGui::GetFrameCount();
     };
     if (pressed) {
         ImGui::OpenPopup(popup);

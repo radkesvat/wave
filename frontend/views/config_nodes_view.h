@@ -1,15 +1,18 @@
 #pragma once
 
 #include "config_graph_changes.h"
+#include "node_dialog_transition.h"
 #include "node_type_picker.h"
 #include "preview_session.h"
 
 #include <imgui.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace wave {
@@ -91,9 +94,12 @@ struct ConfigNodesState {
     std::string node_name;
     std::string node_type;
     std::optional<NodeTypePicker> type_picker;
+    NodeDialogTransition node_transition;
+    bool settings_json_view = false;
     std::string node_next;
     bool custom_json = false;
     std::string settings_text;
+    ImGuiID previous_draft_text_id = 0;
     std::map<std::string, SettingInput, std::less<>> invalid_setting_inputs;
     std::string json_text;
     nlohmann::json import_config;
@@ -114,6 +120,7 @@ struct ConfigNodesState {
     float pan_y = 0;
     float zoom = 1.0f;
 
+    void erase_setting_entry_inputs(std::string_view list_path, std::size_t removed_index);
     bool zoom_at(float x, float y, float steps);
     bool begin_touch(float x, float y);
     void drag_touch(float dx, float dy);

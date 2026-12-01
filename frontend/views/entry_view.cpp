@@ -6,7 +6,6 @@
 #include "panel_base_path.h"
 #include "view_helpers.h"
 
-#include <emscripten.h>
 #include <misc/cpp/imgui_stdlib.h>
 
 #include <algorithm>
@@ -30,13 +29,6 @@ constexpr char setup_username_help[] =
     "Use this username with your password. Usernames are case-sensitive.";
 const std::string setup_password_help = std::string(new_password_requirements) +
                                         " Wave checks for common passwords. A longer passphrase can help.";
-
-EM_JS(bool, prefers_reduced_motion, (), {
-    if (!Module['entryMotionPreference']) {
-        Module['entryMotionPreference'] = matchMedia('(prefers-reduced-motion: reduce)');
-    }
-    return Module['entryMotionPreference'].matches;
-});
 
 struct WaveBand {
     float center;

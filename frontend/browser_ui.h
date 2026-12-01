@@ -14,6 +14,7 @@ struct CanvasViewport {
 };
 
 CanvasViewport visible_canvas();
+bool prefers_reduced_motion();
 void reveal_canvas_item(float top, float bottom);
 void download_workspace_backup();
 void choose_workspace_backup();

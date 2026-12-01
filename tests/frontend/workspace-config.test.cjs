@@ -17,6 +17,7 @@ const {
     replaceText,
     assertRequest,
     verticalRuns,
+    horizontalRuns,
     dialogFrame,
     confirmDialog,
     graphToolbar,
@@ -39,9 +40,80 @@ async function libraryFrame(page) {
     return dialogFrame(page, 0);
 }
 
-async function leaveNodeLibrary(page) {
-    const { bottom } = await libraryFrame(page);
-    await click(page, 1005, bottom - 25);
+async function nodeWindowBounds(page) {
+    const { top, bottom } = await dialogFrame(page, 0);
+    const [outline] = await horizontalRuns(page, top, 0, page.viewportSize().width, [138, 132, 149], 60);
+    assert.ok(outline, 'Expected the top border of the node dialog.');
+    return { top, bottom, left: outline[0], right: outline[1] };
+}
+
+async function nameNode(page, value) {
+    const { top, bottom } = await dialogFrame(page, 0);
+    const x = page.viewportSize().width < 500 ? 215 : 380;
+    const [name] = await verticalRuns(page, x, top + 90, bottom - 50, [13, 11, 14], 18);
+    assert.ok(name, 'Node details includes the name field.');
+    await replaceText(page, x, (name[0] + name[1]) / 2, value);
+}
+
+async function backToNodeLibrary(page) {
+    const { left, right, bottom } = await nodeWindowBounds(page);
+    const buttons = await horizontalRuns(page, bottom - 10, left, right, [138, 132, 149], 24);
+    assert.equal(buttons.length, 3, 'Cancel, Back and the primary action share one footer row.');
+    const [cancel, back, primary] = buttons;
+    assert.ok(cancel[0] - left < 25, 'Cancel sits at the left edge of the footer.');
+    assert.ok(right - primary[1] < 25, 'The primary action sits at the right edge.');
+    assert.ok(primary[0] - back[1] < 25, 'Back is adjacent to the primary action.');
+    await click(page, (back[0] + back[1]) / 2, bottom - 25);
+    await status(page, /Node library\./);
+}
+
+async function nodeSettingsTab(page, tab) {
+    const active = new RegExp(`${tab} view\\.`);
+    if (active.test(await page.locator('#canvas').getAttribute('aria-label'))) return;
+    const { top } = await dialogFrame(page, 0);
+    await click(page, tab === 'Fields' ? 493 : 592, top + 97);
+    await status(page, active);
+}
+
+async function nodeJsonField(page) {
+    const { top, bottom } = await dialogFrame(page, 0);
+    const x = 995;
+    const [raw] = await verticalRuns(page, x, top + 125, bottom - 55, [13, 11, 14], 50);
+    assert.ok(raw, 'The JSON tab contains the multiline settings editor.');
+    return { x, y: (raw[0] + raw[1]) / 2 };
+}
+
+async function replaceNodeJson(page, value) {
+    const { x, y } = await nodeJsonField(page);
+    await replaceText(page, x, y, value);
+}
+
+async function readNodeSettings(page) {
+    await nodeSettingsTab(page, 'Settings JSON');
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    const field = await nodeJsonField(page);
+    await click(page, field.x, field.y);
+    await page.locator('#wave-text-input').waitFor({ state: 'visible', timeout });
+    await page.keyboard.press('Control+a');
+    await settleCanvas(page);
+    await page.keyboard.press('Control+c');
+    await page.waitForFunction(async () => (await navigator.clipboard.readText()).length > 0);
+    return JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+}
+
+function submitNodeSettings(page) {
+    return confirmDialog(page, (x, y) => click(page, x, y), 860, 0);
+}
+
+async function cancelNodeDialog(page) {
+    const { left, bottom } = await nodeWindowBounds(page);
+    await click(page, left + 40, bottom - 25);
+    await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+}
+
+async function returnToNodeSettings(page) {
+    await libraryFrame(page);
+    await confirmDialog(page, (x, y) => click(page, x, y), 860, 0);
 }
 
 async function chooseBlackHole(page) {
@@ -52,11 +124,11 @@ async function chooseBlackHole(page) {
     await status(page, /Editing type BlackHole\./);
 }
 
-async function chooseTcpConnector(page) {
+async function chooseTcpEndpoint(page, role) {
     const { top } = await libraryFrame(page);
     await status(page, /Connections\./);
-    await click(page, 1003, top + 126);
-    await status(page, /Editing type TcpConnector\./);
+    await click(page, role === 'Listener' ? 922 : 1003, top + 126);
+    await status(page, new RegExp(`Editing type Tcp${role}\\.`));
 }
 
 async function chooseCompactSpeedTestServer(page) {
@@ -939,7 +1011,7 @@ test('requires a WaterWall schematic before opening the node editor', async () =
 });
 
 test('renders new node types and settings from the workspace schematic', async () => {
-    const page = await workspace.browser.newPage({ viewport: desktop });
+    const page = await workspace.browser.newPage({ viewport: desktop, reducedMotion: 'reduce' });
     const data = fixture('stopped');
     const config = { name: 'Schematic fixture', nodes: [] };
     data.server.core.configs = [{ id: 7, name: config.name, enabled: false, active: false }];
@@ -965,25 +1037,27 @@ test('renders new node types and settings from the workspace schematic', async (
         await status(page, /Schematic fixture\. Nodes tab\. Nodes\. 0 nodes\./);
 
         await graphMenuItem(page, 'nodes', 0);
-        const library = await libraryFrame(page);
+        await libraryFrame(page);
+        const library = await nodeWindowBounds(page);
         await replaceText(page, 833, library.top + 48, 'no-such-fixture');
         await status(page, /Node library\. Search results\. 0 types\./);
         await click(page, 270, library.top + 417); // Other, below the seven bundled categories.
         await status(page, /Node library\. Other\. 2 types\./);
         await click(page, 710, library.top + 126);
         await status(page, /Editing type A###custom\./);
-        await click(page, 875, (await dialogFrame(page)).top + 128);
+        await backToNodeLibrary(page);
         await status(page, /Node library\. Other\. 2 types\./);
         await click(page, 710, (await libraryFrame(page)).top + 193);
         await status(page, /Editing type B###custom\./);
-        const form = await dialogFrame(page);
-        await replaceText(page, 640, form.top + 72, 'alternate');
-        const [input] = await verticalRuns(page, 820, form.top + 320, form.bottom - 45, [13, 11, 14], 18);
+        const form = await nodeWindowBounds(page);
+        assert.deepEqual(form, library, 'The library and node settings keep the same desktop frame.');
+        await nameNode(page, 'alternate');
+        const [input] = await verticalRuns(page, 820, form.top + 125, form.bottom - 45, [13, 11, 14], 18);
         assert.ok(input, 'The schematic supplies an editable setting for the new node type.');
-        await page.mouse.move(430, input[0] - 13);
+        await page.mouse.move(522, input[0] - 13);
         await status(page, /recipe\s+Chosen by the active schematic\./);
         await replaceText(page, 640, (input[0] + input[1]) / 2, 'fixture value');
-        await confirmDialog(page, (x, y) => click(page, x, y), 560);
+        await submitNodeSettings(page);
         await status(page, /Selected alternate\. Type B###custom\./);
         await saveGraphChanges(page);
         const saved = await preview.action(1);
@@ -1023,38 +1097,56 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
 
         const center = graphCenter(canvas);
         await menuItem('nodes', 0);
-        await leaveNodeLibrary(page);
-        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        await cancelNodeDialog(page);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes/);
 
         await menuItem('nodes', 0);
-        await chooseTcpConnector(page);
-        const { top: addTop } = await dialogFrame(page, 0);
-        await replaceText(page, 640, addTop + 72, 'outlet');
-        await replaceText(page, 640, addTop + 216, '{"mode":"passive"}');
-        await click(page, 875, addTop + 128);
-        await leaveNodeLibrary(page);
+        await chooseTcpEndpoint(page, 'Connector');
+        await nameNode(page, 'discard pending node');
+        await cancelNodeDialog(page);
+        await status(page, /Nodes tab\. Nodes\. 1 node\./);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes/);
+
+        await menuItem('nodes', 0);
+        await chooseTcpEndpoint(page, 'Connector');
+        await nameNode(page, 'outlet');
+        await nodeSettingsTab(page, 'Settings JSON');
+        const connectorSettings = { address: '127.0.0.1', port: 8443 };
+        await replaceNodeJson(page, JSON.stringify(connectorSettings));
+        await backToNodeLibrary(page);
+        await returnToNodeSettings(page);
         await status(page, /Add node\. Editing type TcpConnector\. Custom JSON enabled\./);
 
-        await click(page, 875, (await dialogFrame(page, 0)).top + 128);
+        await backToNodeLibrary(page);
+        await chooseTcpEndpoint(page, 'Connector');
+        await status(page, /Editing type TcpConnector\. Custom JSON enabled\. Settings JSON view\./);
+        assert.deepEqual(await readNodeSettings(page), connectorSettings);
+
+        await backToNodeLibrary(page);
         await chooseBlackHole(page);
-        await status(page, /Add node\..*Custom JSON enabled\./);
-        await confirmDialog(page, (x, y) => click(page, x, y), 560);
+        const newTypeView = await page.locator('#canvas').getAttribute('aria-label');
+        assert.deepEqual(await readNodeSettings(page), {});
+        assert.match(newTypeView, /Editing type BlackHole\. Fields view\./);
+        await replaceNodeJson(page, '{"mode":"passive"}');
+        await submitNodeSettings(page);
         await status(page, /2 nodes. Selected outlet. Type BlackHole/);
 
         await page.mouse.dblclick(center.x, center.y, { delay: 40 });
         await settleCanvas(page);
         await status(page, /Edit node\..*Custom JSON enabled\./);
-        const { top: editTop } = await dialogFrame(page);
-        await replaceText(page, 640, editTop + 72, 'discard');
-        await replaceText(page, 640, editTop + 216, '{"port":1,"port":2}');
-        await confirmDialog(page, (x, y) => click(page, x, y), 560);
+        await status(page, /Settings JSON view\./);
+        await backToNodeLibrary(page);
+        await returnToNodeSettings(page);
+        await status(page, /Edit node\. Editing type BlackHole\. Custom JSON enabled\. Settings JSON view\./);
+        await nameNode(page, 'discard');
+        await replaceNodeJson(page, '{"port":1,"port":2}');
+        await submitNodeSettings(page);
         await status(page, /Edit node\..*duplicate JSON object key\./);
-        await replaceText(page, 640, (await dialogFrame(page)).top + 216, '{"value":"\\u0000"}');
-        await confirmDialog(page, (x, y) => click(page, x, y), 560);
+        await replaceNodeJson(page, '{"value":"\\u0000"}');
+        await submitNodeSettings(page);
         await status(page, /Edit node\..*cannot contain a NUL character\./);
-        await replaceText(page, 640, (await dialogFrame(page)).top + 216, '{"mode":"active"}');
-        await confirmDialog(page, (x, y) => click(page, x, y), 560);
+        await replaceNodeJson(page, '{"mode":"active"}');
+        await submitNodeSettings(page);
         await status(page, /Selected discard. Type BlackHole/);
 
         const canvasTop = await graphTop();
@@ -1146,8 +1238,8 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
         await status(page, /Selected uplink\. Type HalfDuplexServer\./);
         await menuItem('nodes', 1);
         await status(page, /Edit node\./);
-        await replaceText(page, 640, (await dialogFrame(page)).top + 72, 'upstream');
-        await confirmDialog(page, activate, 560);
+        await nameNode(page, 'upstream');
+        await submitNodeSettings(page);
         await status(page, /Selected upstream\. Type HalfDuplexServer\./);
         assert.equal(preview.actions.length, 1, 'Renaming updates references in the draft.');
 
@@ -1399,9 +1491,8 @@ test('uses the graph context menu and centers new nodes after panning and zoomin
         await openContext(empty);
         await contextItem(empty, 'add');
         await chooseBlackHole(page);
-        const { top: addTop } = await dialogFrame(page);
-        await replaceText(page, 640, addTop + 72, 'new node');
-        await confirmDialog(page, activate, 560);
+        await nameNode(page, 'new node');
+        await submitNodeSettings(page);
         await status(page, /2 nodes\. Selected new node\. Type BlackHole\./);
 
         const seedCenter = {
@@ -1413,8 +1504,8 @@ test('uses the graph context menu and centers new nodes after panning and zoomin
         await openContext(center);
         await contextItem(center, 'edit');
         await status(page, /Selected new node\. Type BlackHole\. Edit node\./);
-        await replaceText(page, 640, (await dialogFrame(page)).top + 72, 'centered');
-        await confirmDialog(page, activate, 560);
+        await nameNode(page, 'centered');
+        await submitNodeSettings(page);
         await status(page, /Selected centered\. Type BlackHole\./);
 
         await openContext(empty);
@@ -1477,10 +1568,16 @@ test('centers a new node in the visible compact graph after the draft status app
         await page.mouse.click(100, 472 + donationSlotHeight, { button: 'right', delay: 40 });
         await settleCanvas(page);
         await click(page, 132, 490 + donationSlotHeight);
+        await libraryFrame(page);
+        const library = await nodeWindowBounds(page);
         await chooseCompactSpeedTestServer(page);
-        const { top: addTop } = await dialogFrame(page, 0);
-        await replaceText(page, 100, addTop + 71, 'Compact center');
-        await confirmDialog(page, (x, y) => click(page, x, y), 560, 0);
+        const form = await nodeWindowBounds(page);
+        assert.deepEqual(form, library, 'The compact dialog stays in place after choosing a role.');
+        await nameNode(page, 'Compact center');
+        await backToNodeLibrary(page);
+        await returnToNodeSettings(page);
+        await status(page, /Editing type SpeedTestServer\./);
+        await submitNodeSettings(page);
         await status(page, /Selected Compact center\. Type SpeedTestServer\. Unsaved changes\./);
         await settleCanvas(page);
 
@@ -1494,6 +1591,208 @@ test('centers a new node in the visible compact graph after the draft status app
         assertNodePosition(position, { x: viewport.width / 2 - graphLeft - 74, y: centerY - top - 29 });
         assertRequest(saved.request, { action: 'save_core_config', id: 18, revision: 'loaded', config: {
             ...config, nodes: [{ name: 'Compact center', type: 'SpeedTestServer', settings: {}, 'panel-settings': position }],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
+async function openRouterFields(page, settings) {
+    const data = fixture('stopped');
+    const config = { name: 'Routing fixture', nodes: [
+        { name: 'router', type: 'Router', settings, 'panel-settings': { x: 28, y: 42 } },
+        { name: 'sink', type: 'BlackHole', 'panel-settings': { x: 260, y: 42 } },
+    ] };
+    data.server.core.configs = [{ id: 8, name: config.name, enabled: false, active: false }];
+    const preview = await mockPreview(page, data);
+    await page.goto(workspace.url);
+    await page.getByRole('link', { name: config.name, exact: true }).focus();
+    await page.keyboard.press('Enter');
+    const loaded = await preview.action(0);
+    loaded.reply({ result: { config, revision: 'routing', editable: true } });
+    await status(page, /Routing fixture\. Nodes tab\. Nodes\. 2 nodes\./);
+    await page.mouse.dblclick(270, (await graphCanvasTop(page)) + 70, { delay: 40 });
+    await status(page, /Editing type Router\. Fields view\./);
+    return { top: (await dialogFrame(page)).top, preview, config };
+}
+
+test('edits individual sniffing modes and retains explicit empty and unset list values', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    try {
+        const { top, preview, config } = await openRouterFields(page, { sniffing: ['http', 'tls', 'quic'], other: 'keep' });
+        await click(page, 505, top + 173); // Sniffing modes
+        const rows = () => verticalRuns(page, 800, top + 155, top + 475, [13, 11, 14], 18);
+        const remove = async index => {
+            const row = (await rows())[index];
+            assert.ok(row, 'Expected a sniffing-mode row with an adjacent remove control.');
+            const y = (row[0] + row[1]) / 2;
+            await page.mouse.move(1015, y);
+            await status(page, new RegExp(`Remove entry ${index + 1} from Sniffing modes`));
+            await click(page, 1015, y);
+        };
+        await remove(1);
+        const [, last] = await rows();
+        await click(page, 545, last[1] + 20); // Add an entry and type directly into it.
+        await page.locator('#wave-text-input').waitFor({ state: 'visible', timeout });
+        await page.keyboard.insertText('http3');
+        await settleCanvas(page);
+        assert.deepEqual(await readNodeSettings(page), { sniffing: ['http', 'quic', 'http3'], other: 'keep' });
+
+        await nodeSettingsTab(page, 'Fields');
+        for (let i = 0; i < 3; i++) {
+            await remove(0);
+        }
+        assert.deepEqual(await readNodeSettings(page), { sniffing: [], other: 'keep' });
+        await nodeSettingsTab(page, 'Fields');
+        const options = top + 216;
+        await click(page, 980, options);
+        await click(page, 1010, options + 18); // Unset field
+        assert.deepEqual(await readNodeSettings(page), { other: 'keep' });
+        await nodeSettingsTab(page, 'Fields');
+        await click(page, 980, options);
+        await click(page, 1010, options + 18); // Set empty list
+        await submitNodeSettings(page);
+        await status(page, /Selected router\. Type Router\..*Unsaved changes\./);
+        await saveGraphChanges(page);
+        const saved = await preview.action(1);
+        assertRequest(saved.request, { action: 'save_core_config', id: 8, revision: 'routing', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: { sniffing: [], other: 'keep' } }, config.nodes[1]],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
+test('keeps an invalid routing rule draft with its entry when an earlier rule is removed', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const first = { target: 'sink', 'source-port': 443 };
+    const second = { target: 'sink', 'source-port': 80, imported: 'keep' };
+    try {
+        const { top, preview, config } = await openRouterFields(page, { rules: [first, second] });
+        await click(page, 505, top + 140); // Routing rules
+        const firstHeader = top + 183;
+        await click(page, 530, firstHeader); // Collapse the first entry.
+        await click(page, 530, firstHeader + 45); // Open the second entry.
+        const sourcePort = async () => {
+            const rows = await verticalRuns(page, 800, firstHeader + 38, top + 487, [13, 11, 14], 18);
+            assert.ok(rows[2], 'Expected the rule target, source IPs, and source port controls.');
+            return (rows[2][0] + rows[2][1]) / 2;
+        };
+        await replaceText(page, 800, await sourcePort(), 'invalid');
+        await submitNodeSettings(page);
+        await status(page, /Invalid setting rules\/1\/source-port\./);
+        await click(page, 1015, firstHeader); // Remove the earlier rule.
+        await submitNodeSettings(page);
+        await status(page, /Invalid setting rules\/0\/source-port\./);
+        await replaceText(page, 800, await sourcePort(), '8443');
+        await submitNodeSettings(page);
+        await status(page, /Selected router\. Type Router\..*Unsaved changes\./);
+        await saveGraphChanges(page);
+        const saved = await preview.action(1);
+        assertRequest(saved.request, { action: 'save_core_config', id: 8, revision: 'routing', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: { rules: [{ ...second, 'source-port': 8443 }] } },
+                config.nodes[1]],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
+test('switches an existing node to clean settings and preserves its original on cancel', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    const data = fixture('stopped');
+    const position = { x: 28, y: 42 };
+    const listener = {
+        name: 'edge', type: 'UdpListener', next: 'sink',
+        settings: { address: '127.0.0.1', port: 8080, 'imported-extra': true },
+        'panel-settings': { ...position, 'custom-json': true },
+    };
+    const sink = { name: 'sink', type: 'BlackHole', 'panel-settings': { x: 290, y: 42 } };
+    const config = { name: 'Type switch', nodes: [listener, sink] };
+    data.server.core.configs = [{ id: 8, name: config.name, enabled: false, active: false }];
+    const preview = await mockPreview(page, data);
+    const openListener = async () => {
+        await page.mouse.dblclick(270, (await graphCanvasTop(page)) + 70, { delay: 40 });
+        await status(page, /Edit node\. Editing type UdpListener\. Custom JSON enabled\. Settings JSON view\./);
+    };
+    try {
+        await page.goto(workspace.url);
+        await page.getByRole('link', { name: config.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const loaded = await preview.action(0);
+        loaded.reply({ result: { config, revision: 'original', editable: true } });
+        await status(page, /Type switch\. Nodes tab\. Nodes\. 2 nodes\./);
+
+        await openListener();
+        await replaceNodeJson(page, '{}');
+        await backToNodeLibrary(page);
+        await chooseTcpEndpoint(page, 'Listener');
+        await status(page, /Editing type TcpListener\. Fields view\./);
+        assert.deepEqual(await readNodeSettings(page), {});
+        for (let i = 0; i < 3; i++) {
+            await page.keyboard.press('Control+z');
+        }
+        assert.deepEqual(await readNodeSettings(page), {}, 'Undo cannot restore the other type’s JSON.');
+        await cancelNodeDialog(page);
+        await saveGraphChanges(page);
+        assert.equal(preview.actions.length, 1, 'Cancel keeps the saved listener and the graph clean.');
+
+        await openListener();
+        assert.deepEqual(await readNodeSettings(page), listener.settings);
+        await replaceNodeJson(page, '{');
+        await backToNodeLibrary(page);
+        await chooseTcpEndpoint(page, 'Listener');
+        await submitNodeSettings(page);
+        await status(page, /address is required\./);
+        const { top, bottom } = await dialogFrame(page, 0);
+        const [address, port] = await verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+        await replaceText(page, 820, (address[0] + address[1]) / 2, '127.0.0.2');
+        await replaceText(page, 820, (port[0] + port[1]) / 2, '8443');
+        await submitNodeSettings(page);
+        await status(page, /Selected edge\. Type TcpListener\. Next sink\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const saved = await preview.action(1);
+        assertRequest(saved.request, { action: 'save_core_config', id: 8, revision: 'original', config: {
+            ...config, nodes: [
+                { name: 'edge', type: 'TcpListener', next: 'sink', settings: { address: '127.0.0.2', port: 8443 },
+                    'panel-settings': position }, sink,
+            ],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
+test('opens legacy non-object node settings in JSON and saves the repaired object', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const data = fixture('stopped');
+    const listener = { name: 'legacy', type: 'TcpListener', settings: [], 'panel-settings': { x: 28, y: 42 } };
+    const config = { name: 'Legacy listener', nodes: [listener] };
+    data.server.core.configs = [{ id: 8, name: config.name, enabled: false, active: false }];
+    const preview = await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await page.getByRole('link', { name: config.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const loaded = await preview.action(0);
+        loaded.reply({ result: { config, revision: 'legacy', editable: true } });
+        await status(page, /Legacy listener\. Nodes tab\. Nodes\. 1 node\./);
+        await click(page, 270, (await graphCanvasTop(page)) + 70);
+        await graphMenuItem(page, 'nodes', 1);
+        await status(page, /Edit node\. Editing type TcpListener\. Settings JSON view\./);
+        await nodeSettingsTab(page, 'Fields');
+        await submitNodeSettings(page);
+        await status(page, /Node settings must be a JSON object\./);
+        await nodeSettingsTab(page, 'Settings JSON');
+
+        const settings = { address: '127.0.0.1', port: 2046 };
+        await replaceNodeJson(page, JSON.stringify(settings));
+        await submitNodeSettings(page);
+        await status(page, /Selected legacy\. Type TcpListener\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const saved = await preview.action(1);
+        assertRequest(saved.request, { action: 'save_core_config', id: 8, revision: 'legacy', config: {
+            ...config, nodes: [{ ...listener, settings, 'panel-settings': { ...listener['panel-settings'], 'custom-json': true } }],
         } });
     } finally {
         await page.close();
@@ -1520,24 +1819,12 @@ test('preserves imported settings during form edits and locks both kinds of cont
     ];
     data.server.core.configs = [{ id: 10, name: config.name, enabled: false, active: false }];
     const preview = await mockPreview(page, data);
-    const activate = (x, y) => click(page, x, y);
     const openResolver = async () => {
         await click(page, 270, (await graphCanvasTop(page)) + 70);
         await status(page, /Selected resolver\. Type DomainResolver\./);
         await graphMenuItem(page, 'nodes', 1);
         await status(page, /Edit node\./);
         return dialogFrame(page, 0);
-    };
-    const rawY = top => top + 218;
-    const readSettings = async top => {
-        await page.evaluate(() => navigator.clipboard.writeText(''));
-        await click(page, 800, rawY(top));
-        await page.locator('#wave-text-input').waitFor({ state: 'visible', timeout });
-        await page.keyboard.press('Control+a');
-        await settleCanvas(page);
-        await page.keyboard.press('Control+c');
-        await page.waitForFunction(async () => (await navigator.clipboard.readText()).length > 0);
-        return JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
     };
     try {
         await page.goto(workspace.url);
@@ -1552,35 +1839,41 @@ test('preserves imported settings during form edits and locks both kinds of cont
         await status(page, /3 nodes\..*Unsaved changes\./);
 
         const { top, bottom } = await openResolver();
-        const rows = await verticalRuns(page, 820, top + 325, bottom - 45, [13, 11, 14], 18);
+        const rows = await verticalRuns(page, 820, top + 125, bottom - 45, [13, 11, 14], 18);
         assert.ok(rows.length >= 5, 'Expected the DNS strategy and branch dropdowns.');
-        const strategy = rows[3];
-        const branch = rows[4];
+        const strategy = rows[2];
         await click(page, 855, (strategy[0] + strategy[1]) / 2);
-        await click(page, 435, strategy[1] + 109);
+        await click(page, 555, strategy[1] + 109);
         const formSettings = { ...resolver.settings, strategy: 'prefer-ipv6' };
-        assert.deepEqual(await readSettings(top), formSettings);
-        await confirmDialog(page, activate, 560, 0);
+        assert.deepEqual(await readNodeSettings(page), formSettings);
+        await submitNodeSettings(page);
         await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
 
         const { top: customTop } = await openResolver();
-        assert.deepEqual(await readSettings(customTop), formSettings);
+        assert.deepEqual(await readNodeSettings(page), formSettings);
         const customSettings = { ...formSettings, strategy: 'only-ipv6', 'dns-next': 'other' };
-        await replaceText(page, 640, rawY(customTop), JSON.stringify(customSettings));
+        await replaceNodeJson(page, JSON.stringify(customSettings));
         await status(page, /Edit node\..*Custom JSON enabled\./);
-        for (const [row, optionOffset] of [[strategy, 109], [branch, 19]]) {
-            await click(page, 855, customTop + (row[0] + row[1]) / 2 - top);
-            await click(page, 435, customTop + row[1] + optionOffset - top);
+        await nodeSettingsTab(page, 'Fields');
+        const locked = await verticalRuns(page, 820, customTop + 125, bottom - 45, [19, 16, 20], 18);
+        assert.ok(locked.length >= 4, 'Custom JSON disables the guided choices and named targets.');
+        for (const [row, optionOffset] of [[locked[2], 109], [locked[3], 19]]) {
+            await click(page, 855, (row[0] + row[1]) / 2);
+            await click(page, 555, row[1] + optionOffset);
         }
-        assert.deepEqual(await readSettings(customTop), customSettings);
-        await confirmDialog(page, activate, 560, 0);
+        assert.deepEqual(await readNodeSettings(page), customSettings);
+        const [, next] = await verticalRuns(page, 380, customTop + 90, bottom - 45, [13, 11, 14], 18);
+        assert.ok(next, 'Next stays available on the JSON tab while Custom JSON is enabled.');
+        await click(page, 380, (next[0] + next[1]) / 2);
+        await click(page, 300, next[1] + 64); // None, sink, other.
+        await submitNodeSettings(page);
         await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
 
         await saveGraphChanges(page);
         const saved = await preview.action(1);
         assertRequest(saved.request, { action: 'save_core_config', id: 10, revision: 'before-form', config: {
             ...config, nodes: [{
-                ...resolver, settings: customSettings,
+                ...resolver, next: 'other', settings: customSettings,
                 'panel-settings': { ...resolver['panel-settings'], 'custom-json': true },
             }, ...nodes.slice(1)],
         } });

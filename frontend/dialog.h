@@ -20,6 +20,9 @@ struct DialogOptions {
     std::optional<bool> busy;
     std::string_view footer_error;
     bool reveal_footer_error = false;
+    // Limit the complete dialog, including its footer, when multiple pages share a frame.
+    float preferred_height = 0;
+    bool left_align_first_action = false;
 };
 
 inline constexpr char busy_description[] = "Operation in progress.";

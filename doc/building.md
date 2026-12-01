@@ -703,8 +703,13 @@ Select a config in the sidebar and open the **Nodes** tab. Use the graph's
 **Connector** to configure a `TcpConnector`. Browse other categories by
 purpose, or search across all categories by family or type name. **Other**
 lists any types from the selected schematic that have no assigned category.
-In the editor, click the current **Type** to reopen the library. Your node
-name and settings stay in the form while you browse.
+Choosing a type slides its settings into the same window. **Back**, beside
+**Add node** or **Apply changes**, returns to the library. **Back to settings**
+and reselecting the current type both keep your edits. Choosing a different
+type keeps the node name and opens **Fields** with empty settings and
+**Custom JSON** turned off.
+**Cancel** at the left of the footer closes the dialog and discards these edits.
+Wave skips the slide when your device requests reduced motion.
 
 The graph fills the workspace below the toolbar and follows its rounded bottom corners.
 New nodes appear at the center of the visible graph at the current pan and
@@ -714,12 +719,24 @@ use the connection ports or the next node selector to link them. Double-click
 a node card to open its editor. The graph labels links
 defined in WaterWall settings, including split paths, pairs, fallbacks,
 authentication dependencies, and route targets.
-The node editor shows controls and value checks for the selected WaterWall
-node type. The bundled 1.6.0 schematic includes named targets, Router rules,
-and SniffRouter routes. Changing a control updates **Settings JSON** and preserves other
-settings in the object. Typing in **Settings JSON** selects **Custom JSON**
-and disables the settings controls, including named-target selectors. Clear
-**Custom JSON** to resume editing the parsed object with those controls.
+In **Node details**, enter a unique name and choose the next node when the type
+supports one. On wider screens these details sit beside the settings. On a
+phone they appear above the settings. Use **Fields** for the selected type’s
+controls and value checks. The bundled 1.6.0 schematic includes named targets,
+Router rules, and SniffRouter routes. Expand a list to edit its entries.
+The trash button removes its row, and **+ Add entry** appends a row at the end.
+Object entries show a name, address, or target when available. Expand an entry
+to edit its fields.
+**Options → Unset field** removes the entire setting. For an omitted text list
+or object, **Set empty list** or **Set empty object** saves an explicit `[]`
+or `{}`.
+
+Changing a field updates **Settings JSON**
+and preserves other settings in the object. You can open the **Settings JSON**
+tab to inspect the object. Typing there selects **Custom JSON** and disables
+the fields, including named-target selectors. A node saved with **Custom JSON**
+reopens on the JSON tab. Clear **Custom JSON** to resume editing the parsed
+object with the fields.
 Wave checks JSON structure in both modes and checks graph references on save.
 Renaming a node updates references in the config.
 TunDevice and RawSocket show the connected port when placed at either end of
