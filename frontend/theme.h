@@ -12,6 +12,7 @@ inline constexpr float workspace_font_size = 23;
 inline constexpr float title_font_size = 26;
 inline constexpr int workspace_font_breakpoint = 1600;
 inline constexpr ImVec2 window_padding{11, 9};
+inline constexpr ImVec2 inset_padding{5, 4};
 inline constexpr float scrollbar_size = 13;
 
 struct Appearance {
@@ -68,6 +69,7 @@ inline constexpr float focus_width = 2;
 
 ImU32 packed(Color color);
 ImVec4 rgba(Color color);
+void draw_inset_frame(ImDrawList& draw, ImVec2 min, ImVec2 max);
 void apply(Appearance appearance);
 void apply_text_scale(int viewport_width);
 bool button(const char* label, const ImVec2& size = {});

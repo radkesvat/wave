@@ -1332,6 +1332,12 @@ test('scrolls stacked Server Status inside the desktop workspace and uses page s
         await waitForServerStatus(page);
         await page.waitForFunction(() => document.documentElement.classList.contains('classic-scrollbars'),
             undefined, { timeout });
+        await settleCanvas(page);
+        const divider = [61, 58, 67];
+        assert.deepEqual(await horizontalRuns(page, 58, 188, 1270, divider, 20), [],
+            'The Server Status pane has no visible outer border.');
+        assert.deepEqual(await horizontalRuns(page, 67, 188, 1270, divider, 20), [[208, 714], [744, 1250]],
+            'The CPU and Memory card outlines retain their positions and widths.');
 
         const canvas = page.locator('#canvas');
         const expectFullWidth = async ({ width, height }) => {
@@ -1398,6 +1404,14 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
         await page.goto(workspace.url);
         await openView(page, 'About');
         await status(page, /5 log entries\./);
+        await settleCanvas(page);
+        const divider = [61, 58, 67];
+        assert.deepEqual(await verticalRuns(page, 1150, 620, 790, divider), [[632, 633], [785, 786], [789, 790]],
+            'The Logs frame has one-pixel strokes and the same bottom inset as the charts.');
+        assert.deepEqual(await horizontalRuns(page, 632, 184, 1272, divider, 10), [[193, 1265]],
+            'The Logs frame has the same side inset as the charts.');
+        assert.deepEqual(await horizontalRuns(page, 785, 184, 1272, divider, 10), [[202, 1256]],
+            'The Logs frame rounds both bottom corners.');
         await page.mouse.move(1084, toolbarY + 6);
         await status(page, /Use spaces to require all terms, commas to match alternatives/);
         await page.mouse.move(0, 0);

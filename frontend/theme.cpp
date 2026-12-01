@@ -290,6 +290,12 @@ ImVec4 rgba(Color color)
     return ImGui::ColorConvertU32ToFloat4(packed(color));
 }
 
+void draw_inset_frame(ImDrawList& draw, ImVec2 min, ImVec2 max)
+{
+    draw.AddRectFilled(min, max, packed(Color::inset), pane_radius, ImDrawFlags_RoundCornersBottom);
+    draw.AddRect(min, max, packed(Color::divider), pane_radius, border_width, ImDrawFlags_RoundCornersBottom);
+}
+
 void apply(Appearance appearance)
 {
     const auto& palettes = appearance.high_contrast ? high_contrast_presets : presets;

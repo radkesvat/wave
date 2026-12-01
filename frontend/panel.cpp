@@ -116,11 +116,11 @@ float compact_work_height(const PanelState& state, bool stacked_status)
                           : narrow_work_height;
 }
 
-bool begin_pane(const char* name, ImVec2 size, Color surface, ImGuiWindowFlags flags = 0,
+bool begin_pane(const char* name, ImVec2 size, Color surface, Color border, ImGuiWindowFlags flags = 0,
                 ImGuiChildFlags child_flags = 0)
 {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(surface));
-    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
+    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(border));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius);
     const bool visible = ImGui::BeginChild(name, size, ImGuiChildFlags_Borders | child_flags, flags);
     ImGui::PopStyleVar();
@@ -631,7 +631,7 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
     const ImVec2 sidebar_origin{margin, layout.header_height + margin};
     ImGui::SetCursorScreenPos(sidebar_origin);
 
-    if (begin_pane("Navigation", {width, height}, Color::pane,
+    if (begin_pane("Navigation", {width, height}, Color::pane, Color::divider,
                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse,
                    ImGuiChildFlags_NavFlattened)) {
         ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
@@ -1029,14 +1029,16 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
         const auto view_flags = layout.narrow && stacked_status
                                     ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
                                     : 0;
-        if (begin_pane("View", {width, work_height}, Color::canvas, view_flags)) {
+        // Keep the child border geometry and hide the outline around the Server Status cards.
+        const auto view_border = state.page == PanelPage::server ? Color::transparent : Color::divider;
+        if (begin_pane("View", {width, work_height}, Color::canvas, view_border, view_flags)) {
             render_view(state, session, layout.narrow, stacked_status);
         }
         ImGui::EndChild();
         ImGui::PopID();
 
         ImGui::SetCursorScreenPos({layout.workspace.x, layout.workspace.y + work_height + margin});
-        if (begin_pane("Logs pane", {width, logs_height}, Color::pane)) {
+        if (begin_pane("Logs pane", {width, logs_height}, Color::pane, Color::divider)) {
             render_logs(state.logs, session, layout.narrow);
         }
         ImGui::EndChild();

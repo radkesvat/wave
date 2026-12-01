@@ -217,10 +217,7 @@ std::optional<PlotArea> draw_plot_grid(const StatusTicks& ticks, float left_gutt
     }
 
     auto& draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled(corner, end, packed(Color::inset), theme::pane_radius,
-                       ImDrawFlags_RoundCornersBottom);
-    draw.AddRect(corner, end, packed(Color::divider), theme::pane_radius, theme::border_width,
-                 ImDrawFlags_RoundCornersBottom);
+    theme::draw_inset_frame(draw, corner, end);
 
     const float left = corner.x + left_gutter;
     const float right = end.x - edge_padding;

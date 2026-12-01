@@ -199,11 +199,21 @@ void render_logs(LogsViewState& state, PreviewSession& session, bool narrow)
         return;
     }
 
+    const auto position = ImGui::GetCursorScreenPos();
+    const auto size = ImGui::GetContentRegionAvail();
+    const float side_gutter = style.WindowPadding.x - theme::inset_padding.x;
+    const float bottom_gutter = style.WindowPadding.y - theme::inset_padding.y;
+    const ImVec2 frame_min{position.x - side_gutter, position.y};
+    const ImVec2 frame_max{position.x + size.x + side_gutter, position.y + size.y + bottom_gutter};
+    if (size.x > 0 && size.y > 0 && ImGui::IsRectVisible(frame_min, frame_max)) {
+        theme::draw_inset_frame(*ImGui::GetWindowDrawList(), frame_min, frame_max);
+    }
+
     std::string copied;
     int visible = 0;
-    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
-    const bool entries_visible = ImGui::BeginChild("Log entries", {0, 0}, ImGuiChildFlags_Borders);
-    ImGui::PopStyleColor();
+    // Keep the text and scrollbar insets inside the painted frame.
+    const bool entries_visible =
+        ImGui::BeginChild("Log entries", {0, 0}, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoBackground);
     if (entries_visible) {
         ImGui::PushFont(nullptr, theme::secondary_font_size);
         const bool at_bottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2.0f;

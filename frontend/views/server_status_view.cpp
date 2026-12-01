@@ -19,7 +19,6 @@ using theme::packed;
 
 constexpr float gutter = 12;
 constexpr ImVec2 card_padding{10, 8};
-constexpr ImVec2 chart_padding{5, 4};
 constexpr float minimum_plot_height = 134;
 constexpr char unavailable[] = "Unavailable";
 constexpr float update_dot_radius = 4.0f;
@@ -283,7 +282,7 @@ bool begin_card(const char* title, ImVec2 pos, ImVec2 size, std::string_view hel
 void chart_card(const char* title, ImVec2 pos, ImVec2 size, const StatusTicks& ticks, float left_gutter,
                 StatusScale scale, std::initializer_list<StatusSeries> series, std::string_view help = {})
 {
-    if (begin_card(title, pos, size, help, chart_padding)) {
+    if (begin_card(title, pos, size, help, theme::inset_padding)) {
         render_status_plot(ticks, left_gutter, scale,
                            std::max(minimum_plot_height, ImGui::GetContentRegionAvail().y), series);
     }
@@ -314,7 +313,7 @@ void timeline_chart_card(const char* title, ImVec2 pos, ImVec2 size, const Statu
                          HostMetricsHistoryState& history, MetricsChart chart, PreviewSession& session,
                          std::initializer_list<TimelineSeries> series, std::string_view help = {})
 {
-    if (begin_card(title, pos, size, help, chart_padding, true)) {
+    if (begin_card(title, pos, size, help, theme::inset_padding, true)) {
         const auto plot = ImGui::GetCursorScreenPos();
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{6, 2});
         const float menu_width =
@@ -412,7 +411,7 @@ float render_server_status(const Json& server, PanelControlsState& controls, Hos
     const auto info = server_information(server, samples);
     const InformationLayout information(info, information_body);
     const float card_frame_height = title_band_height() + 2 * card_padding.y;
-    const float chart_minimum_height = title_band_height() + 2 * chart_padding.y + minimum_plot_height;
+    const float chart_minimum_height = title_band_height() + 2 * theme::inset_padding.y + minimum_plot_height;
     float cpu_height = chart_minimum_height;
     float memory_height = chart_minimum_height;
     float traffic_height = chart_minimum_height;
