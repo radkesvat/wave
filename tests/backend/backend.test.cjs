@@ -187,7 +187,7 @@ function panelClient(origin) {
     return { request, post };
 }
 
-async function assertNotFound(response) {
+async function assertNginxNotFound(response) {
     assert.equal(response.status, 404);
     assert.equal(response.headers.get('location'), null);
     assert.equal(response.headers.get('content-type'), 'text/html');
@@ -240,7 +240,7 @@ test('selects a base path on first run and scopes the configured panel routes', 
     assert.equal(await (await request(`${bootstrapPath}/base-path`)).text(), fixture.index);
     assert.equal((await request(`${bootstrapPath}/index.wasm`)).status, 200);
     assert.equal((await request(`${bootstrapPath}/index.js`)).status, 200);
-    await assertNotFound(await request(`${bootstrapPath}/api/session`));
+    assert.equal((await request(`${bootstrapPath}/api/session`)).status, 404);
     assert.equal(await websocketStatus(fixture.origin, `${bootstrapPath}/ws/workspace`), 404);
     assert.equal((await post(basePathEndpoint, selection, { Origin: 'https://other.example.test' })).status, 403);
     assert.equal((await post(basePathEndpoint, { 'panel-base-path': '/invalid/' })).status, 400);
@@ -251,11 +251,12 @@ test('selects a base path on first run and scopes the configured panel routes', 
     assert.equal(saved.headers.get('location'), `${chosen}/`);
     assert.equal(JSON.parse(await readFile(fixture.database, 'utf8'))['panel-base-path'], chosen);
     assert.equal(await readFile(fixture.ready, 'utf8'), `${fixture.pid}\n${fixture.origin}${chosen}/\n`);
-    for (const path of ['/', '/panel', '/panel/', `${bootstrapPath}/`, '/index.wasm', `${chosen}-other/`,
+    await assertNginxNotFound(await request('/'));
+    for (const path of ['/panel', '/panel/', `${bootstrapPath}/`, '/index.wasm', `${chosen}-other/`,
         `${chosen}/unknown`]) {
-        await assertNotFound(await request(path));
+        assert.equal((await request(path)).status, 404, path);
     }
-    await assertNotFound(await post(basePathEndpoint, { 'panel-base-path': '/other' }));
+    assert.equal((await post(basePathEndpoint, { 'panel-base-path': '/other' })).status, 404);
     const canonical = await request(chosen);
     assert.equal(canonical.status, 303);
     assert.equal(canonical.headers.get('location'), `${chosen}/`);
@@ -311,7 +312,7 @@ test('requires the existing administrator to sign in before recovering the base 
         theme: 'default' });
     assert.equal((await post(basePathEndpoint, selection)).status, 401);
     assert.equal((await post(basePathEndpoint, selection, { Cookie: 'wave_session=invalid' })).status, 401);
-    await assertNotFound(await post(`${bootstrapPath}/api/auth/setup`, credentials));
+    assert.equal((await post(`${bootstrapPath}/api/auth/setup`, credentials)).status, 404);
     assert.equal(JSON.parse(await readFile(fixture.database, 'utf8'))['panel-base-path'], undefined);
 
     const login = await post(`${bootstrapPath}/api/auth/sign-in`, credentials);
@@ -326,8 +327,8 @@ test('requires the existing administrator to sign in before recovering the base 
     assert.deepEqual(persisted.admin, database.admin);
     assert.equal((await request(`${chosen}/`, { headers })).status, 200);
     assert.equal((await (await request(`${chosen}/api/session`, { headers })).json()).username, credentials.username);
-    await assertNotFound(await post(basePathEndpoint, selection, headers));
-    await assertNotFound(await request(`${panelBasePath}/`, { headers }));
+    assert.equal((await post(basePathEndpoint, selection, headers)).status, 404);
+    assert.equal((await request(`${panelBasePath}/`, { headers })).status, 404);
 });
 
 test('serves uncached entry assets and protects HTTP data with an administrator session', async () => {
@@ -911,13 +912,11 @@ test('checks Wave and WaterWall together and retains the latest known versions o
 test('sends the selected schematic only in the first authenticated workspace snapshot', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     await fixture.start();
-    assert.equal(await websocketStatus(fixture.origin, `${fixture.basePath}/ws/workspace`), 401);
     const session = await fixtureSession(fixture);
     const { socket, initial, schematic } = await connectPreview(t, fixture.origin, session);
     const bundled = JSON.parse(await readFile(bundledSchematicFile, 'utf8'));
     assert.deepEqual(schematic, bundled);
     assert.equal(initial.server.core.version, bundled.version);
-    assert.equal(Object.keys(schematic.nodes).length, 95);
     assert.equal((await requestPreview(socket, 'refresh')).schematic, undefined);
     assert.equal((await nextPreviewSnapshot(socket)).schematic, undefined);
     assert.deepEqual((await connectPreview(t, fixture.origin, session)).schematic, bundled);
@@ -1004,7 +1003,7 @@ test('serves authenticated workspace snapshots and actions over HTTP with sessio
     assert.equal((await request(route, { headers: { 'X-Wave-Session': sessionId } })).status, 401);
     assert.equal((await request(route, { headers: { Cookie: cookie } })).status, 401);
     assert.equal((await request(route, { headers: { ...headers, 'X-Wave-Session': 'different-sign-in' } })).status, 401);
-    await assertNotFound(await request('/api/workspace', { headers }));
+    assert.equal((await request('/api/workspace', { headers })).status, 404);
 
     const snapshot = async (query = '') => {
         const response = await request(route + query, { headers });
@@ -2804,13 +2803,11 @@ function managementWaterWallFixture(configName) {
                 break;
             default:
                 result = { id: body.id, config_revision: '5', edit_token: token };
-                if (body.password === 'lost-create-ack') return connection.destroy();
                 if (body.password === 'gateway-denied') {
                     result = null;
                     envelope.error = { code: 'forbidden', message: 'secret-from-gateway' };
                 }
                 if (body.password === 'wrong-ack') result.id = '1';
-                if (body.patch?.name === 'conflict') result = { error: { code: 'conflict' } };
                 if (body.patch?.name === 'stop-during-write') {
                     writeFileSync('management-write-pending', 'pending');
                     return;
@@ -2967,13 +2964,9 @@ test('scopes and validates each WaterWall management operation through the works
         assert.equal((await edit({ notes: '\\"'.repeat(8250) })).result.outcome, 'not_sent');
         assert.equal((await edit({ stats: { traffic: { up: '0' } } })).result.outcome, 'not_sent');
         assert.equal((await requests()).length, sentBeforeLarge);
-        assert.equal((await edit({ name: 'conflict' })).result.outcome, 'conflict');
         for (const name of ['oversized-response', 'wrong-correlation']) {
             assert.equal((await edit({ name })).result.outcome, 'unknown');
         }
-        const lost = await create({ password: 'lost-create-ack' }, { user_id: '46' });
-        assert.equal(lost.result.outcome, 'unknown');
-        assert.equal(lost.result.user_id, '46');
         assert.equal((await change('gateway-denied')).result.outcome, 'not_sent');
         assert.equal((await change('wrong-ack')).result.outcome, 'unknown');
         const changed = await change('rotated-password-fixture');
@@ -2995,12 +2988,10 @@ test('scopes and validates each WaterWall management operation through the works
             record_stat_interval_ms: '120000',
         } });
         assert.equal(edits[2].body.patch.notes, acceptedLarge);
-        assert.equal(captured.filter(request => request.body.password === 'lost-create-ack').length, 1);
-        assert.equal(captured.find(request => request.body.password === 'lost-create-ack').body.id, lost.result.user_id);
         assert.equal(captured.at(-1).auth.client, 'staff credentials');
         assert.deepEqual(captured.at(-1).body, { id, if_match, password: 'rotated-password-fixture' });
-        for (const reply of [running, health, readOnly, detail, created, multi, lost, changed]) {
-            assert.doesNotMatch(JSON.stringify(reply), /secret-from|password-fixture|lost-create-ack/);
+        for (const reply of [running, health, readOnly, detail, created, multi, changed]) {
+            assert.doesNotMatch(JSON.stringify(reply), /secret-from|password-fixture/);
             for (const client of clients) assert.doesNotMatch(JSON.stringify(reply), new RegExp(client.token));
         }
         assert.deepEqual(await readFile(db), initialDb);

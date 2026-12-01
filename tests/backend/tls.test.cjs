@@ -35,7 +35,7 @@ async function rejectStartup(command, message, privateValues = []) {
     });
 }
 
-test('checks TLS without a site and follows renewed PEM symlinks', async t => {
+test('checks TLS without a site, follows renewed PEM symlinks, and rejects combining check modes', async t => {
     const { cwd, pair, config, execute } = await deployment(t);
     const chainPath = join(cwd, 'live chain.pem');
     const keyPath = join(cwd, 'live key.pem');
@@ -57,17 +57,8 @@ test('checks TLS without a site and follows renewed PEM symlinks', async t => {
     }
     assert.match((await check()).stdout, /TLS configuration is valid/);
     assert.equal(await readFile(config, 'utf8'), contents);
-});
-
-test('checks TLS and schematics independently and rejects combining the modes', async t => {
-    const { execute, writeConfig } = await deployment(t);
-    await writeConfig();
-    const tls = ['--check-tls'];
-    const schematic = ['--check-schematic', bundledSchematicFile];
-    assert.match((await execute(...tls)).stdout, /TLS configuration is valid/);
-    assert.match((await execute(...schematic)).stdout, /WaterWall schematic is valid/);
-    await rejectStartup(execute(...tls, ...schematic), /Usage: wave-backend/);
-    await rejectStartup(execute(...schematic, ...tls), /Usage: wave-backend/);
+    await rejectStartup(execute('--check-tls', '--check-schematic', bundledSchematicFile),
+        /Choose either --check-tls or --check-schematic/);
 });
 
 test('rejects incomplete TLS settings and unsafe certificates before binding', async t => {

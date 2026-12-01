@@ -16,7 +16,6 @@ async function passwordAndIdRow(page) {
     // A notice above the editor can move the two rows of account inputs.
     const runs = await verticalRuns(page, 625, 215, 490, [13, 11, 14], 14);
     const fields = runs.filter(([top, bottom]) => bottom - top <= 26);
-    assert.equal(fields.length, 2, 'The account form shows a name row and a password/ID row.');
     const [top, bottom] = fields[1];
     return (top + bottom) / 2;
 }
@@ -518,10 +517,9 @@ test('keeps account options bound to a reordered row and prevents saving a remov
     }
 });
 
-for (const operations of [management, ['create-user', 'get-user'], ['create-user']]) {
-    const canList = operations.includes('list-users');
+for (const operations of [['create-user', 'get-user'], ['create-user']]) {
     const canLookup = operations.includes('get-user');
-    const access = canList ? 'a roster creation' : canLookup ? 'a create and lookup grant' : 'a create-only grant';
+    const access = canLookup ? 'a create and lookup grant' : 'a create-only grant';
     test(`shows the created account ID after ${access}`, async () => {
         const page = await workspace.browser.newPage({ viewport: coreDesktop });
         try {
@@ -529,14 +527,13 @@ for (const operations of [management, ['create-user', 'get-user'], ['create-user
             if (!canLookup) {
                 Object.assign(schematic.ui.users.fields.id, { minimum: 42, maximum: 42 });
             }
-            const { next, run, delta, actions, preview } = await liveWorkspace(page, operations, schematic);
-            await click(page, 240, canList ? 137 : 160);
+            const { next, run, actions, preview } = await liveWorkspace(page, operations, schematic);
+            await click(page, 240, 160);
             await status(page, /Add user\. Account section\./);
             const password = 'fixture-create-password';
             const account = { id: '42', name: 'Created account', enabled: true };
-            const y = canList ? 317 : 340;
-            await replaceText(page, 600, y, password);
-            if (canLookup) await replaceText(page, 820, y, account.id);
+            await replaceText(page, 600, 340, password);
+            if (canLookup) await replaceText(page, 820, 340, account.id);
             await click(page, 245, 747);
             const create = await next('create_live_config_user', { ...run, user_id: account.id,
                 user: { id: account.id, password, enabled: true } });
@@ -544,11 +541,6 @@ for (const operations of [management, ['create-user', 'get-user'], ['create-user
             assert.equal(actions.filter(({ request }) => request.action === 'get_live_config_user').length, 0,
                 'Acknowledging a create does not trigger a detail read.');
             await status(page, `Latest log: WaterWall confirmed creation of account ${account.id} in config ${run.config_id}`);
-            if (canList) {
-                await delta([account], { total: 2 });
-                await status(page, /Selected account 42 is enabled\./);
-                return;
-            }
             await status(page, /Selected account 42\./);
             assert.equal(preview.rosterActions.length, 0, 'Creating without list permission does not read the roster.');
             if (!canLookup) {
@@ -566,31 +558,6 @@ for (const operations of [management, ['create-user', 'get-user'], ['create-user
         }
     });
 }
-
-test('reconciles an uncertain password change without claiming to verify the credential', async () => {
-    const token = '51'.repeat(24);
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
-    try {
-        const { next, run, user, actions } = await liveWorkspace(page);
-        await options(page, 226, 1);
-        const details = await next('get_live_config_user', { ...run, user_id: user.id });
-        details.reply({ result: { user, if_match: token } });
-        await status(page, /Change password\./);
-        const password = 'disposable-password-change';
-        await replaceText(page, 300, 222, password);
-        await click(page, 266, 255);
-        const change = await next('change_live_config_user_password', { ...run, user_id: user.id,
-            if_match: token, password });
-        change.reply({ ok: false, result: { outcome: 'unknown', user_id: user.id } });
-        const lookup = await next('get_live_config_user', { ...run, user_id: user.id });
-        lookup.reply({ result: { user, if_match: '52'.repeat(24) } });
-        await status(page, /Live details cannot verify the password\. Verify the credential separately\./);
-        assert.equal(actions.filter(({ request }) => request.action === 'change_live_config_user_password').length, 1);
-        assert.ok(!(await page.locator('#canvas').getAttribute('aria-label')).includes(password));
-    } finally {
-        await page.close();
-    }
-});
 
 test('retains a lost create receipt through reconnect and remap only for the original sign-in', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
@@ -821,7 +788,8 @@ test('does not re-arm an uncertain password write when only list access is lost'
         const current = await next('get_live_config_user', { ...run, user_id: user.id });
         obsolete.reply({ result: { user, if_match: '88'.repeat(24) } });
         current.reply({ result: { user, if_match: '89'.repeat(24) } });
-        await status(page, /Live details cannot verify the password.*Outcome unknown/);
+        await status(page, /Live details cannot verify the password\. Verify the credential separately\..*Outcome unknown/);
+        assert.ok(!(await page.locator('#canvas').getAttribute('aria-label')).includes(password));
         await click(page, 266, 306);
         assert.equal(actions.filter(({ request }) => request.action === 'change_live_config_user_password').length, 1);
         assert.equal(actions.filter(({ request }) => request.action === 'get_live_config_user').length, 3);

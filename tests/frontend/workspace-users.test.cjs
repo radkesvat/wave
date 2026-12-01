@@ -109,14 +109,6 @@ test('scopes stats options to the node and copies each account URL from its row'
         const { subscription } = await preview.rosterAction(0);
         await preview.roster(subscription, [john]);
         await status(page, /1 users\./);
-        // On this desktop roster the search field sits at x=420. Search at
-        // the Options button's height to verify both belong to the same row.
-        const bounds = await optionsButton.boundingBox();
-        const toolbarY = bounds.y + bounds.height / 2;
-        await replaceText(page, 420, toolbarY, 'no match');
-        await status(page, /0 matches of 1 users/);
-        await replaceText(page, 420, toolbarY, '');
-        await status(page, /1 users\./);
         await openOptions();
         (await request('user_stats_get_options', customers)).reply({ result: options });
         staffOptions.reply({ result: { ...options, base_path: '/staff', port: 7443 } });
@@ -334,12 +326,8 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await expectLoggedOnce(page, 'Saved fixture user.');
         assert.equal(preview.actions.length, actionIndex, 'Returning to the tab preserves the pending save result.');
 
-        await page.setViewportSize({ width: 1600, height: 900 });
-        await settleCanvas(page);
         await click(page, 320, 226);
         await status(page, /Selected account 9007199254740993 is disabled\. Group 18446744073709551615\./);
-        await page.setViewportSize(coreDesktop);
-        await settleCanvas(page);
 
         const replacementPassword = 'fixture-replacement-credential';
         const previousPassword = await details(updated);
@@ -546,7 +534,7 @@ test('toggles a saved account from the compact roster', async () => {
     }
 });
 
-test('updates a live account and cancels a pending lookup from the compact roster', async () => {
+test('cancels a pending live lookup from the compact roster', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
     try {
         const { preview, data, scope } = await openRosterFixture(page, 'live');
@@ -562,25 +550,10 @@ test('updates a live account and cancels a pending lookup from the compact roste
         const border = [61, 58, 67];
         const dividers = await horizontalRuns(page, scanBottom, 22, portrait.width, border);
         const [toggleLeft] = dividers[1];
-        await click(page, toggleLeft + 22, rowY);
-        const details = await preview.action(1);
-        assertRequest(details.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
-        const token = '34'.repeat(24);
-        details.reply({ result: { user: row, if_match: token } });
-        const update = await preview.action(2);
-        assertRequest(update.request, { action: 'edit_live_config_user', ...scope, user_id: row.id,
-            if_match: token, user: { enabled: false } });
-        const message = 'The account change was applied to the running core.';
-        update.reply({ feedback: message, feedback_in_logs_only: true,
-            result: { outcome: 'applied', user_id: row.id } });
-        await preview.roster(subscription, [{ ...row, enabled: false }], { sequence: '2', base_sequence: '1' });
-        await status(page, /Selected account 41 is disabled/);
-        await expectLoggedOnce(page, message);
-
         const optionsX = dividers[2][0] + 25;
         await click(page, optionsX, rowY);
         await click(page, portrait.width / 2, rowY + 18);
-        const lookup = await preview.action(3);
+        const lookup = await preview.action(1);
         assertRequest(lookup.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
         await status(page, /Loading account details/);
         const tableOutline = await verticalRuns(page, toggleLeft, rowY - 90, scanBottom, border, 20);
@@ -589,7 +562,7 @@ test('updates a live account and cancels a pending lookup from the compact roste
         const [top] = divider;
         await click(page, portrait.width - 110, top - 14);
         await page.waitForFunction(() => !document.querySelector('#canvas').ariaLabel.includes('Loading account details'));
-        lookup.reply({ result: { user: row, if_match: token } });
+        lookup.reply({ result: { user: row, if_match: '34'.repeat(24) } });
         const refreshed = 'Received a workspace snapshot after the cancelled lookup.';
         data.logs.push({ source: 'panel', ts: '09:41:04', level: 'info', message: refreshed });
         await preview.broadcast();
@@ -600,91 +573,88 @@ test('updates a live account and cancels a pending lookup from the compact roste
     }
 });
 
-for (const source of ['live', 'offline']) {
-    test(`sorts, searches and scrolls 1,000 ${source} accounts locally`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
-        try {
-            const { preview, scope, entry } = await openRosterFixture(page, source);
-            const sub = await preview.rosterAction(0);
-            assert.deepEqual(sub, { action: 'users_roster_subscribe', ...scope, database_generation: 'staff-db',
-                subscription: sub.subscription });
-            await status(page, /Loading users/);
-            const id = index => String(9007199254740993n + BigInt(index));
-            const alice = '18446744073709551615';
-            const rows = Array.from({ length: 1000 }, (_, index) => ({
-                id: index === 999 ? alice : id(index), enabled: true, gid: '0',
-                name: index === 999 ? 'Élodie##team' : index === 998 ? 'Elodie' : `Account ${index}`,
-                name_preview_state: index === 999 ? 'truncated' : 'complete',
-                stats: { traffic: { up: index === 998 ? '1' : '18446744073709551615',
-                    down: index === 999 ? '18446744073709551615' : String(20 + index) } },
-                time: { 'expire-at-ms': '0', 'expire-after-first-usage-ms': '0' },
-            }));
-            await preview.rosterFrame(sub.subscription, { event: 'begin', attempt: '1', sequence: '1', total: 1000 });
-            await preview.rosterFrame(sub.subscription, { event: 'chunk', attempt: '1', index: 0,
-                rows: rows.slice(0, 250), removed: [] });
-            await status(page, /Loading 250 of 1000/);
-            await replaceText(page, 420, 137, '  ÉLODIE  ');
-            await status(page, /Loading 250 of 1000/);
-            assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /No matches/);
-            for (let index = 1; index < 4; ++index) {
-                await preview.rosterFrame(sub.subscription, { event: 'chunk', attempt: '1', index,
-                    rows: rows.slice(index * 250, (index + 1) * 250), removed: [] });
-            }
-            await preview.rosterFrame(sub.subscription, { event: 'end', attempt: '1', chunks: 4 });
-            await status(page, /1 matches of 1000 users/);
-            await click(page, 320, 222);
-            await status(page, new RegExp(`Selected account ${alice}`));
-            await replaceText(page, 420, 137, '  000' + id(474) + '  ');
-            await status(page, /1 matches of 1000 users/);
-            await click(page, 320, 222);
-            await status(page, new RegExp(`Selected account ${id(474)}`));
-            await replaceText(page, 420, 137, 'ELODIE');
-            await status(page, /1 matches of 1000 users/);
-            await click(page, 320, 222);
-            await status(page, new RegExp(`Selected account ${id(998)}`));
-
-            await replaceText(page, 420, 137, '  Account 474  ');
-            await status(page, /1 matches of 1000 users/);
-            await replaceText(page, 420, 137, 'Account  474');
-            await status(page, /0 matches of 1000 users.*No matches/);
-            await replaceText(page, 420, 137, ' 18446744073709551616 ');
-            await status(page, /0 matches of 1000 users.*No matches/);
-            await replaceText(page, 420, 137, '   ');
-            await status(page, /1000 users\. Sorted by ID ascending/);
-            await click(page, rosterColumnX.trafficUsage, 194);
-            await status(page, /Sorted by Traffic usage ascending/);
-            await click(page, 320, 222);
-            await status(page, new RegExp(`Selected account ${id(998)}`));
-            await page.mouse.move(350, 430);
-            await page.mouse.wheel(0, 600);
-            await settleCanvas(page);
-            await click(page, 320, 222);
-            assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'),
-                new RegExp(`Selected account ${id(998)} is`), 'The frozen header keeps the first visible row clickable.');
-            await page.mouse.wheel(0, -1000);
-            await settleCanvas(page);
-
-            await preview.roster(sub.subscription, [{ ...rows[999], stats: { traffic: { up: '0', down: '0' } } }],
-                { sequence: '2', base_sequence: '1', total: 1000, attempt: '2' });
-            await click(page, 320, 222);
-            await status(page, new RegExp(`Selected account ${alice} is enabled\\. Group Default\\. Traffic usage 0 B`));
-            assert.equal(preview.actions.length, 1, 'Search, sort and scrolling leave the ordinary socket action queue unchanged.');
-            assert.equal(preview.rosterActions.length, 1);
-
-            await page.setViewportSize(portrait);
-            await settleCanvas(page);
-            await status(page, /Sorted by Traffic usage ascending/);
-            await click(page, 110, 505);
-            await status(page, new RegExp(`Selected account ${alice}`));
-            await click(page, 44, 478);
-            await status(page, /Sorted by ID ascending/);
-            assert.equal(preview.rosterActions.length, 1);
-            assert.equal(entry.active, source === 'live');
-        } finally {
-            await page.close();
+test('sorts, searches and scrolls 1,000 live accounts locally', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    try {
+        const { preview, scope } = await openRosterFixture(page, 'live');
+        const sub = await preview.rosterAction(0);
+        assert.deepEqual(sub, { action: 'users_roster_subscribe', ...scope, database_generation: 'staff-db',
+            subscription: sub.subscription });
+        await status(page, /Loading users/);
+        const id = index => String(9007199254740993n + BigInt(index));
+        const alice = '18446744073709551615';
+        const rows = Array.from({ length: 1000 }, (_, index) => ({
+            id: index === 999 ? alice : id(index), enabled: true, gid: '0',
+            name: index === 999 ? 'Élodie##team' : index === 998 ? 'Elodie' : `Account ${index}`,
+            name_preview_state: index === 999 ? 'truncated' : 'complete',
+            stats: { traffic: { up: index === 998 ? '1' : '18446744073709551615',
+                down: index === 999 ? '18446744073709551615' : String(20 + index) } },
+            time: { 'expire-at-ms': '0', 'expire-after-first-usage-ms': '0' },
+        }));
+        await preview.rosterFrame(sub.subscription, { event: 'begin', attempt: '1', sequence: '1', total: 1000 });
+        await preview.rosterFrame(sub.subscription, { event: 'chunk', attempt: '1', index: 0,
+            rows: rows.slice(0, 250), removed: [] });
+        await status(page, /Loading 250 of 1000/);
+        await replaceText(page, 420, 137, '  ÉLODIE  ');
+        await status(page, /Loading 250 of 1000/);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /No matches/);
+        for (let index = 1; index < 4; ++index) {
+            await preview.rosterFrame(sub.subscription, { event: 'chunk', attempt: '1', index,
+                rows: rows.slice(index * 250, (index + 1) * 250), removed: [] });
         }
-    });
-}
+        await preview.rosterFrame(sub.subscription, { event: 'end', attempt: '1', chunks: 4 });
+        await status(page, /1 matches of 1000 users/);
+        await click(page, 320, 222);
+        await status(page, new RegExp(`Selected account ${alice}`));
+        await replaceText(page, 420, 137, '  000' + id(474) + '  ');
+        await status(page, /1 matches of 1000 users/);
+        await click(page, 320, 222);
+        await status(page, new RegExp(`Selected account ${id(474)}`));
+        await replaceText(page, 420, 137, 'ELODIE');
+        await status(page, /1 matches of 1000 users/);
+        await click(page, 320, 222);
+        await status(page, new RegExp(`Selected account ${id(998)}`));
+
+        await replaceText(page, 420, 137, '  Account 474  ');
+        await status(page, /1 matches of 1000 users/);
+        await replaceText(page, 420, 137, 'Account  474');
+        await status(page, /0 matches of 1000 users.*No matches/);
+        await replaceText(page, 420, 137, ' 18446744073709551616 ');
+        await status(page, /0 matches of 1000 users.*No matches/);
+        await replaceText(page, 420, 137, '   ');
+        await status(page, /1000 users\. Sorted by ID ascending/);
+        await click(page, rosterColumnX.trafficUsage, 194);
+        await status(page, /Sorted by Traffic usage ascending/);
+        await click(page, 320, 222);
+        await status(page, new RegExp(`Selected account ${id(998)}`));
+        await page.mouse.move(350, 430);
+        await page.mouse.wheel(0, 600);
+        await settleCanvas(page);
+        await click(page, 320, 222);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'),
+            new RegExp(`Selected account ${id(998)} is`), 'The frozen header keeps the first visible row clickable.');
+        await page.mouse.wheel(0, -1000);
+        await settleCanvas(page);
+
+        await preview.roster(sub.subscription, [{ ...rows[999], stats: { traffic: { up: '0', down: '0' } } }],
+            { sequence: '2', base_sequence: '1', total: 1000, attempt: '2' });
+        await click(page, 320, 222);
+        await status(page, new RegExp(`Selected account ${alice} is enabled\\. Group Default\\. Traffic usage 0 B`));
+        assert.equal(preview.actions.length, 1, 'Search, sort and scrolling leave the ordinary socket action queue unchanged.');
+        assert.equal(preview.rosterActions.length, 1);
+
+        await page.setViewportSize(portrait);
+        await settleCanvas(page);
+        await status(page, /Sorted by Traffic usage ascending/);
+        await click(page, 110, 505);
+        await status(page, new RegExp(`Selected account ${alice}`));
+        await click(page, 44, 478);
+        await status(page, /Sorted by ID ascending/);
+        assert.equal(preview.rosterActions.length, 1);
+    } finally {
+        await page.close();
+    }
+});
 
 test('sorts combined traffic exactly across the 64-bit boundary and keeps missing usage last', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });

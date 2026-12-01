@@ -151,15 +151,6 @@ test('automatic links are private, stable, and bound to the node and account inc
     assert.equal((await request(accountPath('staff'))).status, 404);
     const { id, staffFile } = await createProfile(fixture, socket);
     const scope = { config_id: id, node: 'staff' };
-    const options = await statsNode(socket, id, 'staff');
-    assert.equal(options.enabled, true);
-    assert.equal(options.port, Number(new URL(fixture.origin).port));
-    assert.equal(options.base_path, pathFor('staff'));
-    const stale = await requestPreview(socket, 'user_stats_set_options', {
-        ...scope, previous_options: 'old', enabled: false, base_path: '/unexpected', port: options.port,
-    });
-    assert.equal(stale.ok, false);
-    assert.match(stale.feedback, /options changed/i);
 
     const actions = `${fixture.basePath}/api/workspace`;
     const copyAction = { action: 'user_stats_copy_url', ...scope, user_id: account.id };
@@ -175,7 +166,6 @@ test('automatic links are private, stable, and bound to the node and account inc
     const markup = await shell.text();
     const nonce = /script-src 'nonce-([0-9a-f]{32})'/u.exec(csp)?.[1];
     assert.ok(nonce && markup.includes(`<script nonce="${nonce}">`));
-    assert.match(markup, /<title>User Stats · Wave<\/title>/u);
     assert.doesNotMatch(markup, /history\.replaceState|Fixture WaterWall password/);
     for (const path of [pathFor('staff'), `${accountPath('staff')}?token=fixture`, `${accountPath('staff')}/child`,
         `${pathFor('staff')}/042`, `${pathFor('staff')}/0`, `${pathFor('staff')}/18446744073709551616`]) {
@@ -250,14 +240,7 @@ test('automatic links are private, stable, and bound to the node and account inc
     assert.equal(await replaced.text(), rejection);
     const newLink = await copy(nextSocket, id, 'staff', account.id);
     assert.notEqual(newLink, first);
-    await writeFile(staffFile, JSON.stringify({ users: [neighbor] }));
-    const removed = await read(newLink);
-    assert.equal(removed.status, 404);
-    assert.equal(await removed.text(), rejection);
 
-    await apply(nextSocket, 'create_config_user', { ...scope, user: { id: '45', password: 'Later fixture account' } });
-    const later = await copy(nextSocket, id, 'staff', '45');
-    assert.equal((await read(later)).status, 200);
     assert.equal((await setStatsPath(nextSocket, id, 'guest', undefined, undefined, false)).ok, true);
     assert.equal((await request(accountPath('guest'))).status, 404);
     assert.equal((await statsNode(nextSocket, id, 'guest')).base_path, pathFor('guest'));

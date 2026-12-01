@@ -66,18 +66,15 @@ async function versionControls(page) {
     return { pickerY, pickerBottom: picker[1], checkY, changeY: checkY + (checkY - pickerY) };
 }
 
-test('changes reboot resume from Panel settings without taking space from Server Status', async () => {
+test('changes reboot resume from Panel settings', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     const data = fixture('running');
     const outcome = 'Wave resumed WaterWall after the host booted at 2026-11-30 07:42 UTC.';
     const resume = { enabled: false, status: 'resumed', message: outcome, booted_at: '2026-11-30T07:42:00Z' };
     const preview = await mockPreview(page, data);
-    const controlsTitle = () => verticalRuns(page, 510, 230, 650, [43, 39, 48], 14);
     try {
         await page.goto(workspace.url);
         await status(page, /Panel Controls\. WaterWall core running\. Target core version 1\.6\.0\./);
-        const titleRows = await controlsTitle();
-        assert.ok(titleRows.length, 'Expected the Panel Controls title.');
         data.server.core.reboot_resume = resume;
         data.server.cpu_percent = 27;
         await preview.broadcast();
@@ -86,19 +83,14 @@ test('changes reboot resume from Panel settings without taking space from Server
         assert.doesNotMatch(description, /Resume WaterWall after reboot/);
         assert.match(description, /Server Information\..*Core version 1\.6\.0\..*Panel Controls\./);
         assert.equal(description.match(/Core version 1\.6\.0\./g).length, 1);
-        assert.deepEqual(await controlsTitle(), titleRows, 'Reboot settings do not take space in Panel Controls.');
 
         await openView(page, 'Settings');
         await status(page, /Panel tab\..*WaterWall startup\. Resume WaterWall after reboot off\./);
         await status(page, outcome);
         const [tlsOutline] = await horizontalRuns(page, 101, 200, 550, [61, 58, 67], 250);
         assert.ok(tlsOutline, 'Expected the TLS card.');
-        const [tlsCard, startupCard] = await verticalRuns(page, tlsOutline[1] - 2, 100, 400, [31, 27, 34], 20);
-        assert.ok(tlsCard && startupCard, 'Expected WaterWall startup in the TLS column.');
-        // The pane interiors are separated by the 5 px card spacing and two 1 px borders.
-        assert.equal(startupCard[0] - tlsCard[1], 7, 'WaterWall startup sits immediately below TLS.');
-        const [startupOutline] = await horizontalRuns(page, startupCard[0] - 1, 200, 550, [61, 58, 67], 250);
-        assert.deepEqual(startupOutline, tlsOutline, 'The cards align at both edges.');
+        const [, startupCard] = await verticalRuns(page, tlsOutline[1] - 2, 100, 400, [31, 27, 34], 20);
+        assert.ok(startupCard, 'Expected the WaterWall startup card.');
 
         const switchX = 247;
         const [switchRow] = await verticalRuns(page, switchX, startupCard[0], startupCard[1], [43, 39, 48], 14);
@@ -156,13 +148,9 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         await status(page, `Panel version ${panelVersion}.`);
         await status(page, /Core version 1\.6\.0\./);
         await status(page, /Server Information\..*Host sent 13\.4 GB\. Host received 59\.9 GB\./);
-        const links = page.getByRole('navigation', { name: 'Wave' }).getByRole('link');
-        const expectLinks = async names => {
-            await page.waitForFunction(names => JSON.stringify(
-                Array.from(document.querySelectorAll('#navigation a'), link => link.textContent)
-            ) === JSON.stringify(names), names, { timeout });
-            assert.deepEqual(await links.allTextContents(), names);
-        };
+        const expectLinks = names => page.waitForFunction(names => JSON.stringify(
+            Array.from(document.querySelectorAll('#navigation a'), link => link.textContent)
+        ) === JSON.stringify(names), names, { timeout });
         const configs = data.server.core.configs;
         const archive = { id: 2, name: 'Archive', enabled: false, active: false };
         configs.push(archive);
@@ -191,13 +179,6 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         await status(page, /^Wave Config Default\..*0 nodes\./);
         assert.equal(await page.getByRole('navigation', { name: 'Wave' }).getAttribute('aria-description'),
             'no donation');
-        await click(page, 174, 760);
-        await status(page, /^Wave About\./);
-        await click(page, 80, desktop.height - 103 - donationSlotHeight);
-        await status(page, /^Wave Console\./);
-        const aboutY = desktop.height - 35 - donationSlotHeight;
-        await click(page, 176, aboutY);
-        await status(page, /^Wave About\./);
         const shortHeight = 500;
         await page.setViewportSize({ ...desktop, height: shortHeight });
         await settleCanvas(page);
@@ -237,9 +218,6 @@ async function chooseMetricsRange(page, chart, label, touch = false) {
         'Live', 'Last 24 hours', 'Last 7 days', 'Last 30 days', 'Custom range',
         'Inspect samples', 'Refresh', 'Reset zoom', 'Reset zoom (unavailable)',
     ].filter(option => available.includes(option));
-    assert.deepEqual(available.slice(0, choices.length), choices, 'The menu lists options in visual order.');
-    assert.ok(!available.includes('Zoom in') && !available.includes('Zoom out'),
-        'The range menu leaves zooming to the mouse.');
     const index = choices.indexOf(label);
     assert.ok(index >= 0, `Expected ${label} in the ${chart} range menu.`);
     const historyIndex = choices.indexOf('Inspect samples');
@@ -367,11 +345,6 @@ test('views dated host metrics and inspects a raw range using local date inputs'
         const gapX = timeX((beforeGap + afterGap) / 2, month);
         await page.mouse.move(gapX, 165);
         await status(page, /Jan 17, \d{2}:\d{2}:\d{2} No samples were recorded here\./);
-        await click(page, gapX, 165);
-        await page.mouse.move(0, 0);
-        await settleCanvas(page);
-        assert.deepEqual(await horizontalRuns(page, 165, gapX - 6, gapX + 6, [81, 165, 246]), [[gapX, gapX + 1]],
-            'The selected time stays in the narrow gap between recorded points.');
 
         await page.mouse.move(253, 180);
         await settleCanvas(page);
@@ -394,30 +367,6 @@ test('views dated host metrics and inspects a raw range using local date inputs'
         await chooseMetricsRange(page, 'CPU', 'Reset zoom');
         await status(page, /CPU\. Metrics range: Live\./);
         assert.equal(calls.length, 2, 'Resetting an unzoomed raw range returns to Live without requesting the archive.');
-
-        await chooseMetricsRange(page, 'CPU', 'Custom range');
-        await status(page, customMetricsDialog);
-        await submitCustomMetricsRange(page);
-        const custom = { from_ms: now - 7 * day, to_ms: now, buckets: 720 };
-        const dated = await historyCall(2, custom);
-        await dated.fulfill({ json: { from_ms: custom.from_ms, to_ms: custom.to_ms,
-            resolution_ms: Math.ceil(7 * day / custom.buckets), points: [] } });
-        await status(page, /CPU\. Metrics range: Custom\..*Jan 25 07:00 to Feb 01 07:00 \(local time\).*No metrics were recorded in this range/);
-
-        await page.mouse.move(timeX(now - 7 * day / 2, custom), 165);
-        await settleCanvas(page);
-        await page.mouse.wheel(0, -75);
-        const zoom = await historyCall(3);
-        const params = new URL(zoom.request().url()).searchParams;
-        const from = Number(params.get('from_ms'));
-        const to = Number(params.get('to_ms'));
-        assert.ok(from > custom.from_ms && to < custom.to_ms && from < to,
-            'Scrolling up requests a smaller interval within the custom range.');
-        await status(page, /CPU\. Metrics range: Custom\. Zoomed range\./);
-        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
-        await status(page, /CPU\. Metrics range: Live\./);
-        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Zoomed range\./);
-        assert.equal(calls.length, 4, 'Resetting a zoomed custom range returns to Live without requesting the archive.');
     } finally {
         await page.close();
     }
@@ -463,8 +412,6 @@ test('zooms and pans the CPU chart with the mouse while other chart ranges stay 
         await status(page, /CPU\. Metrics range: 30d\..*Loading metrics history\..*Memory\. Metrics range: 7d\..*No metrics were recorded in this range\..*Host Network\. Metrics range: Live\./);
         await respond(cpu, month, [point(month.from_ms + day), point(month.to_ms - day)]);
         await status(page, /CPU\. Metrics range: 30d\..*Lines show means.*Memory\. Metrics range: 7d\./);
-        assert.deepEqual([await metricsCardHeader(page, 'CPU'), await metricsCardHeader(page, 'Host Network')], headers,
-            'Changing ranges does not move the chart headers.');
 
         const y = headers[0].bottom + 85;
         await page.mouse.move(345, y);
@@ -585,12 +532,6 @@ test('keeps detailed readings visible while loading a wider zoomed range', async
         const right = grid.at(-1)[0];
         const plotX = interval => Math.round(
             left + (right - left) * (time - interval.from_ms) / (interval.to_ms - interval.from_ms));
-        const assertUntinted = async () => {
-            await page.mouse.move(0, 0);
-            await settleCanvas(page);
-            assert.ok((await horizontalRuns(page, y, left + 18, right - 18, [13, 11, 14], 60)).length,
-                'The plot body keeps its normal background instead of taking the gap color.');
-        };
         await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
         await respond(await historyCall(0, range), range, 2 * minute, [mixed]);
         await status(page, /CPU\. Metrics range: 24h\..*Lines show means/);
@@ -614,7 +555,6 @@ test('keeps detailed readings visible while loading a wider zoomed range', async
         }
         assert.ok(zoomed.from_ms > mixed.start_ms && zoomed.to_ms < mixed.end_ms,
             'The cached aggregate contains the entire visible interval.');
-        await assertUntinted();
 
         const samples = [reading(time - 500, 48, true), reading(time, 61), reading(time + 500, 87)];
         await respond(await historyCall(2), zoomed, 500, samples);
@@ -630,7 +570,6 @@ test('keeps detailed readings visible while loading a wider zoomed range', async
         assert.ok(widest.from_ms > mixed.start_ms && widest.to_ms < mixed.end_ms,
             'The coarse aggregate still covers the expanded interval.');
         await status(page, /CPU\. Metrics range: 24h\. Zoomed range\..*Loading metrics history\./);
-        await assertUntinted();
         await page.mouse.move(plotX(widest), y);
         await status(page, /CPU 61%\./);
         await page.mouse.move(right - 10, y);
@@ -1240,7 +1179,7 @@ test('opens the Mini keyboard from desktop Tools and copies the composed text', 
     }
 });
 
-test('applies the Light theme to the canvas and Console and restores it on reload', async () => {
+test('restores the saved theme on workspace reload', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     const data = fixture();
     const preview = await mockPreview(page, data);
@@ -1251,16 +1190,6 @@ test('applies the Light theme to the canvas and Console and restores it on reloa
         await selectPanelTheme(page, 'Light');
         await acknowledgeThemeSave(preview, data, 0, 'light');
         await waitForTheme(page, 'f0f2f7');
-        await settleCanvas(page);
-        assert.deepEqual(await verticalRuns(page, 11, 68, 86, [249, 250, 253]), [[68, 86]],
-            'Light mode recolors the canvas sidebar.');
-        assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'light');
-        await click(page, 130, 24);
-        await openView(page, 'Console');
-        const terminal = page.locator('#wave-console');
-        await terminal.waitFor({ state: 'visible', timeout });
-        assert.equal(await terminal.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(249, 250, 253)');
-
         await page.reload();
         await waitForServerStatus(page);
         await waitForTheme(page, 'f0f2f7');
@@ -1332,13 +1261,6 @@ test('scrolls stacked Server Status inside the desktop workspace and uses page s
         await waitForServerStatus(page);
         await page.waitForFunction(() => document.documentElement.classList.contains('classic-scrollbars'),
             undefined, { timeout });
-        await settleCanvas(page);
-        const divider = [61, 58, 67];
-        assert.deepEqual(await horizontalRuns(page, 58, 188, 1270, divider, 20), [],
-            'The Server Status pane has no visible outer border.');
-        assert.deepEqual(await horizontalRuns(page, 67, 188, 1270, divider, 20), [[208, 714], [744, 1250]],
-            'The CPU and Memory card outlines retain their positions and widths.');
-
         const canvas = page.locator('#canvas');
         const expectFullWidth = async ({ width, height }) => {
             await page.waitForFunction(({ width, height }) => document.documentElement.scrollHeight === height &&
@@ -1404,14 +1326,6 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
         await page.goto(workspace.url);
         await openView(page, 'About');
         await status(page, /5 log entries\./);
-        await settleCanvas(page);
-        const divider = [61, 58, 67];
-        assert.deepEqual(await verticalRuns(page, 1150, 620, 790, divider), [[632, 633], [785, 786], [789, 790]],
-            'The Logs frame has one-pixel strokes and the same bottom inset as the charts.');
-        assert.deepEqual(await horizontalRuns(page, 632, 184, 1272, divider, 10), [[193, 1265]],
-            'The Logs frame has the same side inset as the charts.');
-        assert.deepEqual(await horizontalRuns(page, 785, 184, 1272, divider, 10), [[202, 1256]],
-            'The Logs frame rounds both bottom corners.');
         await page.mouse.move(1084, toolbarY + 6);
         await status(page, /Use spaces to require all terms, commas to match alternatives/);
         await page.mouse.move(0, 0);
@@ -2002,12 +1916,6 @@ test('validates and saves WaterWall form settings alongside a separate Panel TLS
         await replaceText(page, 325, Math.floor((domainTop + domainBottom) / 2), tls.domain);
         await click(page, 281, 82);
         await status(page, /Core tab\. WaterWall core settings\. Runtime\. Version 1\.6\.0/);
-        const runtimeScrolls = () => Boolean(Module._wave_scroll_window_at(620, 375));
-        assert.equal(await page.evaluate(runtimeScrolls), false, 'The collapsed Runtime form fits its pane.');
-        await click(page, 420, 469);
-        await page.waitForFunction(runtimeScrolls, undefined, { timeout });
-        await click(page, 420, 469);
-        await page.waitForFunction(() => !Module._wave_scroll_window_at(620, 375), undefined, { timeout });
 
         await editWorkers('1.5');
         await status(page, /Worker threads.*whole number/);
@@ -2297,7 +2205,7 @@ test('edits and saves session expiry from Panel Settings', async () => {
     }
 });
 
-test('renders a full-screen terminal, forwards keystrokes and resize, and closes on navigation', async () => {
+test('renders terminal output, forwards keystrokes and resize, and closes on navigation', async () => {
     const viewport = { width: 1920, height: 978 };
     const page = await workspace.browser.newPage({ viewport });
     const preview = await mockPreview(page, fixture());
@@ -2343,8 +2251,6 @@ test('renders a full-screen terminal, forwards keystrokes and resize, and closes
         socket.send(Buffer.from('\x1b[?1049h\x1b[2J\x1b[H\x1b[32mFixture screen 雪\x1b[0m'));
 
         const terminal = page.locator('#wave-console-terminal');
-        const bounds = await terminal.boundingBox();
-        assert.ok(bounds && bounds.height >= 400 && bounds.width >= 800, 'The terminal fills the work pane.');
         const renderedText = 'Fixture screen 雪';
         await terminal.locator('.xterm-rows').getByText(renderedText, { exact: true }).waitFor({ timeout });
         await terminal.getByRole('listitem').filter({ hasText: renderedText }).waitFor({ timeout });

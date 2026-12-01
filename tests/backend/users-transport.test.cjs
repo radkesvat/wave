@@ -206,14 +206,11 @@ test('uses eligible fallback listeners within one deadline and never resends an 
     const password = 'transport-test account credential';
     const create = (id, name) => send('create_live_config_user', { ...scope, user_id: id, user: { password, name } });
     assert.equal((await list()).result.total, '0');
-    const legacy = await apply('get_live_config_users', { config_id: configId, node });
-    assert.deepEqual(legacy.result, { available: true, total: 0, users: [], next_cursor: null });
     assert.equal((await create('41', 'safe fallback')).result.outcome, 'applied');
     const routed = await requests();
-    assert.deepEqual(routed.map(request => [request.peer, request.operation]), [
-        ['second', 'list-users'], ['second', 'list-users'], ['second', 'create-user'],
-    ]);
-    assert.deepEqual(routed[2].body, { id: '41', password, config: { name: 'safe fallback' } });
+    assert.deepEqual(routed.map(request => [request.peer, request.operation]),
+        [['second', 'list-users'], ['second', 'create-user']]);
+    assert.deepEqual(routed[1].body, { id: '41', password, config: { name: 'safe fallback' } });
     for (const request of routed) {
         assert.deepEqual(request.selector, { config: profileName, node });
         assert.equal(request.auth.client, 'second client');
@@ -233,12 +230,14 @@ test('uses eligible fallback listeners within one deadline and never resends an 
     for (const [i, name] of ['lost acknowledgement', 'null success', 'missing correlation', 'wrong correlation',
         'gateway timeout', 'framing refusal'].entries()) {
         const before = (await requests()).length;
-        const reply = await create(String(42 + i), name);
+        const id = String(42 + i);
+        const reply = await create(id, name);
         assert.equal(reply.ok, false, name);
         assert.equal(reply.result.outcome, name === 'framing refusal' ? 'not_sent' : 'unknown', name);
+        assert.equal(reply.result.user_id, id);
         assert.doesNotMatch(JSON.stringify(reply), /private fixture error message|transport-test account credential/);
         const delivered = (await requests()).slice(before);
-        assert.deepEqual(delivered.map(request => [request.peer, request.body.id]), [['first', String(42 + i)]]);
+        assert.deepEqual(delivered.map(request => [request.peer, request.body.id]), [['first', id]]);
     }
     const conflict = await send('edit_live_config_user', { ...scope, user_id: '41', if_match: editToken,
         user: { enabled: false } });

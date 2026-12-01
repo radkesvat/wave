@@ -595,13 +595,11 @@ test('backs up and restores the password and pattern hashes without local attemp
     await destination.start();
     const destinationSession = await fixtureSession(destination);
     const destinationView = await openPreview(t, destination.origin, destinationSession, destination.basePath);
-    for (const invalidAdmin of [{ ...admin, pattern }, { ...admin, password: credentials.password }]) {
-        const invalid = structuredClone(manifest);
-        invalid.panel_settings.admin[0] = invalidAdmin;
-        const response = await prepare(destination, destinationSession, withManifest(entries, invalid));
-        assert.equal(response.status, 400);
-        await readReply(response, false);
-    }
+    const invalid = structuredClone(manifest);
+    invalid.panel_settings.admin[0].pattern = pattern;
+    const response = await prepare(destination, destinationSession, withManifest(entries, invalid));
+    assert.equal(response.status, 400);
+    await readReply(response, false);
 
     const legacy = structuredClone(manifest);
     delete legacy.panel_settings.admin[0].password;

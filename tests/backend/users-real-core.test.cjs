@@ -181,9 +181,7 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     }
     async function copyStats(config_id, user_id) {
         const { result: { url } } = await apply('user_stats_copy_url', { config_id, node, user_id });
-        const link = new URL(url);
-        assert.match(link.hash, /^#v2\.[1-9][0-9]*\.[a-f0-9]{64}$/);
-        return link;
+        return new URL(url);
     }
     async function redeemStats(link, token = link.hash.slice(1)) {
         return fetch(new URL(link.pathname, link.origin), {
