@@ -151,8 +151,9 @@ bool valid_snapshot(const Json& data)
 void PreviewSession::start_for_sign_in(std::string_view session_id)
 {
     cancel_all_metrics_history();
+    const bool same_sign_in = !session_id.empty() && sign_in_id_ == session_id;
     sign_in_id_ = session_id;
-    start();
+    start(same_sign_in ? PreviousSnapshot::keep_logs : PreviousSnapshot::discard);
 }
 
 bool PreviewSession::request_metrics_history(MetricsChart chart, std::int64_t from_ms, std::int64_t to_ms,
@@ -195,13 +196,24 @@ void PreviewSession::cancel_all_metrics_history()
 
 void PreviewSession::start(bool keep_snapshot)
 {
+    start(keep_snapshot ? PreviousSnapshot::keep : PreviousSnapshot::discard);
+}
+
+void PreviewSession::start(PreviousSnapshot previous_snapshot)
+{
     stop();
     status_ = PreviewStatus::loading;
-    if (!keep_snapshot) {
+    if (previous_snapshot != PreviousSnapshot::keep) {
         schematic_revision_ = 0;
         clear_waterwall_schematic();
         schematic_changed_ = false;
-        set_snapshot_data(Json::object());
+        Json data = Json::object();
+        if (const auto logs = data_.find("logs");
+            previous_snapshot == PreviousSnapshot::keep_logs && logs != data_.end()) {
+            // The next snapshot can replay server entries that were already ordered around local logs.
+            data["logs"] = *logs;
+        }
+        set_snapshot_data(std::move(data));
     }
 
     const std::unique_ptr<char, decltype(&std::free)> url(preview_url(), std::free);

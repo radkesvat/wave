@@ -110,6 +110,13 @@ class PreviewSession {
         std::size_t server_rows_before;
     };
 
+    enum class PreviousSnapshot {
+        keep,
+        keep_logs,
+        discard
+    };
+
+    void start(PreviousSnapshot previous_snapshot);
     void fail();
     void start_http_fallback();
     void update_http(double now);

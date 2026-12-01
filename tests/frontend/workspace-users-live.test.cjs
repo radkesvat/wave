@@ -649,6 +649,7 @@ test('retains a lost create receipt through reconnect and remap only for the ori
         await reconnect('different-sign-in-for-same-username');
         await savedList(1);
         await status(page, /No users\./);
+        await status(page, /1 log entr(?:y|ies)\. Latest log: Preview fixture is ready\./);
         assert.ok(!(await page.locator('#canvas').getAttribute('aria-label')).includes(id));
         assert.equal(actions.filter(({ request }) => request.action === 'get_live_config_user').length, 1);
     } finally {
@@ -919,6 +920,9 @@ for (const timing of ['before an unknown reply', 'after an absent result', 'befo
                 await page.keyboard.press('Enter');
                 await selectConfigTab(page, 'staff');
                 await status(page, new RegExp(`Latest log: ${receipt} account ${id} in config 31`));
+                data.logs.push({ source: 'panel', ts: '09:41:05', level: 'info', message: 'New server log after reconnect.' });
+                await preview.broadcast();
+                await status(page, /3 log entries\. Latest log: New server log after reconnect\./);
                 await settleCanvas(page);
             }
             assert.equal(actions.filter(({ request }) => request.action === 'get_live_config_user').length,
