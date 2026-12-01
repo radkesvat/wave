@@ -32,7 +32,7 @@ class PanelDatabase {
     std::string panel_base_path() const;
     void observe_listener(std::function<void(const PanelSettings&, std::string_view)> publish);
     bool save_panel_base_path(std::string_view previous, std::string_view path);
-    void save_panel_port(int port);
+    void save_panel_port(int port, bool restart_required);
     nlohmann::json save_tls_settings(const std::optional<TlsSettings>& tls,
                                      std::unique_ptr<httplib::Server>* activation = nullptr);
     void begin_listener_restart();
@@ -48,15 +48,14 @@ class PanelDatabase {
     void save_auth(const nlohmann::json& admins, const nlohmann::json& auth);
     void save_core_settings(const nlohmann::json& settings);
     void save_core_configs(const nlohmann::json& configs);
-    void save_core_configs_and_user_stats_links(const nlohmann::json& configs, const nlohmann::json& links);
-    void save_user_stats_links(const nlohmann::json& links);
+    std::string prepare_user_stats_key(bool enable);
     void save_core_reboot_resume(const nlohmann::json& state);
     nlohmann::json capture_panel_backup() const;
     void validate_panel_backup(const nlohmann::json& panel) const;
     PanelSettings panel_backup_listener_settings(const nlohmann::json& panel) const;
     std::string panel_backup_tls_error(const nlohmann::json& panel) const;
     void save_workspace_restore(const nlohmann::json& manifest, const nlohmann::json& restore_id,
-                                const nlohmann::json& auth_state);
+                                const nlohmann::json& auth_state, std::string_view user_stats_key);
 
   private:
     struct Impl;

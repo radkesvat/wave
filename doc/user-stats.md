@@ -1,64 +1,84 @@
-# User Stats
+# Per-user stats
 
-In **Settings → User Stats**, select an AuthenticationServer and save a public
-base path such as `/accounts/staff`. Each node has its own path, including nodes
-in the same configuration. Paths start with `/` and use ASCII letters, numbers,
-underscores, and hyphens in each segment. Wave lowercases letters and removes
-one trailing slash. Paths cannot overlap each other or use reserved Wave route
-segments such as `api` or `ws` anywhere in the path.
-Apply or discard a configuration draft before changing its User Stats path.
-Opening a menu or tool window temporarily hides the form and keeps unsaved input.
+Open **Configuration** and select the AuthenticationServer whose accounts you
+want to share. In the toolbar above its user list, choose **Options**. In the
+dialog, turn on **Enable per-user stats**, enter a **Path** and **Port**, and
+choose **Save**. The dialog stays open for further edits. Save and copy results
+appear in **Logs** under **Panel**. Press Escape to close the dialog.
+Wave suggests the panel’s current listening port, including when the operating
+system assigned it.
+The saved port stays with the node if the panel moves. Apply or discard a
+configuration draft before editing these options.
 
-After saving a path, select an account or enter its ID and confirm the current
-account details before issuing a private link. An account needs a stable
-creation timestamp. For a legacy account, let WaterWall save that timestamp
-to its database before distributing a link you expect to survive a restart.
-For a launched configuration, Wave uses `list-users` to browse accounts and
-`get-user` to confirm an account and serve its stats. You can revoke a
-specific link from the saved grants even when the roster is unavailable.
-When the configuration is offline, Wave reads its private managed primary
-database. Stats are unavailable when Wave cannot verify that the database
-belongs to that node, including shared or aliased databases.
+Paths start with `/` and use ASCII letters, digits, underscores, and hyphens in
+each segment. Wave lowercases letters and removes one trailing slash. The base
+path can be up to 128 bytes. On the panel port, choose a path whose account URLs
+stay outside the admin and setup routes. Nodes can share a port with distinct
+paths, including nested paths such as `/staff` and `/staff/team`. Two nodes can
+use the same path on different ports. If another process already owns the
+requested port, Wave records the bind error in **Logs** and keeps the previous
+settings. If a dedicated listener stops serving requests, open its Options
+to check the listener and consult **Logs** for the affected port. Correct
+the reported problem and save Options to retry. Existing bookmarks work
+when the listener recovers.
 
-Give each link only to its intended recipient. Issuing a replacement revokes
-the previous link for that account. Revoking a link or clearing the node's path
-invalidates the affected links without changing WaterWall passwords. The admin
-can copy a freshly issued link or reveal it for manual selection. Wave clears
-the displayed link when the admin dismisses it, leaves User Stats, or hides the
-tab. The browser removes the bearer from the address bar when opening the link.
-Reopen the original private link if the page has been closed or reloaded.
+For a panel at `https://panel.example:8443/panel`, select `/staff` and port
+`8443` to share the panel listener. Accounts with IDs `1` and `2` then get URLs
+of the form `https://panel.example:8443/staff/1#<token>` and
+`https://panel.example:8443/staff/2#<token>`. Select port `9443` for both `/staff`
+and `/customers` to share one listener dedicated to stats. Wave uses the
+panel's active bind address, TLS certificate, and configured TLS hostname on
+both ports. Plain HTTP is available only on an explicitly bound numeric
+loopback address with a direct loopback connection.
+
+Open the account's **Options** and choose **Copy stats URL**, or find the
+account by ID and copy its link from the account details. Saving the node
+makes this action available for existing and future accounts. While WaterWall
+runs the config, Wave reads the account with `get-user`. When the config is
+offline, Wave uses the managed primary database after verifying that it
+belongs to the node. Shared or aliased databases can make stats unavailable.
+For legacy accounts with a creation time assigned in memory, let WaterWall
+save the database before sharing a bookmark that needs to survive a core restart.
+
+For manual copying, choose **Reveal stats URL** from the account’s Options,
+use the browser's Copy command on the selected link, and dismiss the field
+when done. The private URL stays out of the logs.
+
+Give each link only to its intended recipient. A user can open it in a fresh
+browser, reload it, and bookmark it. The URL fragment holds the token and is
+kept in the bookmark. The browser sends the token in a same-origin JSON POST
+without admin cookies or a referrer. Copying the URL again yields the same
+link after a panel restart or a WaterWall password change.
 
 ## Available data
 
 User Stats shows cumulative upload and download charged bytes, configured
-traffic limits, and the account's enabled setting. Charged bytes include any
+traffic limits, the account's enabled setting, and whether the counters came
+from the live core or saved database. Disabled accounts can still open their
+stats while the node's options are enabled. Charged bytes include any
 WaterWall charge multipliers, and producer reports may arrive after traffic
 occurs. A saved snapshot may predate the latest accepted usage. A reported zero
 counter is shown as zero, a zero traffic limit is unlimited, and missing fields
 are unavailable. An enabled account may still be subject to other access limits.
 
-WaterWall 1.6.0 exposes cumulative counters and provides no calendar-month
-totals. The page shows **This month** as unavailable. WaterWall applies reports
-as they arrive and can lose unreported traffic or usage accepted since its last
-successful save, so differences between snapshots cannot reliably recover
-calendar-month totals.
+WaterWall 1.6.0 exposes cumulative counters. The page shows **This month** as
+unavailable. WaterWall applies reports as they arrive and can lose unreported
+traffic or usage accepted since its last successful save, so differences
+between snapshots cannot reliably recover calendar-month totals.
 
-## Storage and access
+## When to share new URLs
 
-Wave persists the path and its private node ID as metadata in the saved
-configuration. On Linux, Wave prepares the sealed in-memory config copy
-before queuing WaterWall startup and strips the metadata from it. The saved
-JSON editor and core config copies also omit this metadata. Wave workspace
-backups preserve the paths and node IDs.
-Link grants and their signing key live in the private panel database.
-Workspace ZIP restores retire existing grants. Issue fresh links after
-restoring a workspace.
+- After upgrading from the old User Stats tab, visit each previously configured
+  AuthenticationServer, enable per-user stats, review its saved path and
+  suggested port, and share the new URLs. Old links expire at upgrade.
+- Share new URLs after changing the stats path or port, or disabling and
+  re-enabling stats for the node. Disabling ends access for every link on the node.
+- When an account is deleted, its link becomes unavailable. An account created
+  later with the same ID and a new creation time gets its own URL.
+- After restoring a workspace, share fresh URLs for the active routes. Check
+  **Logs** for details if Wave cannot activate a restored route.
 
-The URL fragment contains the bearer, which stays out of the initial HTTP
-request. The page uses a same-origin JSON POST to read one account and sends no
-administrator cookies or referrer. Successful and rejected data responses
-disable caching. Wave requires a direct TLS connection for public issuance and
-access. For local use, plaintext works on a listener explicitly bound to a
-numeric loopback address, with a direct loopback connection and a loopback
-browser URL. Use TLS between a reverse proxy and Wave and keep request body
-logging disabled for these paths.
+Workspace backups preserve enabled flags, paths, ports, and node identities.
+Wave keeps its signing key in the private panel database and replaces it on a
+committed restore. The core JSON editor, JSON copies and imports, and WaterWall
+launch configs omit the node options.

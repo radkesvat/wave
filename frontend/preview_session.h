@@ -107,7 +107,7 @@ class PreviewSession {
 
     struct LocalLog {
         nlohmann::json entry;
-        nlohmann::json after;
+        std::size_t server_rows_before;
     };
 
     void fail();
@@ -121,6 +121,7 @@ class PreviewSession {
     void expire(Request& request, double now);
     void log_transport_failure(std::string_view action, std::string_view message);
     void update_logs();
+    void set_snapshot_data(nlohmann::json data);
 
     EMSCRIPTEN_WEBSOCKET_T socket_ = 0;
     double deadline_ = 0;

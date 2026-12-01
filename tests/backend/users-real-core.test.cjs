@@ -7,7 +7,6 @@ const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview,
     seedCore, timeout } = require('./auth_fixture.cjs');
-const { issueStatsLink, setStatsPath } = require('./user_stats_fixture.cjs');
 
 const waterwall = process.env.WAVE_WATERWALL_V160;
 const node = 'AuthenticationServer';
@@ -115,7 +114,8 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
         const deadline = Date.now() + timeout;
         let reply = await send(action, fields);
         // A core checkpoint or producer report can briefly contend with an explicit read.
-        while (!reply.ok && action.startsWith('get_live_') && reply.result?.code === 'busy' && Date.now() < deadline) {
+        while (!reply.ok && (action.startsWith('get_live_') || action === 'user_stats_copy_url') &&
+            reply.result?.code === 'busy' && Date.now() < deadline) {
             await delay(50);
             reply = await send(action, fields);
         }
@@ -175,8 +175,34 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
         };
     });
     const statsPath = '/real-core-fixture-usage';
-    const configuredStats = await setStatsPath(socket, managed.id, node, statsPath);
-    assert.equal(configuredStats.ok, true, configuredStats.feedback);
+    async function enableStats(config_id, base_path) {
+        const { result: { options, port } } = await apply('user_stats_get_options', { config_id, node });
+        await apply('user_stats_set_options', { config_id, node, base_path, port, enabled: true, previous_options: options });
+    }
+    async function copyStats(config_id, user_id) {
+        const { result: { url } } = await apply('user_stats_copy_url', { config_id, node, user_id });
+        const link = new URL(url);
+        assert.match(link.hash, /^#v2\.[1-9][0-9]*\.[a-f0-9]{64}$/);
+        return link;
+    }
+    async function redeemStats(link, token = link.hash.slice(1)) {
+        return fetch(new URL(link.pathname, link.origin), {
+            method: 'POST',
+            headers: { Origin: link.origin, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token }),
+            credentials: 'omit',
+            signal: AbortSignal.timeout(timeout),
+        });
+    }
+    const readStats = async link => {
+        const response = await redeemStats(link);
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    await enableStats(managed.id, statsPath);
+    await enableStats(monitor.id, '/real-core-list-only-usage');
+    const monitoredStats = await copyStats(monitor.id, '45');
+    assert.equal((await readStats(monitoredStats)).source, 'saved');
     for (const profile of [managed, monitor, noApi]) {
         await apply('set_core_config_enabled', { id: profile.id, enabled: true });
     }
@@ -218,6 +244,11 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     }
     const monitored = await firstList(scope(monitor));
     assert.deepEqual(monitored.users.map(user => user.id), ['45']);
+    assert.equal((await send('user_stats_copy_url', { config_id: monitor.id, node, user_id: '45' })).ok, false);
+    assert.equal((await redeemStats(monitoredStats)).status, 503);
+    const token = monitoredStats.hash.slice(1);
+    const invalidToken = token.slice(0, -1) + (token.endsWith('0') ? '1' : '0');
+    assert.equal((await redeemStats(monitoredStats, invalidToken)).status, 404);
     const monitoredRoster = await watchRoster(t, fixture, cookie, monitor, row(started, monitor.name).users_access[node]);
     const listOnly = await monitoredRoster.waitFor(entry => entry.begin.total === 1);
     assert.equal(listOnly.rows[0].name, 'List-only fixture account');
@@ -252,6 +283,12 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     const read = await detail();
     assert.equal(read.result.user.enabled, false);
     assert.match(read.result.if_match, /^[0-9a-f]{48}$/);
+    const statsLink = await copyStats(managed.id, accountId);
+    assert.equal(statsLink.origin, fixture.origin);
+    assert.equal(statsLink.pathname, `${statsPath}/${accountId}`);
+    const disabledStats = await readStats(statsLink);
+    assert.equal(disabledStats.source, 'live');
+    assert.equal(disabledStats.enabled, false);
     const quota = '9007199254740993';
     const edit = await apply('edit_live_config_user', {
         ...target, if_match: read.result.if_match, user: { enabled: true, limit: { traffic: { up: quota } } },
@@ -265,6 +302,7 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
         ...target, if_match: edited.if_match, password: replacement,
     });
     assert.equal(changed.result.outcome, 'applied');
+    assert.equal((await copyStats(managed.id, accountId)).href, statsLink.href);
     const before = (await apply('get_live_config_users', current)).result;
     assert.deepEqual(before.users[0].stats.traffic, { up: '0', down: '0' });
     await pushTraffic(producerPort, producer, before.accounting_time_ms);
@@ -275,21 +313,9 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     assert.notEqual(after.result.stats_revision, before.stats_revision);
     const usageInRoster = await managedRoster.waitFor(entry => entry.rows.some(user => user.stats.traffic.down === '29'));
     assert.deepEqual(usageInRoster.rows[0].stats.traffic, { up: '13', down: '29' });
-    const issued = await issueStatsLink(socket, managed.id, node, accountId);
-    assert.equal(issued.ok, true, issued.feedback);
-    const statsLink = new URL(issued.result.link, fixture.origin);
-    const readStats = async () => {
-        const response = await fetch(new URL(statsLink.pathname, fixture.origin), {
-            method: 'POST',
-            headers: { Origin: fixture.origin, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: statsLink.hash.slice(1) }),
-            signal: AbortSignal.timeout(timeout),
-        });
-        assert.equal(response.status, 200);
-        return response.json();
-    };
-    const liveStats = await readStats();
+    const liveStats = await readStats(statsLink);
     assert.equal(liveStats.source, 'live');
+    assert.equal(liveStats.enabled, true);
     assert.equal(liveStats.current_month, null);
     assert.deepEqual(liveStats.traffic, { upload: '13', download: '29' });
     assert.equal(liveStats.quota.upload, quota);
@@ -356,7 +382,7 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     assert.equal(fromDisk.enabled, true);
     assert.equal(fromDisk.limit.traffic.up, quota);
     assert.deepEqual(fromDisk.stats.traffic, { up: '13', down: '29' });
-    const savedStats = await readStats();
+    const savedStats = await readStats(statsLink);
     assert.equal(savedStats.source, 'saved');
     assert.equal(savedStats.current_month, null);
     assert.deepEqual(savedStats.traffic, liveStats.traffic);

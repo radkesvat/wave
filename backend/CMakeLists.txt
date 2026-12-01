@@ -109,7 +109,7 @@ target_compile_features(wave-backup-archive PRIVATE cxx_std_20)
 target_link_libraries(wave-backup-archive PRIVATE wave-miniz)
 
 add_executable(wave-backend
-    main.cpp local_cli.cpp panel_settings.cpp panel_update.cpp preview.cpp linux_metrics.cpp host_metrics_recorder.cpp
+    main.cpp local_cli.cpp panel_listeners.cpp panel_settings.cpp panel_update.cpp preview.cpp linux_metrics.cpp host_metrics_recorder.cpp
     auth.cpp auth_store.cpp user_stats_links.cpp user_stats_page.cpp
     workspace_backup.cpp
     waterwall.cpp waterwall_install.cpp waterwall_logs.cpp waterwall_users.cpp users_roster.cpp users_roster_stream.cpp

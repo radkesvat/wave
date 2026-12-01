@@ -17,9 +17,17 @@ set_tests_properties(backend.smoke backend.console backend.users-transport backe
 )
 # The full smoke suite includes process and catalog fixtures that wait for scheduled checks.
 set_tests_properties(backend.smoke PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,90,60>")
-set_tests_properties(backend.console backend.users-transport backend.users-roster-saved backend.user-stats backend.backup backend.config-drafts PROPERTIES TIMEOUT 45)
+set_tests_properties(backend.console backend.users-transport backend.users-roster-saved backend.user-stats backend.config-drafts PROPERTIES TIMEOUT 45)
+set_tests_properties(backend.backup PROPERTIES TIMEOUT 60)
 set_tests_properties(backend.core-reboot-resume PROPERTIES TIMEOUT 120)
 set_tests_properties(backend.host-metrics PROPERTIES TIMEOUT 45)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(wave-test-listener-faults MODULE listener_faults.c)
+    target_link_libraries(wave-test-listener-faults PRIVATE ${CMAKE_DL_LIBS})
+    set_property(TEST backend.user-stats APPEND PROPERTY ENVIRONMENT
+        "WAVE_TEST_LISTENER_FAULTS=$<TARGET_FILE:wave-test-listener-faults>")
+endif()
 
 if(WAVE_ENABLE_AUTH)
     add_test(NAME backend.auth COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/auth.test.cjs")

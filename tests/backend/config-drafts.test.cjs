@@ -313,30 +313,41 @@ test('preserves User Stats settings through graph saves and drafts and omits the
         const fixture = await draftFixture(t);
         const { core, perform, send, coreState, file } = fixture;
         const type = 'AuthenticationServer';
-        const id = await fixture.create(name, [{ name: 'Accounts', type }, sink], true);
+        const layout = { x: 15, y: 24 };
+        const id = await fixture.create(name, [{ name: 'Accounts', type, 'panel-settings': layout }, sink], true);
         await fixture.create('Unchanged profile', [sink], true);
         const graph = () => getDraft(fixture, id);
         const setPath = (node, path) => setStatsPath(fixture.client.socket, id, node, path);
         const stats = node => node['panel-settings']?.['user-stats'];
         const containsStats = config => config.nodes.some(node => Object.hasOwn(node['panel-settings'] ?? {}, 'user-stats'));
+        const readSaved = async () => JSON.parse(await readFile(file(name), 'utf8'));
+        const draftFile = join(dirname(file(name)), '.wave-draft.json');
 
         const before = await graph();
         const enabled = await setPath('Accounts', '/Shared/Accounts/');
         assert.equal(enabled.ok, true, enabled.feedback);
         const configured = await graph();
-        const original = stats(configured.config.nodes[0]);
+        assert.equal(containsStats(configured.config), false);
+        const savedNode = (await readSaved()).nodes[0];
+        const original = stats(savedNode);
+        assert.equal(original.enabled, true);
         assert.equal(original['base-path'], '/shared/accounts');
+        assert.ok(Number.isInteger(original.port) && original.port > 0);
         assert.match(original['node-id'], /^[a-f0-9]{32}$/);
+        assert.equal(savedNode['panel-settings'].x, layout.x);
+        assert.equal(savedNode['panel-settings'].y, layout.y);
         assert.equal((await send('save_core_config', { id, ...before })).ok, false);
 
         const edited = structuredClone(configured.config);
         edited.nodes[0].name = 'Renamed accounts';
-        delete edited.nodes[0]['panel-settings']['user-stats'];
+        edited.nodes[0]['panel-settings']['user-stats'] = { ...original, 'base-path': '/spoofed' };
         edited.nodes[1]['panel-settings'] = { 'user-stats': { ...original, 'base-path': '/spoofed' } };
+        edited.nodes.push({ name: 'Imported accounts', type, 'panel-settings': { 'user-stats': original } });
         await perform('save_core_config', { id, config: edited, revision: configured.revision });
-        const saved = JSON.parse(await readFile(file(name), 'utf8'));
+        const saved = await readSaved();
         assert.deepEqual(stats(saved.nodes[0]), original);
         assert.equal(stats(saved.nodes[1]), undefined);
+        assert.equal(stats(saved.nodes[2]), undefined);
 
         const started = await fixture.start();
         assert.equal(started.settings.configs.length, 2);
@@ -349,14 +360,18 @@ test('preserves User Stats settings through graph saves and drafts and omits the
         assert.equal((await waitForJson(core.processFile)).pid, started.pid);
 
         const running = await graph();
+        assert.equal(containsStats(running.config), false);
         const draftChange = structuredClone(running.config);
-        const current = stats(draftChange.nodes[0]);
+        const current = stats((await readSaved()).nodes[0]);
         assert.deepEqual(current, { ...original, 'base-path': '/shared/revised' });
-        current['base-path'] = '/spoofed-draft';
+        draftChange.nodes[0]['panel-settings']['user-stats'] = { ...current, 'base-path': '/spoofed-draft' };
         draftChange.nodes[0].name = 'Draft accounts';
         const { draft } = await saveDraft(fixture, id, draftChange, running);
-        assert.deepEqual(stats(draft.config.nodes[0]), stats(running.config.nodes[0]));
+        assert.equal(containsStats(draft.config), false);
+        const draftBytes = await readFile(draftFile, 'utf8');
+        assert.deepEqual(stats(JSON.parse(JSON.parse(draftBytes).config).nodes[0]), current);
         assert.equal((await setPath('Renamed accounts', '/shared/while-drafting')).ok, false);
+        assert.equal(await readFile(draftFile, 'utf8'), draftBytes);
         const preflight = await perform('preflight_core_config_draft', { id, revision: draft.revision });
         assert.equal(typeof preflight.result.token, 'string');
 
@@ -369,7 +384,7 @@ test('preserves User Stats settings through graph saves and drafts and omits the
         assert.notEqual(restarted.pid, started.pid);
         assert.equal(restarted.configs[0].nodes[0].name, 'Draft accounts');
         assert.equal(restarted.configs.some(containsStats), false);
-        assert.deepEqual(stats(JSON.parse(await readFile(file(name), 'utf8')).nodes[0]), stats(running.config.nodes[0]));
+        assert.deepEqual(stats((await readSaved()).nodes[0]), current);
     });
 
 test('packs every startup file before the first User Stats opt-in',

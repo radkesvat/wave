@@ -27,9 +27,9 @@ async function emptyCatalogPath(cwd) {
     return bin + delimiter + process.env.PATH;
 }
 
-async function loopbackPort() {
+async function loopbackPort(host = bindHost) {
     const listener = createServer();
-    listener.listen(0, bindHost);
+    listener.listen(0, host);
     await once(listener, 'listening');
     const { port } = listener.address();
     const closed = once(listener, 'close');
@@ -105,7 +105,7 @@ async function seedCore(backend, { executable = false, logs = [], observeShutdow
 
 async function authFixture(t, webSite, {
     encrypted = true, prepareCore = true, basePath = panelBasePath, runAs, managed = false, setupToken, metricsRoot,
-    listenHost = bindHost,
+    listenHost = bindHost, automaticPort = false,
 } = {}) {
     assert.ok(process.env.WAVE_BACKEND, 'Set WAVE_BACKEND to a native Wave build.');
     const cwd = await mkdtemp(join(tmpdir(), 'wave-auth-test-'));
@@ -144,7 +144,8 @@ async function authFixture(t, webSite, {
             await writeFile(join(siteDir, file), contents);
         }
     }
-    const port = await loopbackPort();
+    const connectionHost = listenHost === '::1' ? listenHost : bindHost;
+    const port = automaticPort ? 0 : await loopbackPort(connectionHost);
     const database = join(dirname(backend), 'wave-db.json');
     const runtime = join(dirname(backend), '.wave-run');
     const ready = managed ? join(runtime, 'ready') : undefined;
@@ -181,16 +182,18 @@ async function authFixture(t, webSite, {
             await chmod(path, mode);
         }
     }
-    const origin = encrypted ? `https://${hostname}:${port}` : `http://${bindHost}:${port}`;
+    const bracket = host => host.includes(':') ? `[${host}]` : host;
+    let origin = encrypted ? `https://${hostname}:${port}` : `http://${bracket(connectionHost)}:${port}`;
     const args = ['--site-dir', siteDir];
     if (metricsRoot !== null) args.push('--metrics-root', metricsRoot ?? join(cwd, 'host-metrics'));
     if (managed) args.push('--ready-file', ready);
 
     function lookup(_name, options, callback) {
+        const family = connectionHost === '::1' ? 6 : 4;
         if (options.all) {
-            callback(null, [{ address: bindHost, family: 4 }]);
+            callback(null, [{ address: connectionHost, family }]);
         } else {
-            callback(null, bindHost, 4);
+            callback(null, connectionHost, family);
         }
     }
 
@@ -212,14 +215,23 @@ async function authFixture(t, webSite, {
                 once(lines, 'line', { signal: AbortSignal.timeout(timeout) }),
                 closed.then(([code, signal]) => { throw new Error(`Fixture stopped (${signal ?? code}). ${stderr}`); }),
             ]);
-            assert.equal(line, useTls ? `Authenticated HTTPS listening on port ${port}`
-                : `Listening on http://${listenHost}:${port}/`);
+            if (automaticPort) {
+                assert.equal(useTls, false);
+                assert.ok(line.startsWith('Listening on http://'), line);
+                const actual = new URL(line.slice('Listening on '.length));
+                assert.equal(actual.hostname, bracket(listenHost));
+                assert.ok(Number(actual.port) > 0, line);
+                origin = `http://${bracket(connectionHost)}:${actual.port}`;
+            } else {
+                assert.equal(line, useTls ? `Authenticated HTTPS listening on port ${port}`
+                    : `Listening on http://${bracket(listenHost)}:${port}/`);
+            }
         } finally {
             lines.close();
         }
     }
 
-    return { cwd, backend, ca: tls?.ca, rootPath: tls?.rootPath, hostname, bindHost, lookup, origin, basePath,
+    return { cwd, backend, ca: tls?.ca, rootPath: tls?.rootPath, hostname, bindHost, lookup, get origin() { return origin; }, basePath,
         index, database, ready, start, stop, get pid() { return server?.pid; }, get stderr() { return stderr; } };
 }
 

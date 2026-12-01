@@ -152,15 +152,6 @@ EM_JS(void, install_document_visibility, (), {
     update();
 });
 
-EM_JS_DEPS(install_user_stats_transport, "$stringToNewUTF8,free");
-EM_JS(void, install_user_stats_transport, (), {
-    Module['setUserStatsTransport']((id, body) => {
-        const request = stringToNewUTF8(body);
-        try { return Module['_wave_request_user_stats'](id, request); }
-        finally { _free(request); }
-    }, id => Module['_wave_abandon_user_stats_request'](id));
-});
-
 EM_JS(void, warn_when_leaving_with_unsaved_draft, (bool pending), {
     if (!Module['warnForUnsavedDraft']) {
         Module['warnForUnsavedDraft'] = event => {
@@ -308,7 +299,6 @@ struct Application {
         };
         apply_theme(appearance);
         install_text_input();
-        install_user_stats_transport();
         install_document_visibility();
         register_header_controls(wave::panel_menu_control, wave::panel_tools_control);
         for (const auto& item : wave::panel_navigation()) {
@@ -420,7 +410,6 @@ struct Application {
                 panel.host_metrics = {};
                 wave::clear_workspace_backup_request();
                 session.abandon(panel.settings.reboot_resume.request);
-                wave::close_user_stats_settings(panel.settings.user_stats, session);
                 panel.settings = {};
                 theme_choice.reset();
                 session.abandon(theme_request);
@@ -446,8 +435,6 @@ struct Application {
             panel.workspaces.clear();
             session.abandon(panel.settings.core.request);
             panel.settings.core = {};
-            wave::close_user_stats_settings(panel.settings.user_stats, session);
-            panel.settings.user_stats = {};
             panel.logs.hidden_sources.clear();
             session.add_local_log("info", "Reloaded saved configuration settings.");
         }
@@ -529,7 +516,7 @@ struct Application {
         int drawable_height = 0;
         if (!fit_canvas(viewport_width, drawable_width, drawable_height)) {
             wave::finish_config_json_editor_frame();
-            wave::close_user_stats_settings(panel.settings.user_stats, session);
+            wave::finish_node_stats_controls(true);
             return;
         }
 
@@ -634,6 +621,13 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_panel_control(int control)
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_document_visibility(bool visible)
 {
     application.session.set_document_visible(visible);
+    // A background browser tab can suspend frames before the roster view runs.
+    if (auto* workspace = application.panel.config_workspace(); !visible && workspace) {
+        const auto users = workspace->users.find(workspace->selected.node);
+        if (users != workspace->users.end()) {
+            wave::clear_config_user_stats_link(users->second, application.session);
+        }
+    }
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_settings_tab(int index)
@@ -641,22 +635,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_settings_tab(int index)
     using Tab = wave::SettingsViewState::Tab;
     if (application.panel.entry.page == wave::EntryPage::workspace &&
         application.panel.page == wave::PanelPage::settings && !wave::dialog_open() &&
-        index >= static_cast<int>(Tab::panel) && index <= static_cast<int>(Tab::user_stats)) {
+        index >= static_cast<int>(Tab::panel) && index <= static_cast<int>(Tab::core)) {
         application.panel.settings.requested_tab = static_cast<Tab>(index);
     }
-}
-
-extern "C" EMSCRIPTEN_KEEPALIVE bool wave_request_user_stats(int id, const char* json)
-{
-    // The form can finish refreshing its data while a popup covers it.
-    return application.panel.entry.page == wave::EntryPage::workspace &&
-           application.panel.page == wave::PanelPage::settings &&
-           wave::request_user_stats_settings(application.panel.settings.user_stats, application.session, id, json);
-}
-
-extern "C" EMSCRIPTEN_KEEPALIVE void wave_abandon_user_stats_request(int id)
-{
-    wave::abandon_user_stats_request(application.panel.settings.user_stats, application.session, id);
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_config_tab(int index)

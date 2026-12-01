@@ -793,8 +793,7 @@ bool write_all(int fd, std::string_view data)
 // A failed directory sync can only be reported as a warning after publishing
 // the new primary.
 enum class Publication { existing, saved, sync_failed };
-Publication publish(int directory, const std::string& name, std::string_view data, bool replace,
-                    const std::function<void()>& before_replace = {})
+Publication publish(int directory, const std::string& name, std::string_view data, bool replace)
 {
     std::uint64_t suffix;
     if (RAND_bytes(reinterpret_cast<unsigned char*>(&suffix), sizeof(suffix)) != 1) {
@@ -811,14 +810,6 @@ Publication publish(int directory, const std::string& name, std::string_view dat
         throw UserError("Could not write the AuthenticationServer database.");
     }
     if (replace) {
-        if (before_replace) {
-            try {
-                before_replace();
-            } catch (...) {
-                unlinkat(directory, temporary.c_str(), 0);
-                throw UserError("Could not retire the User Stats link. Wave kept the account.");
-            }
-        }
         if (renameat(directory, temporary.c_str(), directory, name.c_str()) != 0) {
             unlinkat(directory, temporary.c_str(), 0);
             throw UserError("Could not replace the AuthenticationServer database.");
@@ -1075,8 +1066,7 @@ CoreConfigUsers::SavedStats CoreConfigUsers::read_stats_account(std::string_view
 
 CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::string_view config_name,
                                                  std::string_view db_name, const Json& input,
-                                                 bool include_roster_change,
-                                                 const std::function<void()>& before_delete_commit) const
+                                                 bool include_roster_change) const
 {
     const bool list = action == "get_config_users";
     const bool detail = action == "get_config_user";
@@ -1194,7 +1184,7 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
             return {false, "This AuthenticationServer database exceeds Wave's 16 MiB "
                            "editing limit."};
         }
-        const auto status = publish(directory.get(), name, serialized, true, before_delete_commit);
+        const auto status = publish(directory.get(), name, serialized, true);
         return {true,
                 status == Publication::sync_failed ? "Users saved. The config directory could not be synced."
                                                    : "Saved AuthenticationServer users.",

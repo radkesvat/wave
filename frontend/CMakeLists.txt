@@ -65,9 +65,9 @@ configure_file("${lossless_json_SOURCE_DIR}/LICENSE.md"
 set(WAVE_STARTUP_CANVAS 080C10)
 set(WAVE_STARTUP_TEXT EAEBFF)
 set(wave_shell "${CMAKE_CURRENT_BINARY_DIR}/shell.html")
-set(wave_user_stats_script "${CMAKE_CURRENT_SOURCE_DIR}/user-stats-settings.js")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${wave_user_stats_script}")
-file(READ "${wave_user_stats_script}" WAVE_USER_STATS_SETTINGS)
+set(node_stats_controls "${CMAKE_CURRENT_SOURCE_DIR}/node-stats-controls.js")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${node_stats_controls}")
+file(READ "${node_stats_controls}" WAVE_NODE_STATS_CONTROLS)
 configure_file(shell.html "${wave_shell}" @ONLY)
 configure_file(theme_swatches.h.in "${CMAKE_CURRENT_BINARY_DIR}/theme_swatches.h" @ONLY)
 
@@ -98,7 +98,6 @@ add_executable(wave
     views/server_status_plot.cpp
     views/server_status_view.cpp
     views/settings_view.cpp
-    views/user_stats_settings_view.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp

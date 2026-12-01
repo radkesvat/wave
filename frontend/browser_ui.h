@@ -27,5 +27,10 @@ bool config_json_editor_ready();
 std::optional<std::string> read_config_json_editor_text();
 void close_config_json_editor();
 void finish_config_json_editor_frame();
+bool node_stats_control(const char* kind, const char* label, const char* value = "");
+void finish_node_stats_controls(bool covered);
+void focus_node_stats_options();
+int request_clipboard_copy(const char* text);
+int clipboard_copy_result(int id, bool cancel = false);
 
 } // namespace wave

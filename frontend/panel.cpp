@@ -1,5 +1,6 @@
 #include "panel.h"
 
+#include "browser_ui.h"
 #include "dialog.h"
 #include "preview_session.h"
 #include "theme.h"
@@ -12,7 +13,6 @@
 #include <imgui_internal.h>
 
 #ifdef WAVE_ENABLE_UI_DEMOS
-#include "browser_ui.h"
 #include <implot.h>
 #endif
 
@@ -1057,10 +1057,10 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
 #ifdef WAVE_ENABLE_UI_DEMOS
     tool_window_open = tool_window_open || state.imgui_demo_open || state.implot_demo_open;
 #endif
+    finish_node_stats_controls(popup_open || tool_window_open);
     if (tool_window_open) {
         state.console = {};
     }
-    finish_user_stats_settings_frame(state.settings.user_stats, session, popup_open || tool_window_open);
     ImGui::End();
 }
 

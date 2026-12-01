@@ -86,7 +86,7 @@
         clip-path: none;
         border: 1px solid var(--control-border);
         border-radius: .4rem;
-        background: var(--user-stats-canvas);
+        background: var(--settings-tab-canvas);
       }
 
       #settings-tabs button {
@@ -97,8 +97,65 @@
         border-radius: .3rem;
       }
 
-      #settings-tabs button:focus-visible { outline: 2px solid var(--user-stats-focus); }
+      #settings-tabs button:focus-visible { outline: 2px solid var(--settings-tab-focus); }
 
+      #node-stats-controls > :not(dialog) {
+        position: absolute;
+        box-sizing: border-box;
+        margin: 0;
+        font: inherit;
+        color: inherit;
+      }
+      #node-stats-controls > button {
+        appearance: none;
+        background: transparent;
+        border: 0;
+        color: transparent;
+        cursor: pointer;
+      }
+      #node-stats-controls > input, #node-stats-form input:not([type="checkbox"]) {
+        background: var(--settings-tab-canvas);
+        border: 1px solid var(--control-border);
+        border-radius: .25rem;
+        padding-inline: .35rem;
+      }
+      #node-stats-controls :focus-visible { outline: 2px solid var(--settings-tab-focus); }
+      #node-stats-controls .account-copy { clip-path: inset(50%); pointer-events: none; }
+      #node-stats-controls .account-copy:focus-visible {
+        clip-path: none;
+        pointer-events: auto;
+        width: auto !important;
+        background: var(--button-face);
+        border: 1px solid var(--control-border);
+        color: inherit;
+        z-index: 1;
+      }
+      #node-stats-dialog {
+        box-sizing: border-box;
+        width: min(25rem, calc(100% - 1.5rem));
+        max-height: calc(100dvh - 1.5rem);
+        margin: auto;
+        padding: 1rem;
+        border: 1px solid var(--control-border);
+        border-radius: .5rem;
+        background: var(--settings-tab-canvas);
+        color: inherit;
+        font: inherit;
+        overflow: auto;
+      }
+      #node-stats-dialog::backdrop { background: rgb(0 0 0 / 50%); }
+      #node-stats-title { margin: 0 0 .85rem; font-size: 1.15em; overflow-wrap: anywhere; }
+      #node-stats-form fieldset { display: grid; gap: .65rem; margin: 0 0 .65rem; border: 0; padding: 0; }
+      #node-stats-form legend { margin-bottom: .75rem; font-weight: bold; }
+      #node-stats-form input:not([type="checkbox"]) {
+        display: block; box-sizing: border-box; width: min(100%, 20rem); min-height: 2rem;
+        font: inherit; color: inherit;
+      }
+      #node-stats-form button {
+        min-height: 2rem; border: 1px solid var(--control-border); border-radius: .25rem;
+        background: var(--button-face); color: inherit; font: inherit;
+      }
+      #node-stats-form :disabled { opacity: .65; }
       #wave-text-input {
         position: fixed;
         opacity: 0.001;
@@ -199,7 +256,7 @@
         font-size: .875rem;
       }
 
-      :is(#wave-console-toolbar, #wave-user-stats) button {
+      #wave-console-toolbar button {
         border: 1px solid var(--control-border);
         border-radius: 5px;
         background: var(--button-face);
@@ -209,8 +266,8 @@
         font: inherit;
       }
 
-      :is(#wave-console-toolbar, #wave-user-stats) button:enabled:hover { background: var(--button-hover); }
-      :is(#wave-console-toolbar, #wave-user-stats) button:enabled:active { background: var(--button-pressed); }
+      #wave-console-toolbar button:enabled:hover { background: var(--button-hover); }
+      #wave-console-toolbar button:enabled:active { background: var(--button-pressed); }
 
       #wave-console-toolbar button { min-height: 32px; padding: 3px 10px; }
       #wave-console-toolbar button:enabled[aria-pressed="true"]:not(:active) { background: var(--terminal-selection); }
@@ -248,52 +305,7 @@
         white-space: nowrap;
       }
 
-      #wave-user-stats {
-        position: absolute;
-        box-sizing: border-box;
-        overflow: auto;
-        padding: .5rem 1rem 1rem;
-        background: var(--user-stats-canvas);
-        overscroll-behavior: contain;
-      }
-
-      #wave-user-stats h2, #wave-user-stats h3 { margin: 0 0 .45rem; line-height: 1.25; }
-      #wave-user-stats h2 { font-size: 1.25rem; }
-      #wave-user-stats h3 { font-size: 1rem; }
-      #wave-user-stats p { margin: .25rem 0 .65rem; overflow-wrap: anywhere; }
-      #wave-user-stats [role="status"]:empty { margin: 0; }
-      #wave-user-stats form { margin: 0; }
-      #wave-user-stats label { display: block; font-size: .875rem; }
-      #wave-user-stats fieldset {
-        min-width: 0;
-        padding: .7rem .8rem;
-        margin: .65rem 0 0;
-        border: 1px solid var(--control-border);
-        border-radius: .4rem;
-      }
-      #wave-user-stats #stats-settings { border: 0; margin: 0; padding: 0; }
-      #wave-user-stats legend { padding-inline: .25rem; font-weight: 650; }
-      #wave-user-stats :is(input, select, button) {
-        box-sizing: border-box;
-        min-height: 2rem;
-        max-width: 100%;
-      }
-      #wave-user-stats :is(input, select) {
-        width: min(100%, 30rem);
-        padding-inline: .45rem;
-        border: 1px solid var(--control-border);
-        border-radius: .3rem;
-        background: var(--button-face);
-        color: inherit;
-        font: inherit;
-      }
-      #wave-user-stats button { padding: .15rem .55rem; }
-      #wave-user-stats :focus-visible { outline: 2px solid var(--user-stats-focus); outline-offset: 2px; }
-      #wave-user-stats .stats-buttons { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .4rem; }
-      #wave-user-stats .stats-help { color: var(--user-stats-secondary); font-size: .875rem; }
-      #wave-user-stats input[readonly] { width: 100%; }
-
-      :is(#wave-console-toolbar, #wave-user-stats) :is(button, input, select):disabled {
+      #wave-console-toolbar :is(button, input, select):disabled {
         border-color: var(--disabled-border);
         background-color: var(--disabled-face);
         box-shadow: none;
@@ -327,11 +339,27 @@
     <div id="settings-tabs" role="tablist" aria-label="Settings tabs" hidden>
       <button type="button" role="tab">Panel</button>
       <button type="button" role="tab">Core</button>
-      <button id="settings-stats-tab" type="button" role="tab" aria-controls="wave-user-stats">User Stats</button>
     </div>
     <main>
       <div id="startup" class="startup-message" role="status" hidden>Loading Wave…</div>
       <noscript><div class="startup-message">Wave requires JavaScript and WebGL 2.</div></noscript>
+      <div id="node-stats-controls" role="group" aria-label="AuthenticationServer stats">
+        <dialog id="node-stats-dialog" aria-labelledby="node-stats-title">
+          <h2 id="node-stats-title"></h2>
+          <form id="node-stats-form" aria-label="Per-user stats options">
+            <fieldset>
+              <legend>Per-user stats</legend>
+              <label><input name="enabled" type="checkbox"> Enable per-user stats</label>
+              <label>Path <input name="path" type="text" placeholder="/staff" maxlength="129"
+                        autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+              <label>Port <input name="port" type="text" inputmode="numeric" autocomplete="off"></label>
+            </fieldset>
+            <button type="submit">Save</button>
+            <button type="button" name="retry" hidden>Retry</button>
+            <button type="button" name="cancel">Cancel</button>
+          </form>
+        </dialog>
+      </div>
       <canvas id="canvas" role="img" aria-label="Wave" tabindex="0"></canvas>
       <textarea id="wave-text-input" aria-label="Wave text input" tabindex="-1" autocomplete="off"
                 autocapitalize="off" spellcheck="false" rows="1" hidden></textarea>
@@ -348,90 +376,12 @@
       <section id="wave-json-editor" tabindex="-1" aria-keyshortcuts="Control+Shift+Space" hidden>
         <div id="wave-json-editor-status" role="status">Loading JSON editor…</div>
       </section>
-      <section id="wave-user-stats" role="tabpanel" aria-labelledby="settings-stats-tab" hidden>
-        <h2>User Stats</h2>
-        <p id="stats-status" role="status" aria-atomic="true"></p>
-        <button id="stats-reconnect" type="button" hidden>Reconnect</button>
-        <fieldset id="stats-settings" hidden>
-          <label for="stats-node">AuthenticationServer node</label>
-          <select id="stats-node"></select>
-          <div class="stats-buttons"><button id="stats-refresh-nodes" type="button">Refresh nodes</button></div>
-          <form id="stats-path-form" hidden>
-            <label for="stats-base-path">Public base path</label>
-            <input id="stats-base-path" type="text" placeholder="/stats/example" maxlength="129" autocomplete="off"
-                   autocapitalize="off" spellcheck="false" aria-describedby="stats-path-help">
-            <p id="stats-path-help" class="stats-help">
-              Start with a slash. Use ASCII letters, digits, hyphens or underscores in each segment.
-              Wave lowercases letters and removes one trailing slash. Clear the path and save to disable User Stats.
-            </p>
-            <div class="stats-buttons"><button id="stats-save-path" type="submit">Save stats path</button></div>
-          </form>
-          <div id="stats-node-actions" hidden>
-            <fieldset>
-              <legend>Active links</legend>
-              <p id="stats-grants-status" role="status" aria-atomic="true"></p>
-              <form id="stats-revoke-form" hidden>
-                <label for="stats-grants">Account with an active link</label>
-                <select id="stats-grants" required></select>
-                <div class="stats-buttons"><button id="stats-revoke" type="submit">Revoke link</button></div>
-              </form>
-              <div class="stats-buttons"><button id="stats-refresh-grants" type="button">Refresh active links</button></div>
-            </fieldset>
-            <fieldset>
-              <legend>Issue a private link</legend>
-              <p id="stats-roster-status" role="status" aria-atomic="true"></p>
-              <form id="stats-search-form">
-                <label for="stats-search">Find a saved account by name or ID</label>
-                <input id="stats-search" type="search" maxlength="512" autocomplete="off">
-                <div class="stats-buttons"><button id="stats-search-button" type="submit">Search users</button></div>
-              </form>
-              <div id="stats-user-picker" hidden>
-                <label for="stats-users">User roster</label>
-                <select id="stats-users"></select>
-              </div>
-              <div class="stats-buttons">
-                <button id="stats-refresh-users" type="button">Refresh users</button>
-                <button id="stats-back" type="button" hidden>Previous page</button>
-                <button id="stats-next" type="button" hidden>Next page</button>
-              </div>
-              <form id="stats-account-form">
-                <label for="stats-account-id">Account ID</label>
-                <input id="stats-account-id" type="text" inputmode="numeric" maxlength="20" autocomplete="off"
-                       pattern="[1-9][0-9]{0,19}" required>
-                <div class="stats-buttons"><button id="stats-confirm-account" type="submit">Verify account</button></div>
-              </form>
-              <p id="stats-issue-status" role="status" aria-atomic="true"></p>
-              <div id="stats-confirmation" hidden>
-                <h3 id="stats-confirm-heading" tabindex="-1">Confirm account</h3>
-                <p id="stats-confirm-identity"></p>
-                <p id="stats-confirm-changed" class="stats-help" hidden>The current account name differs from the roster selection.</p>
-                <p class="stats-help">Verify the account before issuing. This replaces any previous link for the account.</p>
-                <div class="stats-buttons">
-                  <button id="stats-issue" type="button">Issue link for this account</button>
-                  <button id="stats-cancel" type="button">Cancel</button>
-                </div>
-              </div>
-              <div id="stats-link" hidden>
-                <div class="stats-buttons">
-                  <button id="stats-copy" type="button">Copy private link</button>
-                  <button id="stats-reveal" type="button" aria-controls="stats-fallback" aria-expanded="false">Reveal private link</button>
-                  <button id="stats-dismiss" type="button">Dismiss link</button>
-                </div>
-                <div id="stats-fallback" hidden>
-                  <label for="stats-private-url">Private link</label>
-                  <input id="stats-private-url" type="text" readonly autocomplete="off" spellcheck="false">
-                </div>
-              </div>
-            </fieldset>
-          </div>
-        </fieldset>
-      </section>
     </main>
     <section id="wave-keyboard" aria-label="On-screen keyboard" hidden>
       <div id="wave-keyboard-keys"></div>
     </section>
     <script>
-@WAVE_USER_STATS_SETTINGS@
+@WAVE_NODE_STATS_CONTROLS@
       var Module = (() => {
         const basePath = location.pathname.slice(0, location.pathname.lastIndexOf("/"));
         const setupPage = ["/base-path", "/setup"].includes(location.pathname.slice(basePath.length));
@@ -599,7 +549,7 @@
         }
 
         const canvas = document.getElementById("canvas");
-        const userStats = createUserStatsSettings(canvas);
+        const nodeStats = createNodeStatsControls(document.getElementById("node-stats-controls"), canvas);
         const startup = document.getElementById("startup");
         const controls = document.getElementById("panel-controls");
         const menu = document.getElementById("menu");
@@ -1047,23 +997,45 @@
           });
         }
 
-        function copyText(text) {
+        async function copyText(text, active = () => true) {
           function copyEvent(event) {
             event.clipboardData.setData("text/plain", text);
             event.preventDefault();
           }
-          function copyOnHttp() {
-            if (writingClipboard) return;
-            writingClipboard = true;
-            document.addEventListener("copy", copyEvent);
-            try { document.execCommand("copy"); }
-            finally {
-              document.removeEventListener("copy", copyEvent);
-              writingClipboard = false;
+          if (navigator.clipboard?.writeText) {
+            try {
+              await navigator.clipboard.writeText(text);
+              return true;
+            } catch {
+              // Try the clipboard event used by browsers without the Clipboard API.
             }
           }
-          if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(copyOnHttp);
-          else copyOnHttp();
+          if (!active() || writingClipboard) return false;
+          writingClipboard = true;
+          document.addEventListener("copy", copyEvent);
+          try { return document.execCommand("copy"); }
+          catch { return false; }
+          finally {
+            document.removeEventListener("copy", copyEvent);
+            writingClipboard = false;
+          }
+        }
+
+        const clipboardCopies = new Map();
+        let nextClipboardCopy = 0;
+        function requestClipboardCopy(text) {
+          const id = ++nextClipboardCopy;
+          clipboardCopies.set(id, 0);
+          copyText(text, () => clipboardCopies.has(id)).then(ok => {
+            if (clipboardCopies.has(id)) clipboardCopies.set(id, ok ? 1 : -1);
+          });
+          return id;
+        }
+
+        function clipboardCopyResult(id, cancel) {
+          const result = clipboardCopies.get(id) ?? 0;
+          if (cancel || result) clipboardCopies.delete(id);
+          return result;
         }
 
         function showStartupError() {
@@ -1126,9 +1098,8 @@
             "--disabled-face": palette.canvas,
             "--disabled-border": palette.divider,
             "--disabled-text": palette.disabledText,
-            "--user-stats-canvas": palette.canvas,
-            "--user-stats-focus": palette.focus,
-            "--user-stats-secondary": palette.secondaryText
+            "--settings-tab-canvas": palette.canvas,
+            "--settings-tab-focus": palette.focus
           };
           for (const [property, color] of Object.entries(controlColors)) {
             document.documentElement.style.setProperty(property, color);
@@ -1411,9 +1382,8 @@
           authRequestHeaders, clearSetupToken,
           canvas, showPanel, updateDescription, registerHeaderControls, registerPanelPage, updateNavigation,
           updateConfigLinks, updateConfigTabs, updateSettingsTabs,
-          updateUserStatsForm: userStats.update, deliverUserStatsReply: userStats.reply,
-          setUserStatsTransport: userStats.setTransport,
           panelFocus, setTextInput, updateKeyboardState, contentViewport, installTextInput, copyText,
+          nodeStats, requestClipboardCopy, clipboardCopyResult,
           applyAppearance, updateConsole,
           openConfigJsonEditor, positionConfigJsonEditor, configJsonEditorText, closeConfigJsonEditor,
           startBackupRequest, chooseWorkspaceBackup, backupRequestPending, takeWorkspaceBackupReply,

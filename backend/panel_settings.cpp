@@ -1,4 +1,6 @@
 #include "panel_settings.h"
+#include "user_stats_links.h"
+#include "listener_socket.h"
 
 #include "auth_store.h"
 #include "panel_base_path.h"
@@ -633,13 +635,16 @@ bool PanelDatabase::save_panel_base_path(std::string_view previous, std::string_
     return true;
 }
 
-void PanelDatabase::save_panel_port(int port)
+void PanelDatabase::save_panel_port(int port, bool restart_required)
 {
     const auto lock = impl_->lock_write();
     auto current = impl_->read_existing();
     current["listen"]["port"] = port;
     impl_->save(current);
-    impl_->listener_restart_pending = true;
+    impl_->listener_restart_pending = restart_required;
+    if (!restart_required) {
+        impl_->settings.listen_port = port;
+    }
 }
 
 Json PanelDatabase::save_tls_settings(const std::optional<TlsSettings>& tls,
@@ -696,7 +701,7 @@ void PanelDatabase::finish_listener_restart(std::optional<PanelSettings> setting
 std::unique_ptr<httplib::Server> PanelDatabase::make_listener(const PanelSettings& settings) const
 {
     if (!settings.tls) {
-        return std::make_unique<httplib::Server>();
+        return std::make_unique<TransferableListener<httplib::Server>>();
     }
 #ifdef WAVE_ENABLE_AUTH
     return make_tls_server(*settings.tls, impl_->site_dir, settings.listen_port);
@@ -783,14 +788,28 @@ void PanelDatabase::save_core_configs(const Json& configs)
     impl_->save_fields({{"core_configs", configs}});
 }
 
-void PanelDatabase::save_core_configs_and_user_stats_links(const Json& configs, const Json& links)
+std::string PanelDatabase::prepare_user_stats_key(bool enable)
 {
-    impl_->save_fields({{"core_configs", configs}, {"user_stats_links", links}});
-}
-
-void PanelDatabase::save_user_stats_links(const Json& links)
-{
-    impl_->save_fields({{"user_stats_links", links}});
+    const auto lock = impl_->lock_write();
+    auto current = impl_->read_existing();
+    bool changed = current.erase("user_stats_links") != 0;
+    constexpr std::string_view field = "user_stats_key_v2";
+    if (!current.contains(field) && enable) {
+        current[field] = new_user_stats_key();
+        changed = true;
+    }
+    if (changed) {
+        impl_->save(current);
+    }
+    const auto stored = current.find(field);
+    if (stored == current.end()) {
+        return {};
+    }
+    const auto* key = stored->get_ptr<const std::string*>();
+    if (!key || key->empty()) {
+        throw std::runtime_error("The User Stats signing key in wave-db.json is invalid.");
+    }
+    return *key;
 }
 
 void PanelDatabase::save_core_reboot_resume(const Json& state)
@@ -900,7 +919,8 @@ std::string PanelDatabase::panel_backup_tls_error(const Json& panel) const
     return {};
 }
 
-void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& restore_id, const Json& auth_state)
+void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& restore_id, const Json& auth_state,
+                                           std::string_view user_stats_key)
 {
     const auto lock = impl_->lock_write();
     auto current = impl_->read_existing();
@@ -908,6 +928,7 @@ void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& res
     current["core_settings"] = manifest.at("core_settings");
     current["core_configs"] = manifest.at("configs");
     current.erase("user_stats_links");
+    current["user_stats_key_v2"] = user_stats_key;
     if (auto state = current.find("core_reboot_resume"); state != current.end() && state->is_object()) {
         state->erase("launch");
         state->erase("outcome");

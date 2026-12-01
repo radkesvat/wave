@@ -15,10 +15,9 @@ constexpr bool has_panel_prefix(std::string_view path, std::string_view prefix)
                               path[prefix.size()] == '/');
 }
 
-constexpr bool valid_panel_base_path(std::string_view path)
+constexpr bool valid_panel_path_segments(std::string_view path)
 {
-    if (path.size() < 2 || path.size() > max_panel_base_path_bytes || path.front() != '/' ||
-        has_panel_prefix(path, panel_setup_prefix)) {
+    if (path.size() < 2 || path.size() > max_panel_base_path_bytes || path.front() != '/') {
         return false;
     }
     constexpr std::string_view segment_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
@@ -34,6 +33,11 @@ constexpr bool valid_panel_base_path(std::string_view path)
         }
         path.remove_prefix(slash + 1);
     }
+}
+
+constexpr bool valid_panel_base_path(std::string_view path)
+{
+    return valid_panel_path_segments(path) && !has_panel_prefix(path, panel_setup_prefix);
 }
 
 } // namespace wave

@@ -153,12 +153,17 @@ bool loopback_authority(const Request& request)
         return false;
     }
     const auto host = request.get_header_value("Host");
-    if (host.starts_with('[')) {
-        const auto end = host.find(']');
-        return end != host.npos && loopback_address(host.substr(1, end - 1));
+    const auto end = host.starts_with('[') ? host.find(']') : host.find(':');
+    const bool bracketed = host.starts_with('[');
+    if (bracketed && end == host.npos) {
+        return false;
     }
-    const auto address = host.substr(0, host.find(':'));
-    return address == "localhost" || loopback_address(address);
+    const auto address = bracketed ? host.substr(1, end - 1) : host.substr(0, end);
+    const auto suffix = end == host.npos ? std::string{} : host.substr(end + static_cast<int>(bracketed));
+    const bool valid_address = bracketed ? address.find(':') != address.npos && loopback_address(address)
+                                         : address == "localhost" || loopback_address(address);
+    return valid_address && ((suffix.empty() && request.local_port == 80) ||
+                             suffix == ':' + std::to_string(request.local_port));
 }
 
 std::string_view cookie_name(bool secure)
@@ -338,17 +343,33 @@ std::string panel_route(std::string_view suffix)
     return pattern;
 }
 
+std::string user_stats_listener_origin(const PanelSettings& settings, int bound_port)
+{
+    if (bound_port < 1) {
+        return {};
+    }
+    if (settings.tls) {
+        return "https://" + tls_authority(settings.tls->domain, bound_port);
+    }
+    if (!loopback_address(settings.listen_host)) {
+        return {};
+    }
+    const auto& address = settings.listen_host;
+    const auto authority = address.find(':') == address.npos ? address : '[' + address + ']';
+    return "http://" + authority + (bound_port == 80 ? std::string{} : ':' + std::to_string(bound_port));
+}
+
 bool user_stats_transport_allowed(const Request& request, const std::string& listen_host)
 {
-    if (secure_transport(request)) {
-        return true;
+    if (request.has_header("Forwarded") || request.has_header("X-Forwarded-For") ||
+        request.has_header("X-Forwarded-Host") || request.has_header("X-Forwarded-Proto") ||
+        request.has_header("X-Forwarded-Port")) {
+        return false;
     }
-    // A plaintext exception requires an explicitly loopback-bound listener and
-    // real loopback socket endpoints. Host and forwarded headers cannot grant it.
-    return loopback_address(listen_host) && loopback_address(request.local_addr) &&
-           loopback_address(request.remote_addr) && loopback_authority(request) &&
-           !request.has_header("Forwarded") && !request.has_header("X-Forwarded-For") &&
-           !request.has_header("X-Forwarded-Host") && !request.has_header("X-Forwarded-Proto");
+    // The plaintext exception checks the configured bind and both socket endpoints.
+    return secure_transport(request) ||
+           (loopback_address(listen_host) && loopback_address(request.local_addr) &&
+            loopback_address(request.remote_addr) && loopback_authority(request));
 }
 
 std::function<bool()> websocket_session(const std::shared_ptr<AuthStore>& store,
@@ -388,21 +409,21 @@ void post_panel_json(Server& server, const std::string& route, PanelJsonHandler 
     });
 }
 
-void configure_user_stats_post(Server& server, const UserStatsRoutes& user_stats)
+void configure_user_stats_post(Server& server, int bound_port, const UserStatsRoutes& user_stats)
 {
     // Broad matcher registered after the panel POST handlers. The routing gates
     // admit only exact configured User Stats paths to this handler.
     post_panel_json(server, user_stats_post_route,
-                    [read = user_stats.read](const Request& req, Response& res, std::string_view body) {
+                    [read = user_stats.read, bound_port](const Request& req, Response& res, std::string_view body) {
         std::string error;
         const auto input = parse_plain_core_config_json(body, "Invalid User Stats request.", error);
         const auto token = text_field(input, "token");
-        if (!error.empty() || !input.is_object() || input.size() != 1 || token.size() != 97) {
+        if (!error.empty() || !input.is_object() || input.size() != 1 || token.size() < 69 || token.size() > 88) {
             not_found(res);
             return;
         }
         try {
-            const auto data = read(req.path, token);
+            const auto data = read(bound_port, req.path, token);
             if (data.is_null()) {
                 not_found(res);
             } else {
@@ -417,8 +438,8 @@ void configure_user_stats_post(Server& server, const UserStatsRoutes& user_stats
 
 void configure_authenticated_routes(Server& server, const std::filesystem::path& site_dir,
                                     std::shared_ptr<AuthStore> store, std::shared_ptr<PanelDatabase> database, bool secure,
-                                    const std::string& authority, const std::string& listen_host,
-                                    const UserStatsRoutes& user_stats)
+                                    const std::string& authority, const std::string& listen_host, int bound_port,
+                                    const UserStatsRoutes& user_stats, bool admin)
 {
     server.set_default_headers({{"Cache-Control", "no-store"},
                                 {"Referrer-Policy", "same-origin"},
@@ -431,7 +452,7 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
     server.set_static_file_compression_max_length(64 * 1024 * 1024);
 
     // The pre-routing hook checks the configured prefix before HTTP dispatch and WebSocket upgrades.
-    server.set_pre_routing_handler([store, database, secure, authority, listen_host, user_stats](
+    server.set_pre_routing_handler([store, database, secure, authority, listen_host, bound_port, user_stats, admin](
                                        const Request& req, Response& res) {
         const auto raw_path = std::string_view(req.target).substr(0, req.target.find('?'));
         if (raw_path != req.path) {
@@ -443,9 +464,9 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
         const bool read = req.method == "GET" || req.method == "HEAD";
         const bool bootstrap_redirect = bootstrap && read && (raw_path == "/" || raw_path == "/panel");
         const bool resume_setup = !bootstrap && read && raw_path == "/" && store->setup_token_required();
-        const bool entry_redirect = bootstrap_redirect || resume_setup;
-        if (!entry_redirect && !has_panel_prefix(raw_path, prefix)) {
-            if (!valid_panel_base_path(raw_path) || !user_stats.matches(raw_path)) {
+        const bool entry_redirect = admin && (bootstrap_redirect || resume_setup);
+        if (!admin || (!entry_redirect && !has_panel_prefix(raw_path, prefix))) {
+            if (!user_stats_route_base(raw_path) || !user_stats.matches(bound_port, raw_path)) {
                 return not_found(res);
             }
             set_user_stats_headers(res);
@@ -528,7 +549,7 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
 
     // A handler must match the route class permitted by pre-routing. In
     // particular, no wildcard panel handler may run under a different prefix.
-    server.set_pre_request_handler([database, user_stats, listen_host](const Request& req, Response& res) {
+    server.set_pre_request_handler([database, user_stats, listen_host, bound_port, admin](const Request& req, Response& res) {
         const auto* route = res.user_data.get<RequestRoute>(request_route_key);
         if (!route) {
             return not_found(res);
@@ -536,16 +557,21 @@ void configure_authenticated_routes(Server& server, const std::filesystem::path&
         const auto base = database->panel_base_path();
         const auto prefix = base.empty() ? panel_setup_prefix : std::string_view(base);
         if (*route == RequestRoute::user_stats) {
-            return req.matched_route == user_stats_post_route && !has_panel_prefix(req.path, prefix) &&
-                           user_stats.matches(req.path) &&
+            return req.matched_route == user_stats_post_route && (!admin || !has_panel_prefix(req.path, prefix)) &&
+                           user_stats.matches(bound_port, req.path) &&
                            user_stats_transport_allowed(req, listen_host)
                        ? Decision::Unhandled
                        : not_found(res);
         }
-        return req.matched_route != user_stats_post_route && req.matches.size() > 1 && req.matches[1].str() == prefix
+        return admin && req.matched_route != user_stats_post_route && req.matches.size() > 1 &&
+                       req.matches[1].str() == prefix
                    ? Decision::Unhandled
                    : not_found(res);
     });
+
+    if (!admin) {
+        return;
+    }
 
     const auto page = [store, secure, index = (site_dir / "index.html").string()](const Request& req, Response& res) {
         const auto prefix = req.matches[1].str();

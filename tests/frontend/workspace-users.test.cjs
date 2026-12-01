@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { randomBytes } = require('node:crypto');
 const {
     setupWorkspace,
     coreDesktop,
@@ -40,6 +41,179 @@ async function openOfflineEditor(page, y = 226, item = 1) {
     await click(page, rosterColumnX.options, y);
     await click(page, rosterColumnX.options + 40, y + 18 + 23 * item);
 }
+
+test('scopes stats options to the node and copies each account URL from its row', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read'] });
+    const data = fixture('stopped');
+    const config = { name: 'Stats fixture',
+        nodes: ['staff', 'customers'].map(name => ({ name, type: 'AuthenticationServer' })) };
+    data.server.core.configs = [{
+        id: 11, name: config.name, enabled: true, active: false, auth_nodes: ['staff', 'customers'],
+        users_access: { customers: offlineAccess },
+    }];
+    const preview = await mockPreview(page, data);
+    const customers = { config_id: 11, node: 'customers' };
+    const options = { options: 'saved-options', enabled: false, base_path: '/legacy', port: 8443, transport_allowed: true };
+    const john = { id: '9007199254740993', name: 'John', enabled: true };
+    const paul = { id: '9007199254740994', name: 'Paul', enabled: false };
+    const mac = randomBytes(32).toString('hex');
+    const link = id => `https://stats.example:9444/customers/${id}#v2.1800000000000.${mac}`;
+    const optionsButton = page.getByRole('button', { name: 'Node options' });
+    const openOptions = () => optionsButton.press('Enter');
+    const dialogFor = node => page.getByRole('dialog', { name: `Options for ${node}`, exact: true });
+    const dialog = dialogFor('customers');
+    const form = dialog.getByRole('form', { name: 'Per-user stats options for customers' });
+    async function focused(control) {
+        const element = await control.elementHandle({ timeout });
+        await page.waitForFunction(el => el === document.activeElement, element, { timeout });
+    }
+    async function expectSaveLog(message) {
+        await page.waitForFunction(text => document.querySelector('#canvas').getAttribute('aria-label')
+            .includes('Latest log: ' + text), message, { timeout });
+        assert.equal(await dialog.evaluate(el => el.matches(':modal')), true);
+        assert.equal((await dialog.innerText()).includes(message), false);
+        const description = await page.locator('#canvas').getAttribute('aria-label');
+        assert.equal(description.split(message).length - 1, 1, 'Only the Logs pane reports the save result.');
+    }
+    const copyRow = (y = 226) => openOfflineEditor(page, y, 4);
+    let next = 0;
+    async function request(action, fields) {
+        const call = await preview.action(next++);
+        assertRequest(call.request, { action, ...fields });
+        return call;
+    }
+    await page.addInitScript(() => {
+        window.copiedStatsUrls = [];
+        window.blockClipboard = false;
+        Object.defineProperty(navigator.clipboard, 'writeText', { value: async text => {
+            if (window.blockClipboard) throw new DOMException('Denied', 'NotAllowedError');
+            window.copiedStatsUrls.push(text);
+        } });
+        document.execCommand = () => false;
+    });
+    try {
+        await page.goto(workspace.url);
+        await page.getByRole('link', { name: config.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        (await request('get_core_config', { id: 11 })).reply({ result: { config, revision: 'fixture', editable: true } });
+        await selectConfigTab(page, 'staff');
+        await openOptions();
+        const staffOptions = await request('user_stats_get_options', { config_id: 11, node: 'staff' });
+        const staffDialog = dialogFor('staff');
+        await staffDialog.waitFor({ timeout });
+        assert.equal(await staffDialog.evaluate(el => el.matches(':modal')), true);
+        await page.keyboard.press('Escape');
+        await staffDialog.waitFor({ state: 'hidden', timeout });
+        await focused(optionsButton);
+        await selectConfigTab(page, 'customers');
+        const { subscription } = await preview.rosterAction(0);
+        await preview.roster(subscription, [john]);
+        await status(page, /1 users\./);
+        // On this desktop roster the search field sits at x=420. Search at
+        // the Options button's height to verify both belong to the same row.
+        const bounds = await optionsButton.boundingBox();
+        const toolbarY = bounds.y + bounds.height / 2;
+        await replaceText(page, 420, toolbarY, 'no match');
+        await status(page, /0 matches of 1 users/);
+        await replaceText(page, 420, toolbarY, '');
+        await status(page, /1 users\./);
+        await openOptions();
+        (await request('user_stats_get_options', customers)).reply({ result: options });
+        staffOptions.reply({ result: { ...options, base_path: '/staff', port: 7443 } });
+
+        const enable = form.getByRole('checkbox', { name: 'Enable per-user stats' });
+        await focused(enable);
+        await page.locator('#canvas').evaluate(el => el.focus());
+        await focused(enable);
+        assert.equal(await enable.isChecked(), false);
+        assert.equal(await form.getByRole('textbox', { name: 'Path' }).inputValue(), '/legacy');
+        assert.equal(await form.getByRole('textbox', { name: 'Port' }).inputValue(), '8443');
+        await page.keyboard.press('Space');
+        await page.keyboard.press('Tab');
+        assert.equal(await form.getByRole('textbox', { name: 'Path' }).evaluate(el => el === document.activeElement), true);
+        await form.getByRole('textbox', { name: 'Path' }).fill('/Customers/');
+        await form.getByRole('textbox', { name: 'Port' }).fill('0');
+        await form.getByRole('textbox', { name: 'Port' }).press('Enter');
+        await expectSaveLog('Enter a port from 1 to 65535.');
+        assert.equal(preview.actions.length, next, 'Invalid input remains local.');
+        await form.getByRole('textbox', { name: 'Port' }).fill('9443');
+        await form.getByRole('textbox', { name: 'Port' }).press('Enter');
+        const expected = { ...customers, previous_options: 'saved-options', enabled: true, base_path: '/Customers/', port: 9443 };
+        const occupied = 'Port 9443 is in use.';
+        (await request('user_stats_set_options', expected)).reply({
+            ok: false, feedback: occupied, feedback_in_logs_only: true,
+        });
+        await expectSaveLog(occupied);
+        assert.equal(await form.getByRole('textbox', { name: 'Path' }).inputValue(), '/Customers/');
+        assert.equal(await form.getByRole('textbox', { name: 'Port' }).inputValue(), '9443');
+        const savedFeedback = 'Saved User Stats options.';
+        const saved = { ...options, options: 'new-options', enabled: true, base_path: '/customers', port: 9443 };
+        await form.getByRole('button', { name: 'Save' }).press('Enter');
+        (await request('user_stats_set_options', expected)).reply({
+            feedback: savedFeedback, feedback_in_logs_only: true, result: saved,
+        });
+        await expectSaveLog(savedFeedback);
+        assert.equal(await enable.isChecked(), true);
+        assert.equal(await form.getByRole('textbox', { name: 'Path' }).inputValue(), '/customers');
+        assert.equal(await form.getByRole('textbox', { name: 'Port' }).inputValue(), '9443');
+        await form.getByRole('textbox', { name: 'Port' }).fill('9444');
+        await form.getByRole('button', { name: 'Save' }).press('Enter');
+        (await request('user_stats_set_options', {
+            ...customers, previous_options: 'new-options', enabled: true, base_path: '/customers', port: 9444,
+        })).reply({
+            feedback: savedFeedback, feedback_in_logs_only: true, result: { ...saved, options: 'next-options', port: 9444 },
+        });
+        await form.getByRole('textbox', { name: 'Path' }).fill('/cancelled');
+        await form.getByRole('button', { name: 'Cancel' }).press('Enter');
+        await dialog.waitFor({ state: 'hidden', timeout });
+        await focused(optionsButton);
+        await status(page, /1 users\./);
+        assert.equal(preview.actions.length, next, 'Cancel makes no request.');
+
+        await copyRow();
+        (await request('user_stats_copy_url', { ...customers, user_id: john.id })).reply({ result: { url: link(john.id) } });
+        await expectLoggedOnce(page, 'Stats URL copied.');
+        assert.deepEqual(await page.evaluate(() => window.copiedStatsUrls), [link(john.id)]);
+        assert.equal((await page.locator('#canvas').getAttribute('aria-label')).includes(mac), false);
+        assert.equal(await page.getByRole('button', { name: 'Dismiss' }).count(), 0);
+        await copyRow();
+        await page.evaluate(() => { window.blockClipboard = true; });
+        (await request('user_stats_copy_url', { ...customers, user_id: john.id })).reply({ result: { url: link(john.id) } });
+        await status(page, /Latest log: Clipboard unavailable/);
+        const copyFailure = await page.locator('#canvas').getAttribute('aria-label');
+        assert.equal(copyFailure.split('Clipboard unavailable').length - 1, 1);
+        assert.equal(copyFailure.includes(mac), false);
+        assert.equal(await page.getByRole('button', { name: 'Dismiss' }).count(), 0);
+        await page.getByRole('button', { name: `Reveal stats URL for account ${john.id}` }).press('Enter');
+        (await request('user_stats_copy_url', { ...customers, user_id: john.id })).reply({ result: { url: link(john.id) } });
+        const reveal = page.getByRole('textbox', { name: 'Private stats URL' });
+        assert.equal(await reveal.inputValue(), link(john.id));
+        assert.equal(await reveal.evaluate(el => el.readOnly && document.activeElement === el &&
+            el.selectionStart === 0 && el.selectionEnd === el.value.length), true);
+        const previousField = await reveal.elementHandle();
+        await reveal.press('Control+c');
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link(john.id));
+        assert.deepEqual(await page.evaluate(() => window.copiedStatsUrls), [link(john.id)]);
+        await selectConfigTab(page, 'staff');
+        await status(page, /staff tab\./);
+        assert.equal(await reveal.count(), 0);
+        assert.equal(await previousField.evaluate(el => el.value), '');
+        assert.equal((await page.locator('#canvas').getAttribute('aria-label')).includes(mac), false);
+
+        await selectConfigTab(page, 'customers');
+        await preview.roster((await preview.rosterAction(2)).subscription, [john, paul]);
+        await status(page, /2 users\./);
+        assert.equal(await reveal.count(), 0);
+        await page.evaluate(() => { window.blockClipboard = false; });
+        await page.getByRole('button', { name: `Copy stats URL for account ${paul.id}` }).press('Enter');
+        (await request('user_stats_copy_url', { ...customers, user_id: paul.id })).reply({ result: { url: link(paul.id) } });
+        await expectLoggedOnce(page, 'Stats URL copied.');
+        assert.deepEqual(await page.evaluate(() => window.copiedStatsUrls), [link(john.id), link(paul.id)]);
+        assert.equal(preview.actions.length, next, 'Copy needs only the account-scoped request.');
+    } finally {
+        await page.close();
+    }
+});
 
 test('edits WaterWall user access and limits and creates a user with an exact ID while offline', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });

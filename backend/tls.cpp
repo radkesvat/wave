@@ -1,4 +1,5 @@
 #include "tls.h"
+#include "listener_socket.h"
 
 #include <httplib.h>
 #include <openssl/err.h>
@@ -222,7 +223,7 @@ std::unique_ptr<httplib::Server> make_tls_server(const TlsSettings& settings, co
     validate_tls_settings(settings, port);
     require_private_location(settings.certificate_chain, site_dir);
     require_private_location(settings.private_key, site_dir);
-    auto server = std::make_unique<httplib::SSLServer>([](httplib::tls::ctx_t context) {
+    auto server = std::make_unique<TransferableListener<httplib::SSLServer>>([](httplib::tls::ctx_t context) {
         return SSL_CTX_set_min_proto_version(static_cast<SSL_CTX*>(context), TLS1_2_VERSION) == 1;
     });
     if (!server->is_valid()) {
@@ -243,6 +244,25 @@ std::unique_ptr<httplib::Server> make_tls_server(const TlsSettings& settings, co
     if (!key_context || EVP_PKEY_check(key_context.get()) != 1 ||
         SSL_CTX_use_PrivateKey(context, key.get()) != 1 || SSL_CTX_check_private_key(context) != 1) {
         throw std::runtime_error("Cannot use the supplied TLS private key.");
+    }
+    return server;
+}
+
+std::unique_ptr<httplib::Server> clone_tls_listener(const httplib::Server& listener)
+{
+    const auto& active = dynamic_cast<const httplib::SSLServer&>(listener);
+    auto* source = static_cast<SSL_CTX*>(active.tls_context());
+    auto server = std::make_unique<TransferableListener<httplib::SSLServer>>([source](httplib::tls::ctx_t handle) {
+        auto* context = static_cast<SSL_CTX*>(handle);
+        STACK_OF(X509)* chain = nullptr;
+        return SSL_CTX_set_min_proto_version(context, SSL_CTX_get_min_proto_version(source)) == 1 &&
+               SSL_CTX_use_certificate(context, SSL_CTX_get0_certificate(source)) == 1 &&
+               SSL_CTX_use_PrivateKey(context, SSL_CTX_get0_privatekey(source)) == 1 &&
+               SSL_CTX_get0_chain_certs(source, &chain) == 1 &&
+               SSL_CTX_set1_chain(context, chain) == 1;
+    });
+    if (!server->is_valid()) {
+        throw std::runtime_error("Cannot reuse the active HTTPS certificate and key for User Stats.");
     }
     return server;
 }

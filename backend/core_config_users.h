@@ -58,8 +58,7 @@ class CoreConfigUsers {
     SavedStats read_stats_account(std::string_view config_name, std::string_view db_name, std::string_view user_id,
                                   const StatsFileRevision& expected) const;
     Result execute(std::string_view action, std::string_view config_name, std::string_view db_name,
-                   const nlohmann::json& input, bool include_roster_change = false,
-                   const std::function<void()>& before_delete_commit = {}) const;
+                   const nlohmann::json& input, bool include_roster_change = false) const;
 
   private:
     std::string prepare(std::string_view config_name, std::string_view db_name, bool& created,

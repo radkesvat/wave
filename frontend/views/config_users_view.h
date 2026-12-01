@@ -20,6 +20,28 @@ struct ConfigUsersState {
     enum class Mutation { create, edit, remove, password, toggle, reset_traffic };
     enum class Column : unsigned { id = 1, name, enabled, options, traffic_usage, upload_speed, download_speed, expiry, group };
 
+    enum class StatsUrlAction { copy, reveal };
+
+    struct StatsOptions {
+        std::optional<std::uint64_t> request;
+        nlohmann::json previous;
+        std::string path;
+        std::string port;
+        bool open = false;
+        bool loaded = false;
+        bool saving = false;
+        bool enabled = false;
+        bool transport_allowed = false;
+    };
+
+    struct StatsLink {
+        std::optional<std::uint64_t> request;
+        std::string account;
+        std::string url;
+        int clipboard = 0;
+        StatsUrlAction action = StatsUrlAction::copy;
+    };
+
     Source source = Source::blocked;
     int config_id = 0;
     std::string node;
@@ -28,6 +50,8 @@ struct ConfigUsersState {
     std::string availability;
     std::string binding_error;
     nlohmann::json grants;
+    StatsOptions stats_options;
+    StatsLink stats_link;
     Editor editor = Editor::none;
     Section section = Section::account;
     Detail detail = Detail::open;
@@ -114,6 +138,7 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const n
                        std::string_view core_state, bool active, bool legacy_live);
 void render_config_users(ConfigUsersState& state, PreviewSession& session, int config_id,
                          std::string_view node, bool narrow);
+void clear_config_user_stats_link(ConfigUsersState& state, PreviewSession& session);
 void hide_config_users(ConfigUsersState& state, PreviewSession& session);
 std::string describe_config_users(const ConfigUsersState& state, const PreviewSession& session);
 void abandon_config_users(ConfigUsersState& state, PreviewSession& session);

@@ -70,11 +70,11 @@ async function rebootFixture(t) {
         }
         return startWave();
     }
-    async function createConfig(name, enabled = true) {
+    async function createConfig(name, enabled = true, nodes = [sink]) {
         const created = coreState(await perform('create_core_config', { name }));
         const { id } = created.configs.find(row => row.name === name);
         const { result: { config, revision } } = await perform('get_core_config', { id });
-        await perform('save_core_config', { id, config: { ...config, nodes: [sink] }, revision });
+        await perform('save_core_config', { id, config: { ...config, nodes }, revision });
         if (enabled) await perform('set_core_config_enabled', { id, enabled });
         return id;
     }
@@ -118,7 +118,8 @@ async function rebootFixture(t) {
 test('resumes the last launch on a different boot after opting in while running', linuxOnly, async t => {
     const wave = await rebootFixture(t);
     await wave.setResume(false);
-    const gateway = await wave.createConfig('Gateway');
+    const node = 'Subscriber accounts';
+    const gateway = await wave.createConfig('Gateway', true, [sink, { name: node, type: 'AuthenticationServer' }]);
     const monitor = await wave.createConfig('Monitor');
     const staged = await wave.createConfig('Staged config', false);
     const monitorFile = wave.file('Monitor');
@@ -128,7 +129,17 @@ test('resumes the last launch on a different boot after opting in while running'
     const stagedSettings = { misc: { workers: 3 } };
     await wave.perform('apply_core_settings', { settings: effective });
     const prior = await wave.startCore();
+    const priorRecord = await wave.launchRecord();
+    const statsScope = { config_id: gateway, node };
+    const { result: { options, port } } = await wave.perform('user_stats_get_options', statsScope);
+    const base_path = '/reboot-stats';
+    await wave.perform('user_stats_set_options', { ...statsScope, previous_options: options, base_path, port, enabled: true });
     const saved = await wave.getConfig(gateway);
+    assert.notEqual(saved.revision, priorRecord.configs[0].revision);
+    assert.deepEqual(await wave.launchRecord(), {
+        ...priorRecord, configs: [{ ...priorRecord.configs[0], revision: saved.revision }, ...priorRecord.configs.slice(1)],
+    });
+    assert.deepEqual(JSON.parse(await readFile(wave.core.processFile, 'utf8')), prior);
     const draft = { ...saved.config, nodes: [...saved.config.nodes, { name: 'Draft sink', type: 'BlackHole' }] };
     await wave.perform('save_core_config_draft', {
         id: gateway, config: draft, base_revision: saved.revision, revision: null,
@@ -158,6 +169,12 @@ test('resumes the last launch on a different boot after opting in while running'
     const graph = await wave.getConfig(gateway);
     assert.deepEqual(graph.config, saved.config);
     assert.deepEqual(graph.draft.config, draft);
+    const { result: resumedStats } = await wave.perform('user_stats_get_options', statsScope);
+    assert.equal(resumedStats.enabled, true);
+    assert.equal(resumedStats.base_path, base_path);
+    assert.equal(resumedStats.port, port);
+    const page = await fetch(new URL(`${base_path}/1`, wave.fixture.origin), { signal: AbortSignal.timeout(timeout) });
+    assert.equal(page.status, 200);
     const { data } = await wave.perform('refresh');
     assert.deepEqual(data.core_settings, stagedSettings);
 

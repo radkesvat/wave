@@ -3,6 +3,7 @@
 #include "dialog.h"
 #include "schematic_users_ui.h"
 #include "unicode_casefold.h"
+#include "user_stats_config.h"
 #include "view_helpers.h"
 #include "waterwall_schematic.h"
 
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <format>
 #include <limits>
 #include <tuple>
@@ -28,6 +30,7 @@ using Detail = ConfigUsersState::Detail;
 using Column = ConfigUsersState::Column;
 using Mutation = ConfigUsersState::Mutation;
 using Source = ConfigUsersState::Source;
+using StatsUrlAction = ConfigUsersState::StatsUrlAction;
 using Section = ConfigUsersState::Section;
 using theme::Color;
 using view::Json;
@@ -153,36 +156,55 @@ std::optional<std::uint64_t> parse_gigabytes_as_megabytes(std::string_view text)
     return parse_unsigned(megabytes);
 }
 
-void clear_password(std::string& password)
+void clear_secret(std::string& value)
 {
-    std::ranges::fill(password, '\0');
-    password.clear();
+    std::ranges::fill(value, '\0');
+    value.clear();
 }
 
-void clear_secrets(ConfigUsersState& state)
+void clear_secret_input(unsigned id)
 {
-    clear_password(state.password);
-    clear_password(state.saved_password);
-    if (!state.password_input_id) {
+    if (!id) {
         return;
     }
     auto& context = *ImGui::GetCurrentContext();
-    if (context.ActiveId == state.password_input_id) {
+    if (context.ActiveId == id) {
         ImGui::ClearActiveID();
     }
-    if (auto* input = ImGui::GetInputTextState(state.password_input_id)) {
+    if (auto* input = ImGui::GetInputTextState(id)) {
         std::fill(input->TextA.begin(), input->TextA.end(), '\0');
         std::fill(input->TextToRevertTo.begin(), input->TextToRevertTo.end(), '\0');
         std::fill(input->CallbackTextBackup.begin(), input->CallbackTextBackup.end(), '\0');
         input->ID = 0;
     }
     auto& deactivated = context.InputTextDeactivatedState;
-    if (deactivated.ID == state.password_input_id) {
+    if (deactivated.ID == id) {
         std::fill(deactivated.TextA.begin(), deactivated.TextA.end(), '\0');
         deactivated.ID = 0;
     }
-    state.password_input_id = 0;
 }
+
+void clear_secrets(ConfigUsersState& state)
+{
+    clear_secret(state.password);
+    clear_secret(state.saved_password);
+    clear_secret_input(std::exchange(state.password_input_id, 0));
+}
+
+} // namespace
+
+void clear_config_user_stats_link(ConfigUsersState& state, PreviewSession& session)
+{
+    auto& link = state.stats_link;
+    session.abandon(link.request);
+    if (link.clipboard) {
+        clipboard_copy_result(link.clipboard, true);
+    }
+    clear_secret(link.url);
+    link = {};
+}
+
+namespace {
 
 void select_user(ConfigUsersState& state, Editor editor, const Json& user = {})
 {
@@ -851,6 +873,165 @@ bool can_lookup(const ConfigUsersState& state)
     return state.source == Source::offline ? state.binding_error.empty() : allowed(state, "get-user");
 }
 
+void load_stats_options(ConfigUsersState::StatsOptions& options, PreviewSession& session, int config_id,
+                        std::string_view node)
+{
+    options.request = session.submit({{"action", "user_stats_get_options"}, {"config_id", config_id},
+                                      {"node", node}}, 5000);
+}
+
+// clang-format off
+EM_JS_DEPS(update_node_stats_form, "$stringToNewUTF8");
+EM_JS(char*, update_node_stats_form, (unsigned scope, const char* node, bool loaded, bool pending, bool saving,
+                                     bool ready, bool transport, bool enabled, const char* path, const char* port), {
+    const event = Module['nodeStats'].options(scope, UTF8ToString(node), !!loaded, !!pending, !!saving, !!ready,
+        !!transport, !!enabled, UTF8ToString(path), UTF8ToString(port));
+    return event === null ? 0 : stringToNewUTF8(event);
+});
+// clang-format on
+
+void render_stats_options(ConfigUsersState::StatsOptions& options, PreviewSession& session, int config_id,
+                          const std::string& node)
+{
+    if (auto reply = session.take_reply(options.request)) {
+        if (reply->ok()) {
+            options.loaded = true;
+            options.enabled = view::bool_field(reply->result, "enabled");
+            options.path = view::string_field(reply->result, "base_path");
+            const auto& port = view::field(reply->result, "port");
+            options.port = port.is_number_integer() && port >= 1 && port <= 65535 ? port.dump() : "";
+            options.transport_allowed = view::bool_field(reply->result, "transport_allowed");
+            options.previous = view::field(reply->result, "options");
+            if (!options.saving) {
+                const auto error = view::string_field(reply->result, "route_error");
+                if (!error.empty()) {
+                    session.add_local_log("warning", error);
+                } else if (!options.transport_allowed) {
+                    session.add_local_log("warning", "Per-user stats require HTTPS or a panel bound to a numeric loopback address.");
+                }
+            }
+        }
+        options.saving = false;
+    }
+    if (!options.open) {
+        return;
+    }
+    auto* text = update_node_stats_form(ImGui::GetID("Node stats form"), node.c_str(), options.loaded,
+        options.request.has_value(), options.saving, session.ready(), options.transport_allowed,
+        options.enabled, options.path.c_str(), options.port.c_str());
+    if (!text) {
+        return;
+    }
+    const auto event = Json::parse(text, nullptr, false);
+    std::free(text);
+    const auto action = view::string_field(event, "action");
+    options.enabled = view::bool_field(event, "enabled");
+    options.path = view::string_field(event, "path");
+    options.port = view::string_field(event, "port");
+    if (action == "cancel" && !options.saving) {
+        session.abandon(options.request);
+        options = {};
+        focus_node_stats_options();
+    } else if (action == "retry" && !options.request) {
+        if (!session.ready()) {
+            session.start(true);
+        } else {
+            load_stats_options(options, session, config_id, node);
+        }
+    } else if (action == "save" && options.loaded && !options.request && session.ready()) {
+        const auto port = parse_unsigned(options.port);
+        if ((options.enabled || !options.path.empty()) && !normalize_user_stats_base_path(options.path)) {
+            session.add_local_log("error", "Enter a path up to 128 bytes with a leading slash and ASCII letters, "
+                                           "digits, hyphens or underscores in each segment.");
+        } else if (!port || *port < 1 || *port > 65535) {
+            session.add_local_log("error", "Enter a port from 1 to 65535.");
+        } else {
+            options.request = session.submit({{"action", "user_stats_set_options"}, {"config_id", config_id},
+                                               {"node", node}, {"previous_options", options.previous},
+                                               {"enabled", options.enabled}, {"base_path", options.path},
+                                               {"port", *port}}, 10000);
+            options.saving = options.request.has_value();
+        }
+    }
+}
+
+void request_stats_url(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
+                       std::string_view account, StatsUrlAction action)
+{
+    clear_config_user_stats_link(state, session);
+    auto& link = state.stats_link;
+    link.account = account;
+    link.action = action;
+    link.request = session.submit({{"action", "user_stats_copy_url"}, {"config_id", config_id}, {"node", node},
+                                   {"user_id", account}}, 10000);
+}
+
+std::optional<StatsUrlAction> stats_url_shortcut(std::string_view id)
+{
+    const auto copy = std::format("Copy stats URL for account {}", id);
+    const auto reveal = std::format("Reveal stats URL for account {}", id);
+    const bool copy_pressed = node_stats_control("copy", copy.c_str());
+    if (node_stats_control("reveal", reveal.c_str())) {
+        return StatsUrlAction::reveal;
+    }
+    return copy_pressed ? std::optional(StatsUrlAction::copy) : std::nullopt;
+}
+
+void stats_url_menu(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
+                    std::string_view id)
+{
+    if (ImGui::MenuItem("Copy stats URL")) {
+        request_stats_url(state, session, config_id, node, id, StatsUrlAction::copy);
+    }
+    if (ImGui::MenuItem("Reveal stats URL")) {
+        request_stats_url(state, session, config_id, node, id, StatsUrlAction::reveal);
+    }
+}
+
+void render_stats_link(ConfigUsersState& state, PreviewSession& session)
+{
+    auto& link = state.stats_link;
+    if (link.account.empty()) {
+        return;
+    }
+    const auto& account = state.editor == Editor::edit ? state.user_id : state.selection;
+    if (account != link.account || !session.document_visible() || !session.ready() ||
+        (state.editor != Editor::none && state.editor != Editor::edit) || !can_lookup(state)) {
+        clear_config_user_stats_link(state, session);
+        return;
+    }
+    if (auto reply = session.take_reply(link.request); reply && reply->ok()) {
+        const auto* url = view::field(reply->result, "url").get_ptr<const std::string*>();
+        if (!url || !(url->starts_with("https://") || url->starts_with("http://"))) {
+            session.add_local_log("error", "Wave returned an invalid stats URL.");
+        } else if (link.action == StatsUrlAction::copy) {
+            link.clipboard = request_clipboard_copy(url->c_str());
+        } else {
+            link.url = *url;
+            session.add_local_log("info", "Stats URL revealed for manual copying.");
+        }
+    }
+    if (link.clipboard) {
+        const auto result = clipboard_copy_result(link.clipboard);
+        if (result != 0) {
+            link.clipboard = 0;
+            session.add_local_log(result > 0 ? "success" : "warning",
+                result > 0 ? "Stats URL copied." : "Clipboard unavailable. Choose Reveal stats URL to copy it manually.");
+        }
+    }
+    if (!link.url.empty()) {
+        const bool dismiss = theme::button("Dismiss##stats-link");
+        if (node_stats_control("button", "Dismiss") || dismiss) {
+            clear_config_user_stats_link(state, session);
+            return;
+        }
+        ImGui::SetNextItemWidth(-1);
+        // The native read-only field handles selection and the browser's Copy command.
+        ImGui::InvisibleButton("##stats URL", {ImGui::CalcItemWidth(), ImGui::GetFrameHeight()});
+        node_stats_control("url", "Private stats URL", link.url.c_str());
+    }
+}
+
 bool can_edit(const ConfigUsersState& state)
 {
     return state.source == Source::offline ? state.editable && state.binding_error.empty()
@@ -1268,6 +1449,7 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
     ImGui::BeginDisabled(state.mutation_request.has_value());
     if (theme::button(granted && !state.mutation_uncertain ? "Cancel" : "Close")) {
         session.abandon(state.detail_request);
+        clear_config_user_stats_link(state, session);
         select_user(state, Editor::none);
         state.mutation_message.clear();
         state.mutation_uncertain = false;
@@ -1286,6 +1468,25 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
         ImGui::EndDisabled();
         if (!patch.fields.empty()) {
             ImGui::SetItemTooltip("Save or cancel your account edits before changing the password.");
+        }
+    }
+    if (state.editor == Editor::edit && can_lookup(state)) {
+        ImGui::SameLine();
+        const auto button_width = ImGui::CalcTextSize("Options").x + 2 * ImGui::GetStyle().FramePadding.x;
+        if (ImGui::GetContentRegionAvail().x < button_width) {
+            ImGui::NewLine();
+        }
+        ImGui::BeginDisabled(!available || pending || state.draft_removed || state.draft_scope_lost);
+        if (theme::button("Options##account-details")) {
+            ImGui::OpenPopup("Account details options");
+        }
+        if (const auto action = stats_url_shortcut(state.user_id)) {
+            request_stats_url(state, session, config_id, node, state.user_id, *action);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::BeginPopup("Account details options")) {
+            stats_url_menu(state, session, config_id, node, state.user_id);
+            ImGui::EndPopup();
         }
     }
     if (pending) {
@@ -1448,6 +1649,7 @@ void invalidate_roster_access(ConfigUsersState& state, PreviewSession& session, 
     state.editable = false;
     state.order_dirty = true;
     state.options_id.clear();
+    clear_config_user_stats_link(state, session);
     if (state.selection_from_roster || !list_denial) {
         state.selection.clear();
         state.selection_from_roster = false;
@@ -1651,6 +1853,9 @@ void rebuild_order(ConfigUsersState& state, const UsersRoster* roster, double no
 
 void select_account(ConfigUsersState& state, PreviewSession& session, std::string_view id)
 {
+    if (state.selection != id) {
+        clear_config_user_stats_link(state, session);
+    }
     if (state.detail == Detail::lookup ||
         (state.detail_id != id && (state.detail == Detail::open || state.detail == Detail::open_saved_password ||
                                   state.detail == Detail::password))) {
@@ -1742,7 +1947,7 @@ void render_options(ConfigUsersState& state, PreviewSession& session, int config
     }
     const auto id = state.options_id;
     const bool offline = state.source == Source::offline;
-    const bool detail_allowed = ready && !user->limited_detail && can_lookup(state);
+    const bool detail_allowed = ready && !user->limited_detail && can_lookup(state) && (!offline || state.editable);
     if (ImGui::MenuItem(offline ? "Edit account" : "Account details", nullptr, false, detail_allowed)) {
         select_account(state, session, id);
         begin_detail(state, session, config_id, node, id, Detail::open);
@@ -1764,6 +1969,9 @@ void render_options(ConfigUsersState& state, PreviewSession& session, int config
         select_user(state, reset ? Editor::reset_traffic : Editor::remove, {{"id", id}, {"name", user->name}});
         state.draft_from_roster = true;
     }
+    ImGui::BeginDisabled(!ready || !can_lookup(state));
+    stats_url_menu(state, session, config_id, node, id);
+    ImGui::EndDisabled();
     ImGui::EndPopup();
 }
 
@@ -1904,12 +2112,16 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
                 }
             }
             if (ImGui::TableSetColumnIndex(3)) {
-                const bool options_allowed = offline ? state.editable : allowed(state, "get-user");
+                const bool options_allowed = can_lookup(state);
                 ImGui::BeginDisabled(!ready || !options_allowed);
                 if (theme::small_button("Options")) {
                     select_account(state, session, id);
                     state.options_id = id;
                     open = true;
+                }
+                if (const auto action = stats_url_shortcut(id)) {
+                    select_account(state, session, id);
+                    request_stats_url(state, session, config_id, node, id, *action);
                 }
                 ImGui::EndDisabled();
             }
@@ -2005,6 +2217,7 @@ void lookup_exact(ConfigUsersState& state, PreviewSession& session, int config_i
     if (id.empty() || state.detail_request || !session.ready() || !can_lookup(state)) {
         return;
     }
+    clear_config_user_stats_link(state, session);
     state.selection.clear();
     state.selection_from_roster = false;
     state.options_id.clear();
@@ -2170,6 +2383,26 @@ void render_roster_status(ConfigUsersState& state, PreviewSession& session, cons
     }
 }
 
+void render_node_options_button(ConfigUsersState& state, PreviewSession& session, int config_id,
+                                std::string_view node, bool has_previous)
+{
+    const auto& style = ImGui::GetStyle();
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const float width = ImGui::CalcTextSize("Options").x + 2 * style.FramePadding.x;
+    if (has_previous && ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right) {
+        ImGui::SameLine();
+    }
+    const bool open = theme::button("Options##node-settings");
+    if ((node_stats_control("open", "Node options") || open) && !state.stats_options.open) {
+        // A native-button click can leave roster search editing in the canvas.
+        ImGui::ClearActiveID();
+        clear_config_user_stats_link(state, session);
+        state.stats_options = {};
+        state.stats_options.open = true;
+        load_stats_options(state.stats_options, session, config_id, node);
+    }
+}
+
 void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
                     const UsersRoster* roster, bool narrow)
 {
@@ -2240,9 +2473,6 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
         }
         ImGui::EndDisabled();
     }
-    if (list && narrow) {
-        draw_search(-1);
-    }
     if (lookup) {
         if (previous && !narrow && !list) {
             ImGui::SameLine();
@@ -2256,9 +2486,13 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
             lookup_exact(state, session, config_id, node);
         }
         ImGui::EndDisabled();
-        if (!allowed(state, "list-users")) {
-            view::wrapped("Browsing and name search require listing access.", Color::secondary_text);
-        }
+    }
+    render_node_options_button(state, session, config_id, node, previous || lookup);
+    if (lookup && !allowed(state, "list-users")) {
+        view::wrapped("Browsing and name search require listing access.", Color::secondary_text);
+    }
+    if (list && narrow) {
+        draw_search(-1);
     }
 }
 
@@ -2365,6 +2599,7 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
         }
         session.abandon(state.detail_request);
         session.abandon(state.status_request);
+        clear_config_user_stats_link(state, session);
         clear_secrets(state);
         if (scope_changed) {
             state.recent_live_id = 0;
@@ -2412,6 +2647,9 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
 
 void hide_config_users(ConfigUsersState& state, PreviewSession& session)
 {
+    clear_config_user_stats_link(state, session);
+    session.abandon(state.stats_options.request);
+    state.stats_options = {};
     if (state.subscription) {
         session.unsubscribe_users_roster(state.subscription);
         state.options_id.clear();
@@ -2431,6 +2669,10 @@ void render_config_users(ConfigUsersState& state, PreviewSession& session, int c
     updates(state, session, config_id, node);
     auto* roster = session.users_roster(state.subscription);
 
+    if (state.stats_options.open) {
+        render_stats_options(state.stats_options, session, config_id, state.node);
+    }
+    render_stats_link(state, session);
     const auto access = access_description(state);
     if (!access.empty()) {
         view::wrapped(access, state.source == Source::live ? Color::secondary_text : Color::warning);
@@ -2457,8 +2699,11 @@ void render_config_users(ConfigUsersState& state, PreviewSession& session, int c
         render_toolbar(state, session, config_id, node, roster, narrow);
         roster = session.users_roster(state.subscription);
         rebuild_order(state, state.binding_error.empty() ? roster : nullptr, emscripten_get_now());
-    } else if (!session.ready() && theme::button("Retry")) {
-        session.start(true);
+    } else {
+        if (!session.ready() && theme::button("Retry")) {
+            session.start(true);
+        }
+        render_node_options_button(state, session, config_id, node, !session.ready());
     }
     const auto* rows = state.binding_error.empty() ? roster : nullptr;
     render_roster_status(state, session, rows, progress ? std::string_view(notice) : std::string_view{});
@@ -2485,6 +2730,18 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
             description += text;
         }
     };
+    if (state.stats_options.open) {
+        const auto& options = state.stats_options;
+        append("Per-user stats options.");
+        if (options.request) {
+            append(busy_description);
+        }
+        if (options.loaded) {
+            append(options.enabled ? "Enable per-user stats on." : "Enable per-user stats off.");
+            append(std::format("Path {}. Port {}.", options.path, options.port));
+        }
+        return description;
+    }
     append(access_description(state));
     append(list_notice(state, session, roster));
     if (state.editor != Editor::none) {
@@ -2572,6 +2829,9 @@ void abandon_config_users(ConfigUsersState& state, PreviewSession& session)
     session.abandon(state.detail_request);
     session.abandon(state.mutation_request);
     session.abandon(state.status_request);
+    session.abandon(state.stats_options.request);
+    state.stats_options = {};
+    clear_config_user_stats_link(state, session);
     clear_secrets(state);
     state.edit_token.clear();
     state.review_token.clear();

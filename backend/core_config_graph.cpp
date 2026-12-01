@@ -241,8 +241,9 @@ std::string validate_config_graph(const Json& config, const Json& previous, cons
         }
     }
 
-    UserStatsPaths stats_paths;
-    if (auto error = validate_user_stats_config(config, {}, stats_paths); !error.empty()) {
+    UserStatsRouteMap stats_routes;
+    if (auto error = validate_user_stats_config(config, text(field(config, "name")), 0, {}, stats_routes);
+        !error.empty()) {
         return error;
     }
 
@@ -364,13 +365,20 @@ void preserve_user_stats_settings(Json& config, const Json& previous, std::strin
 {
     std::map<std::string, const Json*, std::less<>> settings_by_database;
     for (const auto& node : field(previous, "nodes")) {
-        const auto& settings = user_stats_settings(node);
-        if (field(node, "type") != auth_server_type || settings.is_null()) {
+        if (!uses_auth_database(node)) {
             continue;
         }
         auto database = auth_database_name(node, config_name, executable_directory);
-        if (!database.empty()) {
-            settings_by_database.emplace(std::move(database), &settings);
+        if (database.empty()) {
+            continue;
+        }
+        const auto& settings = user_stats_settings(node);
+        const Json* trusted = field(node, "type") == auth_server_type && valid_user_stats_settings(node)
+            ? &settings
+            : nullptr;
+        if (auto [existing, inserted] = settings_by_database.emplace(std::move(database), trusted); !inserted) {
+            // Ambiguous saved bindings cannot establish a trusted node identity.
+            existing->second = nullptr;
         }
     }
     if (settings_by_database.empty()) {
@@ -380,7 +388,8 @@ void preserve_user_stats_settings(Json& config, const Json& previous, std::strin
     for (auto& node : config.at("nodes")) {
         if (field(node, "type") == auth_server_type) {
             const auto database = auth_database_name(node, config_name, executable_directory);
-            if (const auto existing = settings_by_database.find(database); existing != settings_by_database.end()) {
+            if (const auto existing = settings_by_database.find(database);
+                existing != settings_by_database.end() && existing->second) {
                 node["panel-settings"][user_stats_key] = *existing->second;
             }
         }

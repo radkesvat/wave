@@ -201,8 +201,7 @@ void PreviewSession::start(bool keep_snapshot)
         schematic_revision_ = 0;
         clear_waterwall_schematic();
         schematic_changed_ = false;
-        data_.clear();
-        update_logs();
+        set_snapshot_data(Json::object());
     }
 
     const std::unique_ptr<char, decltype(&std::free)> url(preview_url(), std::free);
@@ -453,7 +452,7 @@ void PreviewSession::add_local_log(std::string_view level, std::string_view mess
         local_logs_.pop_front();
     }
     local_logs_.push_back({{{"source", "panel"}, {"ts", timestamp}, {"level", level}, {"message", message}},
-                           logs != data_.end() && !logs->empty() ? logs->back() : Json{}});
+                           logs == data_.end() ? 0 : logs->size()});
     update_logs();
 }
 
@@ -476,22 +475,47 @@ void PreviewSession::update_logs()
         return;
     }
     logs_ = Json::array();
-    auto entry = local_logs_.begin();
-    // Keep browser messages where they arrived, even as later snapshots add server messages.
-    if (logs != data_.end()) {
-        while (entry != local_logs_.end() && std::ranges::find(*logs, entry->after) == logs->end()) {
-            logs_.push_back(entry++->entry);
+    std::size_t row = 0;
+    for (const auto& local : local_logs_) {
+        while (row < local.server_rows_before) {
+            logs_.push_back((*logs)[row++]);
         }
-        for (const auto& record : *logs) {
-            logs_.push_back(record);
-            while (entry != local_logs_.end() && entry->after == record) {
-                logs_.push_back(entry++->entry);
+        logs_.push_back(local.entry);
+    }
+    if (logs != data_.end()) {
+        logs_.insert(logs_.end(), logs->begin() + row, logs->end());
+    }
+}
+
+void PreviewSession::set_snapshot_data(Json data)
+{
+    const auto previous = data_.find("logs");
+    const auto next = data.find("logs");
+    if (!local_logs_.empty() && previous != data_.end() && (next == data.end() || *previous != *next)) {
+        // The server prunes the oldest rows per source, then appends new rows.
+        // Match the retained prefix backwards to keep the newest occurrences
+        // when several rows have identical timestamps and text.
+        std::size_t retained = 0;
+        if (next != data.end()) {
+            for (const auto& row : *previous) {
+                if (retained < next->size() && row == (*next)[retained]) {
+                    ++retained;
+                }
+            }
+        }
+        auto local = local_logs_.rbegin();
+        for (auto count = previous->size(); count > 0 && local != local_logs_.rend(); --count) {
+            while (local != local_logs_.rend() && local->server_rows_before == count) {
+                local->server_rows_before = retained;
+                ++local;
+            }
+            if (retained && (*previous)[count - 1] == (*next)[retained - 1]) {
+                --retained;
             }
         }
     }
-    while (entry != local_logs_.end()) {
-        logs_.push_back(entry++->entry);
-    }
+    data_ = std::move(data);
+    update_logs();
 }
 
 void PreviewSession::fail()
@@ -573,6 +597,9 @@ void PreviewSession::receive_http(int status, std::string_view payload)
     if (status == 409) {
         pending.reply = PreviewReply{PreviewReply::Status::rejected, std::string(workspace_changed),
                                      {{"outcome", "not_sent"}}};
+        if (pending.action.starts_with("user_stats_")) {
+            log_transport_failure(pending.action, workspace_changed);
+        }
     } else {
         pending.reply = PreviewReply{PreviewReply::Status::disconnected, {}};
         log_transport_failure(pending.action, "Wave did not confirm the request. Check the current state before retrying.");
@@ -670,6 +697,7 @@ bool PreviewSession::receive(std::string_view payload)
     if (const auto support = frame.find("users_roster"); support != frame.end()) {
         supports_users_roster_ = *support == true;
     }
+    set_snapshot_data(std::move(frame["data"]));
     const auto action = frame.find("action");
     const auto feedback = frame.find("feedback");
     const auto ok = frame.find("ok");
@@ -685,6 +713,11 @@ bool PreviewSession::receive(std::string_view payload)
                 if (!request->second.reply) {
                     const auto status =
                         ok->get<bool>() ? PreviewReply::Status::accepted : PreviewReply::Status::rejected;
+                    if (request->second.action.starts_with("user_stats_") && frame["feedback_in_logs_only"] != true &&
+                        status == PreviewReply::Status::rejected) {
+                        const auto& message = feedback->get_ref<const std::string&>();
+                        add_local_log("error", message.empty() ? "The per-user stats request failed." : message);
+                    }
                     auto result = frame.find("result");
                     if (status == PreviewReply::Status::accepted && result != frame.end() && result->is_object()) {
                         if (request->second.action == "apply_tls_settings") {
@@ -708,8 +741,6 @@ bool PreviewSession::receive(std::string_view payload)
             }
         }
     }
-    data_ = std::move(frame["data"]);
-    update_logs();
     status_ = PreviewStatus::ready;
     return true;
 }

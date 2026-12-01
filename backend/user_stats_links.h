@@ -1,10 +1,9 @@
 #pragma once
 
-#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
-#include <functional>
+#include <cstdint>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 
@@ -28,35 +27,26 @@ struct UserStatsAccount {
 };
 
 std::string new_user_stats_id();
+std::string new_user_stats_key();
 std::optional<UserStatsAccount> user_stats_account(const nlohmann::json& account);
 
-// The workspace serializes access, including revalidation after a live WaterWall read.
+// The workspace serializes key changes and checks the key again after an account read.
 class UserStatsLinks {
   public:
     explicit UserStatsLinks(PanelDatabase& database);
 
-    std::optional<UserStatsAccount> authenticate(const UserStatsScope& scope, std::string_view token) const;
-    bool active(const UserStatsScope& scope, std::string_view id) const;
-    std::set<std::string_view, std::less<>> active_users(const UserStatsScope& scope) const;
-    std::string confirm(const UserStatsScope& scope, const UserStatsAccount& account, int config_id,
-                        std::string_view path);
-    bool confirmed(const UserStatsScope& scope, const UserStatsAccount& account, int config_id,
-                   std::string_view path, std::string_view confirmation) const;
-    std::string issue(const UserStatsScope& scope, const UserStatsAccount& account);
-    void revoke(const UserStatsScope& scope, std::string_view id);
-    void retire(const UserStatsScope& scope);
-    bool retire_saved_account(std::string_view config, std::string_view database, std::string_view id);
-    void save_config_removal(std::string_view name, const nlohmann::json& configs);
-    void workspace_restored();
+    void initialize(bool enable);
+    void workspace_restored(std::string_view key);
+    bool available() const { return !key_.empty(); }
+    std::uint64_t revision() const { return revision_; }
+    std::string issue(const UserStatsScope& scope, const UserStatsAccount& account) const;
+    std::optional<UserStatsAccount> authenticate(const UserStatsScope& scope, std::string_view id,
+                                                 std::string_view token) const;
 
   private:
-    void save(nlohmann::json next);
-
     PanelDatabase& database_;
     std::string key_;
-    std::string confirmation_key_;
-    nlohmann::json grants_ = nlohmann::json::object();
-    bool available_ = true;
+    std::uint64_t revision_ = 0;
 };
 
 } // namespace wave

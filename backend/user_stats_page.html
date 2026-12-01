@@ -303,7 +303,6 @@
     function openLink() {
       cancelRequest();
       token = window.location.hash.slice(1);
-      if (window.location.hash) window.history.replaceState(null, "", window.location.pathname);
       readStats();
     }
 
@@ -315,7 +314,7 @@
       readStats();
     });
     window.addEventListener("pageshow", event => {
-      if (event.persisted) readStats();
+      if (event.persisted) openLink();
     });
     openLink();
   </script>

@@ -1,10 +1,11 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const { chown, mkdir, readFile, readdir, readlink, stat, unlink, writeFile } = require('node:fs/promises');
 const { request: requestHttps } = require('node:https');
 const { connect, createServer } = require('node:net');
+const { networkInterfaces } = require('node:os');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -12,7 +13,7 @@ const { promisify } = require('node:util');
 const { crc32, inflateRawSync } = require('node:zlib');
 const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, seedCore, timeout } =
     require('./auth_fixture.cjs');
-const { issueStatsLink, setStatsPath } = require('./user_stats_fixture.cjs');
+const { copyStatsUrl, setStatsPath, statsNode } = require('./user_stats_fixture.cjs');
 const { bundledSchematicFile, schematicFile, tlsFixture } = require('./tls_fixture.cjs');
 
 const archiveVersion = '1.6.1';
@@ -626,6 +627,32 @@ test('backs up and restores the password and pattern hashes without local attemp
     assert.equal(identity.password_configured, true);
 });
 
+test('restoring an unchanged automatic admin port keeps its current socket', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false, automaticPort: true });
+    await fixture.start();
+    const session = await fixtureSession(fixture);
+    const { socket } = await openPreview(t, fixture.origin, session);
+    const name = 'Shared automatic listener';
+    const created = await requestPreview(socket, 'create_core_config', { name, add_auth_nodes: true });
+    assert.equal(created.ok, true, created.feedback);
+    const { id } = created.data.server.core.configs.find(row => row.name === name);
+    const stats = await setStatsPath(socket, id, 'AuthenticationServer', '/accounts', Number(new URL(fixture.origin).port));
+    assert.equal(stats.ok, true, stats.feedback);
+    const archive = await downloadBackup(fixture, session);
+    const entries = readZip(archive);
+    const manifest = JSON.parse(entries.get('manifest.json'));
+    manifest.panel_settings['panel-base-path'] = '/accounts';
+    const conflict = await readReply(await prepare(fixture, session, withManifest(entries, manifest)), false);
+    assert.match(conflict.error, /overlaps the panel/i);
+    const proposal = await readReply(await prepare(fixture, session, archive), true);
+    assert.equal(proposal.panel_settings.restart_required, false);
+    const result = await readReply(await apply(fixture, session, proposal.token), true);
+    assert.equal(result.restart, undefined);
+    const reopened = await openPreview(t, fixture.origin, await fixtureSession(fixture, { setup: false }));
+    assert.equal(reopened.initial.settings.panel_port, 0);
+    assert.equal(JSON.parse(await readFile(fixture.database, 'utf8')).listen.port, 0);
+});
+
 test('restarts the panel on the restored HTTPS port and can restore an ephemeral HTTP listener', async t => {
     const source = await authFixture(t, undefined, { encrypted: false, basePath: '/archived/secure' });
     const sourceCredentials = { username: 'source-admin', password: 'backup source test passphrase 9Qf4W' };
@@ -713,6 +740,119 @@ test('restarts the panel on the restored HTTPS port and can restore an ephemeral
     assert.equal(JSON.parse(await readFile(destination.database, 'utf8')).listen.port, 0);
 });
 
+const addressRestoreTest = 'restores overlapping bind addresses on the same admin and stats ports';
+test(addressRestoreTest, { skip: process.platform !== 'linux' }, async t => {
+    if (Object.values(networkInterfaces()).flat().some(address => !address.internal)) {
+        const args = process.getuid() === 0 ? ['--net'] : ['--user', '--map-root-user', '--net'];
+        try {
+            await run('unshare', [...args, 'ip', 'link', 'set', 'lo', 'up']);
+        } catch (error) {
+            if (error.code === 'ENOENT' || /Operation not permitted|No such file or directory/.test(error.stderr)) {
+                t.skip('A private network namespace with loopback is unavailable.');
+                return;
+            }
+            throw error;
+        }
+        const env = { ...process.env };
+        delete env.NODE_TEST_CONTEXT;
+        try {
+            await run('unshare', [...args, 'sh', '-ec', 'ip link set lo up; exec "$@"', 'sh',
+                process.execPath, '--test', '--test-name-pattern', addressRestoreTest, __filename], { env, timeout: 30000 });
+        } catch (error) {
+            assert.fail(`${error.message}\n${error.stdout ?? ''}\n${error.stderr ?? ''}`);
+        }
+        return;
+    }
+
+    const fixture = await authFixture(t, undefined, { encrypted: false, managed: true });
+    await fixture.start();
+    const credentials = { username: 'bind-admin', password: 'synthetic address restore password 2rJ7' };
+    const session = await signIn(fixture, credentials, true);
+    const { socket, initial } = await openPreview(t, fixture.origin, session);
+    if (!initial.settings.tls.supported) {
+        t.skip('Testing a wildcard stats listener requires HTTPS.');
+        return;
+    }
+
+    const created = await requestPreview(socket, 'create_core_config', { name: 'Address restore', add_auth_nodes: true });
+    assert.equal(created.ok, true, created.feedback);
+    const { id } = created.data.server.core.configs.find(row => row.name === 'Address restore');
+    const probe = createServer().listen(0, fixture.bindHost);
+    await once(probe, 'listening');
+    const statsPort = probe.address().port;
+    await new Promise(resolve => probe.close(resolve));
+    const enabled = await setStatsPath(socket, id, 'AuthenticationServer', '/stats', statsPort);
+    assert.equal(enabled.ok, true, enabled.feedback);
+    const entries = readZip(await downloadBackup(fixture, session));
+    const manifest = JSON.parse(entries.get('manifest.json'));
+    const panelPort = manifest.panel_settings.listen.port;
+    const { ca, chainPath, keyPath } = await tlsFixture(fixture.cwd);
+    manifest.panel_settings.tls = { enabled: true, domain: fixture.hostname, certificate_chain: chainPath, private_key: keyPath };
+    const secure = { ...fixture, ca, origin: `https://${fixture.hostname}:${panelPort}` };
+    const stats = { ...secure, origin: `https://${fixture.hostname}:${statsPort}`, basePath: '' };
+    const restore = async (current, cookie, host) => {
+        manifest.panel_settings.listen.host = host;
+        const proposed = await readReply(await prepare(current, cookie, withManifest(entries, manifest)), true);
+        const restored = await readReply(await apply(current, cookie, proposed.token), true);
+        assert.equal(restored.restart?.port, panelPort);
+    };
+    // Both endpoints must really listen on the new address. The loopback
+    // client alone could reach either an IPv4 wildcard or loopback bind.
+    const checkBinding = async (host, table = 'tcp') => {
+        const hex = host === '::ffff:127.0.0.1' ? '0000000000000000FFFF00000100007F'
+            : host.split('.').reverse().map(byte => Number(byte).toString(16).padStart(2, '0')).join('');
+        const endpoints = [panelPort, statsPort].map(port => (hex + ':' + port.toString(16).padStart(4, '0')).toUpperCase());
+        const deadline = Date.now() + timeout;
+        for (;;) {
+            const rows = (await readFile(`/proc/net/${table}`, 'utf8')).trim().split('\n').slice(1)
+                .map(line => line.trim().split(/\s+/));
+            if (endpoints.every(address => rows.some(row => row[1] === address && row[3] === '0A'))) break;
+            assert.ok(Date.now() < deadline, `Wave did not bind both restored endpoints to ${host}.`);
+            await delay(20);
+        }
+        await waitForListener(secure);
+        assert.equal((await call(stats, '/stats/1')).status, 200);
+    };
+    await restore(fixture, session, '0.0.0.0');
+    await checkBinding('0.0.0.0');
+    await restore(secure, await signIn(secure, credentials), '127.0.0.1');
+    await checkBinding('127.0.0.1');
+    const mapped = createServer().listen(0, '::ffff:127.0.0.1');
+    try {
+        await once(mapped, 'listening');
+    } catch (error) {
+        if (!['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes(error.code)) throw error;
+    }
+    if (mapped.listening) {
+        await new Promise(resolve => mapped.close(resolve));
+        await restore(secure, await signIn(secure, credentials), '::ffff:127.0.0.1');
+        await checkBinding('::ffff:127.0.0.1', 'tcp6');
+        await restore(secure, await signIn(secure, credentials), '127.0.0.1');
+        await checkBinding('127.0.0.1');
+    }
+
+    // Another listener on a different local address permits the old binding
+    // but prevents expansion to a wildcard, even after Wave releases its socket.
+    const foreign = createServer().listen(statsPort, '127.0.0.2');
+    await once(foreign, 'listening');
+    t.after(() => new Promise(resolve => foreign.close(resolve)));
+    await restore(secure, await signIn(secure, credentials), '0.0.0.0');
+    await waitForListener(secure);
+    const cookie = await signIn(secure, credentials);
+    const identity = await (await call(secure, '/api/session', { session: cookie })).json();
+    const deadline = Date.now() + timeout;
+    for (;;) {
+        const frame = await (await call(secure, '/api/workspace', { session: cookie,
+            headers: { 'X-Wave-Session': identity.session_id } })).json();
+        if (frame.data.logs.some(row => row.level === 'error' && row.message.includes(String(statsPort)) &&
+            row.message.includes(`previous panel listener on 127.0.0.1 port ${panelPort}`))) break;
+        assert.ok(Date.now() < deadline, 'Wave must report the failed bind and the actual surviving endpoint.');
+        await delay(20);
+    }
+    await checkBinding('127.0.0.1');
+    assert.equal(JSON.parse(await readFile(fixture.database, 'utf8')).listen.host, '0.0.0.0');
+});
+
 test('keeps the restored workspace reachable when the restored port is occupied', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false, basePath: '/original/path' });
     await fixture.start();
@@ -781,68 +921,206 @@ test('preserves empty rosters and byte-exact AuthenticationServer recovery pairs
     }
 });
 
-test('preserves User Stats paths in Wave backups and retires links on restore', async t => {
+test('preserves stats options, rotates the signing key on commit, and keeps healthy fallback routes', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
+    const panelPort = Number(new URL(fixture.origin).port);
     await fixture.start();
-    const session = await fixtureSession(fixture);
-    const { socket } = await openPreview(t, fixture.origin, session);
+    let session = await fixtureSession(fixture);
+    let { socket } = await openPreview(t, fixture.origin, session);
     const perform = async (action, fields) => {
         const reply = await requestPreview(socket, action, fields);
         assert.equal(reply.ok, true, reply.feedback);
         return reply;
     };
-
+    const userId = '50';
     const targets = [];
     for (const [name, path] of [['Stats one', '/account/one'], ['Stats two', '/account/two']]) {
         const created = await perform('create_core_config', { name, add_auth_nodes: true });
         const { id } = created.data.server.core.configs.find(config => config.name === name);
         const loaded = await perform('get_core_config', { id });
         const node = loaded.result.config.nodes.find(node => node.type === 'AuthenticationServer').name;
+        await perform('create_config_user', { config_id: id, node,
+            user: { id: userId, password: `synthetic password for ${name}` } });
         const pathReply = await setStatsPath(socket, id, node, path);
         assert.equal(pathReply.ok, true, pathReply.feedback);
-        targets.push({ config_id: id, node, path, file: `configs/${name}/config.json` });
+        targets.push({ id, node, path, file: `configs/${name}/config.json` });
     }
-    const { config_id, node, path } = targets[0];
-    const user_id = '50';
-    await perform('create_config_user', { config_id, node, user: { id: user_id, password: 'synthetic account password' } });
-    const issued = await issueStatsLink(socket, config_id, node, user_id);
-    assert.equal(issued.ok, true, issued.feedback);
-    const { link } = issued.result;
-    const token = new URL(link, fixture.origin).hash.slice(1);
-    const readStats = () => fetch(new URL(path, fixture.origin), {
-        method: 'POST', headers: { Origin: fixture.origin, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }), signal: AbortSignal.timeout(timeout),
-    });
-    assert.equal((await readStats()).status, 200);
-
+    const copy = async target => (await perform('user_stats_copy_url', {
+        config_id: target.id, node: target.node, user_id: userId,
+    })).result.url;
+    const readStats = url => {
+        const link = new URL(url);
+        return fetch(link.origin + link.pathname, {
+            method: 'POST', headers: { Origin: link.origin, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: link.hash.slice(1) }), signal: AbortSignal.timeout(timeout),
+        });
+    };
+    const first = targets[0];
+    const old = await copy(first);
+    assert.equal((await readStats(old)).status, 200);
     const archive = await downloadBackup(fixture, session);
     const entries = readZip(archive);
-    const key = JSON.parse(await readFile(fixture.database, 'utf8')).user_stats_links.key;
-    assert.ok(token && key);
+    const key = JSON.parse(await readFile(fixture.database, 'utf8')).user_stats_key_v2;
+    assert.match(key, /^[a-f0-9]{64}$/);
     for (const bytes of entries.values()) {
-        assert.equal(bytes.includes(token) || bytes.includes(key) || bytes.includes('user_stats_links'), false);
+        assert.equal(bytes.includes(new URL(old).hash.slice(1)) || bytes.includes(key) ||
+            bytes.includes('user_stats_key_v2') || bytes.includes('user_stats_links'), false);
     }
     const stats = (config, node) => config.nodes.find(entry => entry.name === node)['panel-settings']['user-stats'];
     for (const target of targets) {
-        assert.equal(stats(JSON.parse(entries.get(target.file)), target.node)['base-path'], target.path);
+        assert.deepEqual(stats(JSON.parse(entries.get(target.file)), target.node), {
+            enabled: true, 'base-path': target.path, port: panelPort,
+            'node-id': stats(JSON.parse(await readFile(join(dirname(fixture.backend), target.file))), target.node)['node-id'],
+        });
     }
 
     const second = targets[1];
-    for (const conflict of ['/account', `${fixture.basePath}/another`]) {
-        const modified = JSON.parse(entries.get(second.file));
-        stats(modified, second.node)['base-path'] = conflict;
-        const bad = writeZip(new Map(entries).set(second.file, Buffer.from(JSON.stringify(modified))));
-        assert.match((await readReply(await prepare(fixture, session, bad), false)).error,
-            /User Stats.*overlap/);
+    const withOptions = (files, target, opts) => {
+        const modified = JSON.parse(files.get(target.file));
+        Object.assign(stats(modified, target.node), opts);
+        return new Map(files).set(target.file, Buffer.from(JSON.stringify(modified)));
+    };
+    for (const [basePath, error] of [[first.path, /requested by both/], [`${fixture.basePath}/another`, /overlap/]]) {
+        const bad = writeZip(withOptions(entries, second, { 'base-path': basePath }));
+        assert.match((await readReply(await prepare(fixture, session, bad), false)).error, error);
     }
+    const foreign = createServer().listen(0, '127.0.0.1');
+    await once(foreign, 'listening');
+    t.after(() => new Promise(resolve => foreign.close(resolve)));
+    const occupied = foreign.address().port;
+    const badFiles = withOptions(entries, second, { port: occupied });
+    const busy = await readReply(await prepare(fixture, session, writeZip(badFiles)), true);
+    const rejected = await readReply(await apply(fixture, session, busy.token), false);
+    assert.match(rejected.error, new RegExp(String(occupied)));
+    assert.equal((await readStats(old)).status, 200);
+    assert.equal(JSON.parse(await readFile(fixture.database, 'utf8')).user_stats_key_v2, key);
 
     const proposal = await readReply(await prepare(fixture, session, archive), true);
     await readReply(await apply(fixture, session, proposal.token), true);
-    for (const target of targets) {
-        const bytes = await readFile(join(dirname(fixture.backend), target.file));
-        assert.equal(stats(JSON.parse(bytes), target.node)['base-path'], target.path);
+    assert.equal((await readStats(old)).status, 404);
+    session = await fixtureSession(fixture, { setup: false });
+    ({ socket } = await openPreview(t, fixture.origin, session));
+    const fresh = await copy(first);
+    assert.notEqual(fresh, old);
+    assert.equal((await readStats(fresh)).status, 200);
+
+    const free = createServer().listen(0, '127.0.0.1');
+    await once(free, 'listening');
+    const statsPort = free.address().port;
+    await new Promise(resolve => free.close(resolve));
+    const fallbackPath = '/restored-admin';
+    const manifest = JSON.parse(entries.get('manifest.json'));
+    manifest.panel_settings.listen.port = occupied;
+    manifest.panel_settings['panel-base-path'] = fallbackPath;
+    const fallbackEntries = withOptions(withOptions(entries, first, { 'base-path': `${fallbackPath}/blocked` }),
+        second, { port: statsPort });
+    const fallbackArchive = withManifest(fallbackEntries, manifest);
+    const fallback = await readReply(await prepare(fixture, session, fallbackArchive), true);
+    const restored = await readReply(await apply(fixture, session, fallback.token), true);
+    assert.equal(restored.restart, undefined);
+    assert.equal((await readStats(fresh)).status, 404);
+    const survivingPanel = { ...fixture, basePath: fallbackPath };
+    session = await fixtureSession(survivingPanel, { setup: false });
+    ({ socket } = await openPreview(t, fixture.origin, session, fallbackPath));
+    assert.match((await statsNode(socket, first.id, first.node)).route_error, /overlaps the panel/i);
+    const healthy = await copy(second);
+    assert.equal(Number(new URL(healthy).port), statsPort);
+    assert.equal((await readStats(healthy)).status, 200);
+});
+
+test('migrates legacy options and grants without rewriting a saved draft', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    const name = 'Legacy stats';
+    const file = join(dirname(fixture.backend), 'configs', name, 'config.json');
+    const draftFile = join(dirname(file), '.wave-draft.json');
+    const legacy = { 'base-path': '/legacy-stats', 'node-id': '2'.repeat(32) };
+    await fixture.start();
+    let session = await fixtureSession(fixture);
+    let { socket } = await openPreview(t, fixture.origin, session);
+    const created = await requestPreview(socket, 'create_core_config', { name, add_auth_nodes: true });
+    assert.equal(created.ok, true, created.feedback);
+    const { id } = created.data.server.core.configs.find(config => config.name === name);
+    const graph = JSON.parse(await readFile(file, 'utf8'));
+    const auth = graph.nodes.find(node => node.type === 'AuthenticationServer');
+    const node = auth.name;
+    const account = await requestPreview(socket, 'create_config_user', { config_id: id, node,
+        user: { id: '36', password: 'legacy stats fixture password' } });
+    assert.equal(account.ok, true, account.feedback);
+    await fixture.stop();
+
+    auth['panel-settings'] = { 'user-stats': legacy, sibling: { retained: true } };
+    const original = JSON.stringify(graph);
+    const draft = JSON.stringify({ base_revision: createHash('sha256').update(original).digest('hex'), config: original });
+    await writeFile(file, original);
+    await writeFile(draftFile, draft, { mode: 0o600 });
+    const db = JSON.parse(await readFile(fixture.database, 'utf8'));
+    db.user_stats_links = { key: '1'.repeat(64), grants: { ['3'.repeat(32)]: { user: '36' } } };
+    db.fixture_preserved = { marker: true };
+    await writeFile(fixture.database, JSON.stringify(db));
+    await fixture.start();
+    session = await fixtureSession(fixture, { setup: false });
+    ({ socket } = await openPreview(t, fixture.origin, session));
+    const options = await statsNode(socket, id, node);
+    assert.equal(options.enabled, false);
+    assert.equal(options.base_path, legacy['base-path']);
+    assert.equal(options.port, Number(new URL(fixture.origin).port));
+    assert.equal(await readFile(file, 'utf8'), original);
+    assert.equal(await readFile(draftFile, 'utf8'), draft);
+    const migrated = JSON.parse(await readFile(fixture.database, 'utf8'));
+    assert.equal(migrated.user_stats_links, undefined);
+    assert.equal(migrated.user_stats_key_v2, undefined);
+    assert.deepEqual(migrated.fixture_preserved, db.fixture_preserved);
+    assert.equal((await fetch(fixture.origin + legacy['base-path'])).status, 404);
+    assert.equal((await fetch(fixture.origin + legacy['base-path'] + '/36')).status, 404);
+    const editor = await requestPreview(socket, 'get_core_config', { id });
+    assert.equal(editor.ok, true, editor.feedback);
+    for (const config of [editor.result.config, editor.result.draft.config]) {
+        assert.deepEqual(config.nodes.find(entry => entry.name === node)['panel-settings'], { sibling: { retained: true } });
     }
-    assert.equal((await readStats()).status, 404);
+    const refused = await setStatsPath(socket, id, node, legacy['base-path']);
+    assert.equal(refused.ok, false);
+    assert.match(refused.feedback, /discard.*draft/i);
+    const cleared = await requestPreview(socket, 'discard_core_config_draft', { id, revision: editor.result.draft.revision });
+    assert.equal(cleared.ok, true, cleared.feedback);
+
+    const archive = await downloadBackup(fixture, session);
+    const entries = readZip(archive);
+    const manifest = JSON.parse(entries.get('manifest.json'));
+    manifest.version = 1;
+    delete manifest.panel_settings;
+    const proposal = await readReply(await prepare(fixture, session, withManifest(entries, manifest)), true);
+    await readReply(await apply(fixture, session, proposal.token), true);
+    ({ socket } = await openPreview(t, fixture.origin, session));
+    assert.equal((await statsNode(socket, id, node)).enabled, false);
+    const saved = await setStatsPath(socket, id, node, legacy['base-path']);
+    assert.equal(saved.ok, true, saved.feedback);
+    const newGraph = JSON.parse(await readFile(file, 'utf8'));
+    const metadata = newGraph.nodes.find(entry => entry.name === node)['panel-settings'];
+    assert.deepEqual(metadata.sibling, { retained: true });
+    assert.notEqual(metadata['user-stats']['node-id'], legacy['node-id']);
+    const copied = await copyStatsUrl(socket, id, node, '36');
+    assert.equal(copied.ok, true, copied.feedback);
+    const url = new URL(copied.result.url);
+    const post = token => fetch(url.origin + url.pathname, {
+        method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }), signal: AbortSignal.timeout(timeout),
+    });
+    assert.equal((await post('3'.repeat(32) + '.' + '4'.repeat(64))).status, 404);
+    assert.equal((await post(url.hash.slice(1))).status, 200);
+
+    await fixture.stop();
+    const corrupted = JSON.parse(await readFile(fixture.database, 'utf8'));
+    corrupted.user_stats_key_v2 = 'malformed key';
+    await writeFile(fixture.database, JSON.stringify(corrupted));
+    await fixture.start();
+    session = await fixtureSession(fixture, { setup: false });
+    ({ socket } = await openPreview(t, fixture.origin, session));
+    assert.match((await statsNode(socket, id, node)).route_error, /signing key.*invalid/i);
+    assert.equal((await post(url.hash.slice(1))).status, 404);
+    const retry = await setStatsPath(socket, id, node, legacy['base-path']);
+    assert.equal(retry.ok, false);
+    assert.match(retry.feedback, /signing key.*invalid/i);
+    assert.equal(JSON.parse(await readFile(fixture.database, 'utf8')).user_stats_key_v2, corrupted.user_stats_key_v2);
 });
 
 test('round trips disabled drafts retained across a release switch and warns before enabling them', async t => {

@@ -610,8 +610,8 @@ the enabled configs before queuing the launch. Wave accepts saved configs up
 to 5 MiB per file for launch. WaterWall reads the generated settings from
 standard input and each config from an inherited descriptor.
 Relative paths in the configs resolve from the directory containing
-`wave-backend`. Wave strips [User Stats](user-stats.md) metadata from these
-copies. Startup requires plain JSON. If a saved config contains WaterWall
+`wave-backend`. Wave omits per-user stats options from the launch copies.
+Startup requires plain JSON. If a saved config contains WaterWall
 variables or JSON comments, Panel Controls names the config and asks you to
 resolve the variables and remove the comments before trying again.
 Enable at least one config before starting. Saved settings and enabled flags
@@ -784,6 +784,15 @@ directly. A `get-user` grant is enough to view it. Save or cancel pending
 account edits before using **Change password** when that action is granted.
 Add `list-users` to enable browsing and name search.
 
+Open **Options** in the AuthenticationServer user toolbar. In the dialog,
+enable per-user stats and select a path and port. Save keeps the dialog open
+and applies to existing and future accounts. To share a private bookmark,
+choose **Options → Copy stats URL** on the account’s row. Save and copy results
+appear in **Logs**. Nodes can share the panel port or a dedicated port.
+Both use the panel's active TLS settings. Plain HTTP requires a direct connection to an explicitly
+bound numeric loopback address. After upgrading from the old User Stats tab,
+enable each previously configured node and share its new URLs. [Per-user stats](user-stats.md)
+
 **Traffic usage** shows total charged upload and download combined in decimal
 units, where 1 MB is 1,000,000 bytes and 1 GB is 1,000 MB. It can be sorted
 locally, including for large imported accounts. A missing counter makes the
@@ -918,9 +927,10 @@ recovery file when WaterWall can load the primary or recover from the backup.
 The export captures the last applied or directly saved configuration and
 excludes persistent running-config drafts, Wave session tokens, session
 records, pattern attempt history, the JWT signing key, and TLS certificate and
-key files. It retains [User Stats](user-stats.md) paths and node identities.
-User Stats grants and their signing key stay local, and restoring a workspace
-retires its existing User Stats links.
+key files. It retains per-user stats enabled flags, paths, ports, and node
+identities. The stats signing key stays in the destination's private panel
+database and is replaced on a committed restore. Share fresh URLs after
+restoring. [Per-user stats](user-stats.md)
 
 **Restore** validates the ZIP and shows the WaterWall version and the configs
 that will be added, replaced, or removed from the workspace. The destination
@@ -943,8 +953,10 @@ or TLS settings change, Wave restarts its panel listener. The initiating browser
 opens the restored path and port using the TLS domain for HTTPS or its current
 hostname for HTTP. If the port is unavailable or Wave cannot load the TLS
 files, the restore saves the settings, keeps the previous listener active, and
-reports the error in Logs. A version 1 backup restores the WaterWall workspace
-and keeps the destination panel settings and sessions.
+reports the error in Logs. Stats use the surviving listener's bind address and
+protocol. Check AuthenticationServer **Options** for inactive restored routes.
+A version 1 backup restores the WaterWall workspace and keeps the destination
+panel settings and sessions.
 Wave keeps unrelated files in the config folders, including
 the files of configs removed from the workspace registry. Wave recovers an
 interrupted restore at startup before opening the workspace. Keep the config
@@ -1010,7 +1022,7 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `install_core`, `start_core`, `stop_core`, `restart_core` | None |
 | `check_panel_updates`, `check_core_updates` | None. Checks one project. |
 | `update_core` | Cached WaterWall `version` to select |
-| `apply_panel_port` | New `port`, an integer from 1 through 65535. A listener switch returns `port` and `base_path` in `result`. Snapshots report the active setting as `data.settings.panel_port`, with zero for an automatic port. |
+| `apply_panel_port` | New `port`, an integer from 1 through 65535. Saving the currently bound automatic port makes it fixed and keeps existing connections open. A listener switch returns `port` and `base_path` in `result`. Snapshots report the active setting as `data.settings.panel_port`, with zero for an automatic port. |
 | `apply_core_settings` | Overrides supported by the selected schematic as `settings`, up to 16 KiB |
 | `apply_theme` | `theme` set to `default`, `light`, `classic`, `dark`, or `darker` |
 | `apply_donation` | `answer` set to the string `no`, `1`, `3`, `5`, `10`, `15`, `30`, or `50_plus`. Older clients can still send `below_5` or `more_than_5`. The snapshot reports `answer`, `answered_at` (UTC), and `reminder_due` in `data.settings.donation`. `next_reminder_at` (UTC) is present when a donation reminder is scheduled and still upcoming. |
@@ -1037,6 +1049,9 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `edit_config_user` | Offline scope, string `user_id`, changed fields in `user`, and optional `page` or `roster: true`. Set a numeric override to `null` to restore its default. |
 | `reset_config_user_traffic` | Current offline scope, decimal string `user_id`, and optional `page` or `roster: true`. Sets the saved charged upload and download counters to zero. |
 | `delete_config_user` | Offline scope, string `user_id`, and optional `page` or `roster: true` |
+| `user_stats_get_options` | `config_id` and AuthenticationServer `node` name. Returns saved form values, transport eligibility, any route error, and an opaque `options` revision. |
+| `user_stats_set_options` | `config_id`, `node`, the last `options` revision as `previous_options`, and selected `enabled`, `base_path`, and integer `port`. On success, returns the current values and revision in the same format as `user_stats_get_options`. The outcome is recorded in the panel log. |
+| `user_stats_copy_url` | `config_id`, `node`, and canonical decimal string `user_id`. Returns the private `url` in the requesting session's action reply. |
 
 Config snapshots report `has_draft` when a persistent draft exists. During
 apply and recovery, `server.core.draft_apply` reports the draft's config

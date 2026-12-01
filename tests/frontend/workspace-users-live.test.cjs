@@ -364,6 +364,11 @@ test('opens a read-only detail with its exact result clock and clears the accoun
         lookup.reply({ result: { user: detail, if_match: '59'.repeat(24),
             host_time_ms: String(wall), accounting_time_ms: String(accounting) } });
         await status(page, /Account details\. Account section\..*Account 42 .*Days Left 1 day/);
+        await click(page, 280, 747);
+        await click(page, 311, 764);
+        const copy = await next('user_stats_copy_url', { config_id: run.config_id, node: run.node, user_id: '42' });
+        copy.reply({ ok: false, feedback: 'Enable per-user stats in the node options.' });
+        await expectLoggedOnce(page, 'Enable per-user stats in the node options.');
         await click(page, 224, 747);
         const repeat = await find();
         repeat.reply({ result: { user: detail, if_match: '60'.repeat(24), host_time_ms: String(wall) } });
@@ -374,7 +379,8 @@ test('opens a read-only detail with its exact result clock and clears the accoun
         await status(page, /Account 42 could not be found\./);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Selected account|Account section/);
         assert.equal(preview.rosterActions.length, 0);
-        assert.deepEqual(actions.slice(1).map(entry => entry.request.action), Array(3).fill('get_live_config_user'));
+        assert.deepEqual(actions.slice(1).map(entry => entry.request.action),
+            ['get_live_config_user', 'user_stats_copy_url', 'get_live_config_user', 'get_live_config_user']);
     } finally {
         await page.close();
     }

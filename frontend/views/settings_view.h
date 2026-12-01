@@ -2,7 +2,6 @@
 
 #include "core_settings_view.h"
 #include "pattern_enrollment.h"
-#include "user_stats_settings_view.h"
 
 #include <array>
 #include <cstdint>
@@ -46,8 +45,7 @@ struct RebootResumeSettings {
 struct SettingsViewState {
     enum class Tab {
         panel,
-        core,
-        user_stats
+        core
     };
 
     enum class PatternChange {
@@ -60,7 +58,6 @@ struct SettingsViewState {
     std::optional<Tab> requested_tab;
     CanvasViewport scroll_bounds{};
     CoreSettingsDraft core;
-    UserStatsSettings user_stats;
     SessionSettingsDraft sessions;
     TlsSettingsDraft tls;
     PanelPortDraft port;
