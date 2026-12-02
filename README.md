@@ -59,7 +59,7 @@ Keeping Wave up to date is highly recommended, as the panel is under active deve
 
 - **Running a second panel.** Run the same installer again. If `/opt/wave` is taken, it suggests `/opt/wave2` and a free port. Accept those defaults and `sudo wave2` opens the menu for the second panel. The same idea works for `wave3`, `wave4`, and so on.
 
-- **Before an update or uninstall.** Stop WaterWall in **Panel Controls**, then choose **Backup** and save the ZIP somewhere private outside the install directory. Keep a separate copy of any TLS certificates and keys. For most upgrades, run `sudo wave update`. If you’re upgrading from v0.0.5-beta or earlier, follow the [reinstall instructions](doc/installing.md#update-or-revert-wave), then use **Restore** to bring your workspace back. [Backup and restore](doc/building.md#workspace-backup-and-restore)
+- **Before an update or uninstall.** Stop WaterWall in **Panel Controls**, then choose **Backup** and save the ZIP somewhere private outside the install directory. Keep a separate copy of any TLS certificates and keys. For most upgrades, run `sudo wave update`.
 
 ## Contributing
 
