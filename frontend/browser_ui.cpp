@@ -20,9 +20,9 @@ EM_JS(bool, browser_prefers_reduced_motion, (), {
     return Module['motionPreference'].matches;
 });
 
-EM_JS(void, read_visible_canvas, (float* left, float* top, float* width, float* height), {
+EM_JS(void, read_visible_canvas, (bool avoid_keyboard, float* left, float* top, float* width, float* height), {
     const canvas = Module['canvas'].getBoundingClientRect();
-    const view = Module['contentViewport']();
+    const view = Module['contentViewport'](avoid_keyboard);
     HEAPF32[left >> 2] = Math.max(0, view.left - canvas.left);
     HEAPF32[top >> 2] = Math.max(0, view.top - canvas.top);
     HEAPF32[width >> 2] = Math.max(0, Math.min(view.left + view.width, canvas.right) -
@@ -83,10 +83,10 @@ EM_JS(char*, read_config_editor, (int* length), {
 EM_JS(void, close_config_editor, (), { Module['closeConfigJsonEditor'](); });
 
 EM_JS(bool, update_node_stats_control, (unsigned id, const char* kind, const char* label, const char* value,
-                                       bool disabled, float x, float y, float w, float h,
+                                       bool disabled, bool autofocus, float x, float y, float w, float h,
                                        float x0, float y0, float x1, float y1), {
     return Module['nodeStats'].show(id, UTF8ToString(kind), UTF8ToString(label), UTF8ToString(value),
-                                    !!disabled, x, y, w, h, x0, y0, x1, y1);
+                                    !!disabled, !!autofocus, x, y, w, h, x0, y0, x1, y1);
 });
 EM_JS(void, finish_stats_controls, (bool covered), { Module['nodeStats'].finish(!!covered); });
 EM_JS(void, focus_stats_options, (), { Module['nodeStats'].focusOptions(); });
@@ -102,10 +102,10 @@ EM_JS(int, read_browser_clipboard_copy, (int id, bool cancel), {
 
 } // namespace
 
-CanvasViewport visible_canvas()
+CanvasViewport visible_canvas(bool avoid_keyboard)
 {
     CanvasViewport viewport{};
-    read_visible_canvas(&viewport.left, &viewport.top, &viewport.width, &viewport.height);
+    read_visible_canvas(avoid_keyboard, &viewport.left, &viewport.top, &viewport.width, &viewport.height);
     return viewport;
 }
 
@@ -202,7 +202,7 @@ void finish_config_json_editor_frame()
     config_editor_drawn = false;
 }
 
-bool node_stats_control(const char* kind, const char* label, const char* value)
+bool node_stats_control(const char* kind, const char* label, const char* value, bool autofocus)
 {
     if (!ImGui::IsItemVisible()) {
         return false;
@@ -213,8 +213,8 @@ bool node_stats_control(const char* kind, const char* label, const char* value)
     const bool disabled = ImGui::GetItemFlags() & ImGuiItemFlags_Disabled;
     // The accessible copy shortcut shares its canvas anchor with the row or detail Options button.
     return update_node_stats_control(ImHashStr(kind, 0, ImGui::GetItemID()), kind, label, value, disabled,
-                                     position.x, position.y, size.x, size.y,
-                                     clip.Min.x, clip.Min.y, clip.Max.x, clip.Max.y);
+                                     autofocus, position.x, position.y, size.x, size.y, clip.Min.x,
+                                     clip.Min.y, clip.Max.x, clip.Max.y);
 }
 
 void finish_node_stats_controls(bool covered)

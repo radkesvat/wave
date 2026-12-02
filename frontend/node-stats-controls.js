@@ -21,14 +21,28 @@ function createNodeStatsControls(group, canvas) {
   }
   function position(element, left, top, width, height, clipLeft, clipTop, clipRight, clipBottom) {
     const style = element.style;
+    if (element.className === "account-copy") {
+      // These shortcuts can be partially visible while the user drawer slides in.
+      style.setProperty("--shortcut-left", Math.max(left, clipLeft) + "px");
+      style.setProperty("--shortcut-top", Math.max(top, clipTop) + "px");
+      style.setProperty("--shortcut-right", Math.min(left + width, clipRight) + "px");
+      style.setProperty("--shortcut-bottom", Math.min(top + height, clipBottom) + "px");
+      return;
+    }
+    if (element.readOnly) {
+      const right = Math.min(left + width, clipRight);
+      const bottom = Math.min(top + height, clipBottom);
+      left = Math.max(left, clipLeft);
+      top = Math.max(top, clipTop);
+      width = right - left;
+      height = bottom - top;
+    }
     style.left = left + "px";
     style.top = top + "px";
     style.width = width + "px";
     style.height = height + "px";
-    if (element.className !== "account-copy") {
-      const insets = [clipTop - top, left + width - clipRight, top + height - clipBottom, clipLeft - left];
-      style.clipPath = insets.some(v => v > 0) ? 'inset(' + insets.map(v => Math.max(0, v) + 'px').join(' ') + ')' : "";
-    }
+    const insets = [clipTop - top, left + width - clipRight, top + height - clipBottom, clipLeft - left];
+    style.clipPath = insets.some(v => v > 0) ? 'inset(' + insets.map(v => Math.max(0, v) + 'px').join(' ') + ')' : "";
   }
   form.addEventListener("input", () => { changed = true; });
   form.addEventListener("submit", event => {
@@ -104,7 +118,7 @@ function createNodeStatsControls(group, canvas) {
       finish(true);
     }
   });
-  function show(id, kind, label, value, disabled, ...bounds) {
+  function show(id, kind, label, value, disabled, autofocus, ...bounds) {
     drawn.add(id);
     let input = elements.get(id);
     if (!input) {
@@ -113,7 +127,7 @@ function createNodeStatsControls(group, canvas) {
         input.type = "text";
         input.autocomplete = "off";
         input.readOnly = true;
-        moveFocus = input;
+        if (autofocus) moveFocus = input;
       } else {
         input.type = "button";
         input.textContent = label;

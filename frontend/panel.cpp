@@ -847,7 +847,7 @@ void render_dialogs(PanelState& state, PreviewSession& session)
 #endif
 }
 
-void render_view(PanelState& state, PreviewSession& session, bool narrow, bool stacked_status)
+ConfigUsersState* render_view(PanelState& state, PreviewSession& session, bool narrow, bool stacked_status)
 {
     switch (state.page) {
     case PanelPage::server: {
@@ -894,8 +894,8 @@ void render_view(PanelState& state, PreviewSession& session, bool narrow, bool s
         const auto config = std::ranges::find_if(
             configs, [&](const view::Json& item) { return view::field(item, "id") == state.config_id; });
         if (config != configs.end()) {
-            render_config_workspace(state.workspaces[state.config_id], state.panel_controls, session, *config,
-                                    state.config_id, narrow);
+            return render_config_workspace(state.workspaces[state.config_id], state.panel_controls, session,
+                                           *config, state.config_id, narrow);
         } else {
             view::wrapped("Config unavailable.", Color::warning);
             if (!session.ready() && session.status() != PreviewStatus::loading &&
@@ -909,6 +909,7 @@ void render_view(PanelState& state, PreviewSession& session, bool narrow, bool s
         render_about(state.about, session, displayed_panel_version(session));
         break;
     }
+    return nullptr;
 }
 
 } // namespace
@@ -1031,8 +1032,13 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
                                     : 0;
         // Keep the child border geometry and hide the outline around the Server Status cards.
         const auto view_border = state.page == PanelPage::server ? Color::transparent : Color::divider;
+        ConfigUsersState* active_users = nullptr;
+        float view_left = 0;
+        float view_width = 0;
         if (begin_pane("View", {width, work_height}, Color::canvas, view_border, view_flags)) {
-            render_view(state, session, layout.narrow, stacked_status);
+            view_left = ImGui::GetCursorScreenPos().x;
+            view_width = ImGui::GetContentRegionAvail().x;
+            active_users = render_view(state, session, layout.narrow, stacked_status);
         }
         ImGui::EndChild();
         ImGui::PopID();
@@ -1042,6 +1048,9 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
             render_logs(state.logs, session, layout.narrow);
         }
         ImGui::EndChild();
+        if (active_users) {
+            render_config_users_drawer(*active_users, session, view_left, view_width, layout.narrow);
+        }
         render_panel_control_dialog(state.panel_controls, session, state.workspaces);
         render_dialogs(state, session);
         render_panel_update_dialog(state.panel_controls.updates, session);

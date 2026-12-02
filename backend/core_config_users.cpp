@@ -1070,6 +1070,7 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
 {
     const bool list = action == "get_config_users";
     const bool detail = action == "get_config_user";
+    const bool include_password = detail && schematic_field(input, "include_password") == true;
     const bool read_password = action == "get_config_user_password";
     const bool create = action == "create_config_user";
     const bool edit = action == "edit_config_user";
@@ -1154,7 +1155,13 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
                     return {false, "This saved account is too large to edit. It can be removed by ID."};
                 }
                 if (detail) {
-                    return {true, {}, {{"user", std::move(user)}}};
+                    Json result{{"user", std::move(user)}};
+                    if (include_password) {
+                        // The offline detail action uses the same access checks as
+                        // the password read.
+                        result["password"] = *select_field(record, password_field, true);
+                    }
+                    return {true, {}, std::move(result)};
                 }
             }
             changed_id = std::to_string(row->first);

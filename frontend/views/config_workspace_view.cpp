@@ -114,9 +114,9 @@ void sync_config_workspace(ConfigWorkspaceState& state, PreviewSession& session,
     }
 }
 
-void render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& controls,
-                             PreviewSession& session, const nlohmann::json& config, int config_id,
-                             bool narrow)
+ConfigUsersState* render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& controls,
+                                          PreviewSession& session, const nlohmann::json& config,
+                                          int config_id, bool narrow)
 {
     sync_config_workspace(state, session, config, true);
     state.nodes.viewport = {};
@@ -124,9 +124,10 @@ void render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& co
     ImGui::PushID(config_id);
     if (!ImGui::BeginTabBar("Config tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
         ImGui::PopID();
-        return;
+        return nullptr;
     }
 
+    ConfigUsersState* active_users = nullptr;
     for (const auto& tab : state.tabs) {
         if (!begin_tab(state, tab)) {
             continue;
@@ -140,7 +141,8 @@ void render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& co
             render_config_nodes(state.nodes, session, config_id, narrow);
             break;
         case TabKind::users:
-            render_config_users(state.users[tab.node], session, config_id, tab.node, narrow);
+            active_users = &state.users[tab.node];
+            render_config_users(*active_users, session, config_id, tab.node, narrow);
             break;
         }
         ImGui::EndTabItem();
@@ -152,6 +154,7 @@ void render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& co
             hide_config_users(users, session);
         }
     }
+    return active_users;
 }
 
 std::string describe_config_workspace(const ConfigWorkspaceState& state, const PreviewSession& session)

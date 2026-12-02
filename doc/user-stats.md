@@ -31,8 +31,8 @@ panel's active bind address, TLS certificate, and configured TLS hostname on
 both ports. Plain HTTP is available only on an explicitly bound numeric
 loopback address with a direct loopback connection.
 
-Open the account's **Options** and choose **Copy stats URL**, or find the
-account by ID and copy its link from the account details. Saving the node
+Open the account row's **Options** and choose **Copy stats URL**, or open
+**Others** in the account drawer to view and copy its link. Saving the node
 makes this action available for existing and future accounts. While WaterWall
 runs the config, Wave reads the account with `get-user`. When the config is
 offline, Wave uses the managed primary database after verifying that it
@@ -40,9 +40,9 @@ belongs to the node. Shared or aliased databases can make stats unavailable.
 For legacy accounts with a creation time assigned in memory, let WaterWall
 save the database before sharing a bookmark that needs to survive a core restart.
 
-For manual copying, choose **Reveal stats URL** from the account’s Options,
-use the browser's Copy command on the selected link, and dismiss the field
-when done. The private URL stays out of the logs.
+To copy the link manually from the roster, choose **Reveal stats URL** in
+the row's **Options**. The browser's Copy command also works on the link
+in **Others**. The private URL stays out of the logs.
 
 Give each link only to its intended recipient. A user can open it in a fresh
 browser, reload it, and bookmark it. The URL fragment holds the token and is

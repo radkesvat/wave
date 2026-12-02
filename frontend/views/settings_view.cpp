@@ -564,24 +564,8 @@ void render_panel_settings(SettingsViewState& state, AuthSession& auth, PreviewS
         }
     };
     const auto begin_card = [&](const char* title) {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 8});
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::control_radius);
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(Color::pane));
-        ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
         // Keep processing dialogs while their cards are scrolled out of view.
-        const bool visible =
-            ImGui::BeginChild(title, {width, 0},
-                              ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened |
-                                  ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize,
-                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(2);
-        if (visible) {
-            ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextPadding, {0, 3});
-            ImGui::SeparatorText(title);
-            ImGui::PopStyleVar();
-        }
-        return visible;
+        return begin_settings_card(title, width);
     };
 
     const auto& resume = reboot_resume_snapshot(session);

@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { assertRequest, click, coreDesktop, rosterColumnX, expectLoggedOnce, fixture, replaceText, selectConfigTab,
-    settleCanvas, setupWorkspace, status, verticalRuns } = require('./workspace_fixture.cjs');
+const { assertRequest, click, coreDesktop, drawerActionY, rosterColumnX, expectLoggedOnce, fixture, replaceText,
+    readUserField, selectConfigTab, settleCanvas, setupWorkspace, status, verticalRuns } = require('./workspace_fixture.cjs');
 
 const workspace = setupWorkspace();
+const drawerDesktop = { viewport: coreDesktop, reducedMotion: 'reduce' };
+const drawerInputX = 880;
 const management = ['status', 'list-users', 'get-user', 'create-user', 'update-user', 'change-user-password'];
 const appliedMessage = 'Applied to the running core. WaterWall saves it on its normal schedule.';
 
@@ -12,12 +14,52 @@ async function options(page, y = 226, item = 0) {
     await click(page, rosterColumnX.options + 40, y + 18 + 23 * item);
 }
 
-async function passwordAndIdRow(page) {
-    // A notice above the editor can move the two rows of account inputs.
-    const runs = await verticalRuns(page, 625, 215, 490, [13, 11, 14], 14);
-    const fields = runs.filter(([top, bottom]) => bottom - top <= 26);
-    const [top, bottom] = fields[1];
-    return (top + bottom) / 2;
+async function drawerInputRows(page) {
+    // Keep a help tooltip from covering the field borders after the layout moves.
+    await page.mouse.move(8, 8);
+    await settleCanvas(page);
+    const borders = await verticalRuns(page, drawerInputX, 65, 985, [138, 132, 149]);
+    return borders.flatMap(([top], index) => {
+        const bottom = borders[index + 1]?.[0];
+        return bottom - top === 27 ? [(top + bottom) / 2] : [];
+    });
+}
+
+async function fillDrawerInput(page, index, value) {
+    const rows = await drawerInputRows(page);
+    assert.ok(rows[index], `Expected drawer input ${index + 1}.`);
+    await replaceText(page, drawerInputX, rows[index], value);
+}
+
+async function drawerTabY(page) {
+    const borders = await verticalRuns(page, 922, 20, 365, [138, 132, 149], 15);
+    const tabs = borders.find(([top, bottom]) => bottom - top < 32);
+    assert.ok(tabs, 'Expected the user editor tabs.');
+    return (tabs[0] + tabs[1]) / 2;
+}
+
+async function fillCreateCredential(page, field, value) {
+    if (field === 'id') {
+        await click(page, 953, await drawerTabY(page));
+        await status(page, /Add user\. Others section\./);
+    }
+    await fillDrawerInput(page, field === 'password' ? 1 : 0, value);
+}
+
+async function submitCreate(page) {
+    await click(page, 890, await drawerActionY(page));
+}
+
+async function reviewDrawerDraft(page) {
+    // Retry, when shown, precedes the review button above the editor tabs.
+    const buttons = await verticalRuns(page, 851, 30, 365, [69, 64, 79], 12);
+    const review = buttons.at(-1);
+    assert.ok(review, 'Expected the draft review action.');
+    await click(page, 930, (review[0] + review[1]) / 2);
+}
+
+async function saveEdit(page) {
+    await click(page, 885, await drawerActionY(page));
 }
 
 async function liveWorkspace(page, operations = management, schematic = workspace.waterwallSchematic) {
@@ -69,7 +111,7 @@ async function liveWorkspace(page, operations = management, schematic = workspac
 test('uses fresh account details for inline enable and preserves one ID after an unknown create outcome', async () => {
     const token = '31'.repeat(24);
     const nextToken = '32'.repeat(24);
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, delta, actions } = await liveWorkspace(page);
         await click(page, rosterColumnX.enable, 226);
@@ -91,8 +133,8 @@ test('uses fresh account details for inline enable and preserves one ID after an
         await click(page, 240, 137);
         await status(page, /Add user\. Account section\./);
         const password = 'throwaway-live-password';
-        await replaceText(page, 600, 317, password);
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'password', password);
+        await submitCreate(page);
         const created = await next('create_live_config_user');
         const assigned = '18446744073709551614';
         assertRequest(created.request, { action: 'create_live_config_user', ...run, user_id: assigned,
@@ -110,7 +152,7 @@ test('uses fresh account details for inline enable and preserves one ID after an
 });
 
 test('keeps the original sequential ID on a deliberate retry even after the roster advances', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const schematic = structuredClone(workspace.waterwallSchematic);
         Object.assign(schematic.ui.users.fields.id, { minimum: 7, maximum: 10 });
@@ -119,8 +161,8 @@ test('keeps the original sequential ID on a deliberate retry even after the rost
         await click(page, 240, 137);
         await status(page, /Add user\. Account section\./);
         const password = 'fixture-range-password';
-        await replaceText(page, 600, 317, password);
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'password', password);
+        await submitCreate(page);
         const create = await next('create_live_config_user');
         const id = '9';
         assert.equal(create.request.user_id, id);
@@ -132,11 +174,9 @@ test('keeps the original sequential ID on a deliberate retry even after the rost
         await status(page, new RegExp(`Account ${id} could not be found`));
         assert.equal(actions.filter(({ request }) => request.action === 'create_live_config_user').length, 1);
 
-        const [review] = await verticalRuns(page, 206, 165, 287, [69, 64, 79], 6);
-        assert.ok(review, 'The operator can review the absent account and keep its assigned ID.');
-        await click(page, 280, (review[0] + review[1]) / 2);
-        await replaceText(page, 600, 317, password);
-        await click(page, 245, 747);
+        await reviewDrawerDraft(page);
+        await fillCreateCredential(page, 'password', password);
+        await submitCreate(page);
         const retry = await next('create_live_config_user', {
             ...run, user_id: id, user: { id, password, enabled: true },
         });
@@ -148,7 +188,7 @@ test('keeps the original sequential ID on a deliberate retry even after the rost
 });
 
 test('starts at one and proposes the refreshed next ID after a concurrent create takes it', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, delta, streamState, actions, preview, subscription } = await liveWorkspace(page);
         await delta([], { total: 0, removed: [user.id] });
@@ -156,8 +196,8 @@ test('starts at one and proposes the refreshed next ID after a concurrent create
         await click(page, 240, 137);
         await status(page, /Add user\. Account section\. Next ID 1\./);
         const password = 'fixture-concurrent-create';
-        await replaceText(page, 600, await passwordAndIdRow(page), password);
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'password', password);
+        await submitCreate(page);
         const create = await next('create_live_config_user', {
             ...run, user_id: '1', user: { id: '1', password, enabled: true },
         });
@@ -172,8 +212,8 @@ test('starts at one and proposes the refreshed next ID after a concurrent create
         await delta([{ id: '1', enabled: true }, { id: '5', enabled: true }], { total: 2 });
         await status(page, /Add user\. Account section\. Next ID 6\./);
         assert.equal(actions.filter(({ request }) => request.action === 'create_live_config_user').length, 1);
-        await replaceText(page, 600, await passwordAndIdRow(page), password);
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'password', password);
+        await submitCreate(page);
         const retry = await next('create_live_config_user', {
             ...run, user_id: '6', user: { id: '6', password, enabled: true },
         });
@@ -187,18 +227,18 @@ test('starts at one and proposes the refreshed next ID after a concurrent create
 });
 
 test('requires an explicit unused ID when the live sequence reaches the upper bound', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, delta, actions } = await liveWorkspace(page);
         await delta([{ ...user, id: '18446744073709551615' }], { removed: [user.id] });
         await click(page, 240, 137);
         await status(page, /Add user\. Account section\. No higher account ID/);
         const password = 'fixture-end-of-sequence';
-        await replaceText(page, 600, 317, password);
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'password', password);
+        await submitCreate(page);
         assert.equal(actions.filter(({ request }) => request.action === 'create_live_config_user').length, 0);
-        await replaceText(page, 820, await passwordAndIdRow(page), '42');
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'id', '42');
+        await submitCreate(page);
         const create = await next('create_live_config_user', {
             ...run, user_id: '42', user: { id: '42', password, enabled: true },
         });
@@ -210,7 +250,7 @@ test('requires an explicit unused ID when the live sequence reaches the upper bo
 });
 
 test('retains an exact quota draft and original edit token through roster changes and conflict review', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, delta, streamState, actions } = await liveWorkspace(page);
         const original = '41'.repeat(24);
@@ -222,13 +262,11 @@ test('retains an exact quota draft and original edit token through roster change
         const details = await next('get_live_config_user', { ...run, user_id: user.id });
         details.reply({ result: { user: account, if_match: original } });
         await status(page, /Edit user\. Account section\./);
-        await click(page, 370, 166);
-        await status(page, /Edit user\. Limits section\./);
-        await replaceText(page, 300, 298, '1.000');
+        await fillDrawerInput(page, 2, '1.000');
         await delta([{ ...user, stats: { traffic: { up: '987', down: '654' } } }]);
         await streamState('stale', 'The list listener is unavailable.');
         await status(page, /list listener is unavailable.*Showing stale accounts/);
-        await click(page, 234, 747);
+        await saveEdit(page);
         const save = await next('edit_live_config_user', {
             ...run, user_id: user.id, if_match: original, user: patch,
         });
@@ -237,10 +275,10 @@ test('retains an exact quota draft and original edit token through roster change
         reconcile.reply({ result: { user: current, if_match: newToken } });
         await streamState('ready');
         await status(page, /Review current account details before saving\. Upload traffic \(GB\) changed\./);
-        await click(page, 234, 747);
+        await saveEdit(page);
         assert.equal(actions.filter(({ request }) => request.action === 'edit_live_config_user').length, 1);
-        await click(page, 337, 236);
-        await click(page, 234, 747);
+        await reviewDrawerDraft(page);
+        await saveEdit(page);
         const resubmitted = await next('edit_live_config_user', {
             ...run, user_id: user.id, if_match: newToken, user: patch,
         });
@@ -260,8 +298,42 @@ test('retains an exact quota draft and original edit token through roster change
     }
 });
 
+test('reports a cap added concurrently before replacing it with directional caps', async () => {
+    const page = await workspace.browser.newPage(drawerDesktop);
+    try {
+        const { next, run, user } = await liveWorkspace(page);
+        const original = '91'.repeat(24);
+        const fresh = '92'.repeat(24);
+        await options(page);
+        const details = await next('get_live_config_user', { ...run, user_id: user.id });
+        details.reply({ result: { user, if_match: original } });
+        await status(page, /Edit user\. Account section\./);
+        const [, , trafficRow] = await drawerInputRows(page);
+        assert.ok(trafficRow, 'Expected a total traffic field.');
+        await click(page, 1180, trafficRow);
+        await fillDrawerInput(page, 2, '1.000');
+        await saveEdit(page);
+        const save = await next('edit_live_config_user', {
+            ...run, user_id: user.id, if_match: original, user: { limit: { traffic: { up: '1000000000' } } },
+        });
+        save.reply({ ok: false, result: { outcome: 'conflict', user_id: user.id } });
+        const reconcile = await next('get_live_config_user', { ...run, user_id: user.id });
+        reconcile.reply({ result: { user: { ...user, limit: { traffic: { total: '2000000000' } } }, if_match: fresh } });
+        await status(page, /Review current account details before saving\. Total traffic \(GB\) changed\./);
+        await reviewDrawerDraft(page);
+        await saveEdit(page);
+        const resubmitted = await next('edit_live_config_user', {
+            ...run, user_id: user.id, if_match: fresh, user: { limit: { traffic: { up: '1000000000', total: null } } },
+        });
+        resubmitted.reply({ result: { outcome: 'applied', user_id: user.id } });
+        await expectLoggedOnce(page, appliedMessage);
+    } finally {
+        await page.close();
+    }
+});
+
 test('creates during a listing outage while the stale row cannot toggle', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, delta, streamState, actions, preview } = await liveWorkspace(page);
         await streamState('stale', 'The list listener is unavailable.');
@@ -273,14 +345,14 @@ test('creates during a listing outage while the stale row cannot toggle', async 
         await click(page, 240, 160);
         await status(page, /Add user\. Account section\./);
         const password = 'temporary-outage-password';
-        await replaceText(page, 600, 373, password);
+        await fillCreateCredential(page, 'password', password);
         await status(page, /Wait for the account list to refresh, or enter an unused ID/);
-        await click(page, 245, 747);
+        await submitCreate(page);
         assert.equal(actions.filter(({ request }) => request.action === 'create_live_config_user').length, 0,
             'A stale list cannot supply the next ID.');
         const assigned = '42';
-        await replaceText(page, 820, await passwordAndIdRow(page), assigned);
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'id', assigned);
+        await submitCreate(page);
         const create = await next('create_live_config_user');
         assertRequest(create.request, { action: 'create_live_config_user', ...run, user_id: assigned,
             user: { id: assigned, password, enabled: true } });
@@ -292,10 +364,10 @@ test('creates during a listing outage while the stale row cannot toggle', async 
 
         await click(page, 240, 137);
         await status(page, /Add user\. Account section\./);
-        await replaceText(page, 600, 317, password);
+        await fillCreateCredential(page, 'password', password);
         await preview.disconnect();
         await status(page, /Panel connection unavailable\./);
-        await click(page, 245, 747);
+        await submitCreate(page);
         assert.equal(actions.filter(({ request }) => request.action === 'create_live_config_user').length, 1);
     } finally {
         await page.close();
@@ -304,7 +376,7 @@ test('creates during a listing outage while the stale row cannot toggle', async 
 
 for (const duringLoss of [false, true]) {
     test(`opens exact account details with password access ${duringLoss ? 'across' : 'after'} a list denial`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
+        const page = await workspace.browser.newPage(drawerDesktop);
         try {
             const { next, run, user, streamState, preview, actions } = await liveWorkspace(page);
             await streamState(duringLoss ? 'stale' : 'lost', 'The list listener is unavailable.',
@@ -330,7 +402,7 @@ for (const duringLoss of [false, true]) {
                 host_time_ms: String(wall), accounting_time_ms: String(accounting) } });
             await status(page, new RegExp(`Edit user\\. Account section\\..*Account ${user.id} is disabled\\..*Days Left 1 day`));
             assert.equal(preview.rosterActions.length, 2);
-            await click(page, 428, 747);
+            await click(page, 1070, await drawerActionY(page));
             await status(page, /Change password\./);
             const password = 'fixture-lookup-password';
             await replaceText(page, 300, 278, password);
@@ -346,7 +418,7 @@ for (const duringLoss of [false, true]) {
 }
 
 test('opens a read-only detail with its exact result clock and clears the account on close or a missing lookup', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, actions, preview } = await liveWorkspace(page, ['get-user']);
         const find = async () => {
@@ -363,30 +435,52 @@ test('opens a read-only detail with its exact result clock and clears the accoun
         lookup.reply({ result: { user: detail, if_match: '59'.repeat(24),
             host_time_ms: String(wall), accounting_time_ms: String(accounting) } });
         await status(page, /Account details\. Account section\..*Account 42 .*Days Left 1 day/);
-        await click(page, 280, 747);
-        await click(page, 311, 764);
-        const copy = await next('user_stats_copy_url', { config_id: run.config_id, node: run.node, user_id: '42' });
-        copy.reply({ ok: false, feedback: 'Enable per-user stats in the node options.' });
+        await click(page, 1010, await drawerTabY(page));
+        await status(page, /Account details\. Stats section\..*Account 42 .*Traffic usage 1 B.*Days Left 1 day/);
+        assert.equal(actions.length, 2, 'Account and Stats leave the private URL unloaded.');
+        const statsUrl = page.getByRole('textbox', { name: 'Private stats URL' });
+        const openOthers = async () => {
+            await click(page, 953, await drawerTabY(page));
+            await status(page, /Account details\. Others section\./);
+            return next('user_stats_copy_url', { config_id: run.config_id, node: run.node, user_id: '42' });
+        };
+        const unavailable = await openOthers();
+        unavailable.reply({ ok: false, feedback: 'Enable per-user stats in the node options.' });
         await expectLoggedOnce(page, 'Enable per-user stats in the node options.');
-        await click(page, 224, 747);
+        assert.equal(await statsUrl.count(), 0, 'A rejected request leaves the private URL hidden.');
+        await click(page, 872, await drawerActionY(page));
         const repeat = await find();
         repeat.reply({ result: { user: detail, if_match: '60'.repeat(24), host_time_ms: String(wall) } });
         await status(page, /Account details\. Account section\..*Account 42 .*Days Left Unavailable/);
-        await click(page, 224, 747);
+        assert.equal(actions.length, 4, 'Reopening the drawer leaves the private URL unloaded.');
+        const available = await openOthers();
+        const url = 'https://stats.example:8443/staff/42#fixture-private-link';
+        available.reply({ result: { url } });
+        await statsUrl.waitFor();
+        assert.equal(await statsUrl.inputValue(), url);
+        assert.ok(await statsUrl.evaluate(input => input.readOnly && document.activeElement !== input),
+            'The URL is selectable without taking focus automatically.');
+        const revealed = await statsUrl.elementHandle();
+        await click(page, 880, await drawerTabY(page));
+        await status(page, /Account details\. Account section\./);
+        await statsUrl.waitFor({ state: 'detached' });
+        assert.equal(await revealed.evaluate(input => input.value), '');
+        await click(page, 872, await drawerActionY(page));
         const missing = await find();
         missing.reply({ ok: false, result: { code: 'not_found' } });
         await status(page, /Account 42 could not be found\./);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Selected account|Account section/);
         assert.equal(preview.rosterActions.length, 0);
         assert.deepEqual(actions.slice(1).map(entry => entry.request.action),
-            ['get_live_config_user', 'user_stats_copy_url', 'get_live_config_user', 'get_live_config_user']);
+            ['get_live_config_user', 'user_stats_copy_url', 'get_live_config_user', 'user_stats_copy_url',
+                'get_live_config_user']);
     } finally {
         await page.close();
     }
 });
 
-test('changes a password from a looked-up account with only the detail and password grants', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+test('regenerates a password for a looked-up account with only the detail and password grants', async () => {
+    const page = await workspace.browser.newPage({ ...drawerDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
     try {
         const { next, run, user, actions } = await liveWorkspace(page, ['get-user', 'change-user-password']);
         await replaceText(page, 310, 160, user.id);
@@ -395,12 +489,18 @@ test('changes a password from a looked-up account with only the detail and passw
         const token = '63'.repeat(24);
         lookup.reply({ result: { user, if_match: token } });
         await status(page, /Account details\. Account section/);
-        await click(page, 310, 747);
+        await click(page, 973, await drawerActionY(page));
         await status(page, /Change password\./);
-        const password = 'fixture-password-only';
-        await replaceText(page, 300, 245, password);
+        await replaceText(page, 300, 245, 'fixture-password-only');
+        await click(page, 1245, 245);
+        const password = await readUserField(page, 300, 245);
+        assert.match(password, /^[A-Za-z0-9]{10}$/);
+        assert.equal(actions.length, 2, 'Regenerating a live password requires no request.');
         await click(page, 266, 272);
-        const write = await next('change_live_config_user_password', { ...run, user_id: user.id, if_match: token, password });
+        const write = await next('change_live_config_user_password');
+        assertRequest(write.request, {
+            action: 'change_live_config_user_password', ...run, user_id: user.id, if_match: token, password,
+        });
         write.reply({ result: { outcome: 'applied', user_id: user.id } });
         await expectLoggedOnce(page, appliedMessage);
         assert.deepEqual(actions.map(({ request }) => request.action), [
@@ -412,7 +512,7 @@ test('changes a password from a looked-up account with only the detail and passw
 });
 
 test('closing explicit details releases the account before the next roster write', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, actions, streamState, delta } = await liveWorkspace(page);
         await streamState('stale', 'The list listener is unavailable.');
@@ -425,8 +525,8 @@ test('closing explicit details releases the account before the next roster write
         await streamState('ready');
         const neighbor = { ...user, id: '61', name: 'Neighbor' };
         await delta([neighbor], { total: 2 });
-        await click(page, 312, 747);
-        await status(page, /Live · 2 users/);
+        await click(page, 965, await drawerActionY(page));
+        await status(page, /^(?!.*Edit user).*Live · 2 users/);
         await click(page, rosterColumnX.enable, 264);
         const check = await next('get_live_config_user', { ...run, user_id: user.id });
         check.reply({ result: { user, if_match: '62'.repeat(24) } });
@@ -489,7 +589,7 @@ for (const afterWrite of [false, true]) {
 }
 
 test('keeps account options bound to a reordered row and prevents saving a removed draft', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, delta, actions } = await liveWorkspace(page);
         const neighbor = { id: '61', name: 'Neighbor', enabled: true, stats: { traffic: { up: '0', down: '100' } } };
@@ -506,10 +606,10 @@ test('keeps account options bound to a reordered row and prevents saving a remov
         const details = await next('get_live_config_user', { ...run, user_id: user.id });
         details.reply({ result: { user, if_match: '59'.repeat(24) } });
         await status(page, /Edit user\. Account section\./);
-        await replaceText(page, 405, 245, 'Unsaved draft');
+        await fillDrawerInput(page, 0, 'Unsaved draft');
         await delta([], { total: 1, removed: [user.id] });
         await status(page, /This account was removed\. Its draft can no longer be saved\./);
-        await click(page, 234, 747);
+        await saveEdit(page);
         assert.equal(actions.filter(({ request }) => request.action === 'edit_live_config_user').length, 0);
         await status(page, /Edit user\. Account section\./);
     } finally {
@@ -521,7 +621,7 @@ for (const operations of [['create-user', 'get-user'], ['create-user']]) {
     const canLookup = operations.includes('get-user');
     const access = canLookup ? 'a create and lookup grant' : 'a create-only grant';
     test(`shows the created account ID after ${access}`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
+        const page = await workspace.browser.newPage(drawerDesktop);
         try {
             const schematic = structuredClone(workspace.waterwallSchematic);
             if (!canLookup) {
@@ -532,9 +632,9 @@ for (const operations of [['create-user', 'get-user'], ['create-user']]) {
             await status(page, /Add user\. Account section\./);
             const password = 'fixture-create-password';
             const account = { id: '42', name: 'Created account', enabled: true };
-            await replaceText(page, 600, 340, password);
-            if (canLookup) await replaceText(page, 820, 340, account.id);
-            await click(page, 245, 747);
+            await fillCreateCredential(page, 'password', password);
+            if (canLookup) await fillCreateCredential(page, 'id', account.id);
+            await submitCreate(page);
             const create = await next('create_live_config_user', { ...run, user_id: account.id,
                 user: { id: account.id, password, enabled: true } });
             create.reply({ result: { outcome: 'applied', user_id: account.id } });
@@ -560,15 +660,15 @@ for (const operations of [['create-user', 'get-user'], ['create-user']]) {
 }
 
 test('retains a lost create receipt through reconnect and remap only for the original sign-in', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, config, data, preview, actions } =
             await liveWorkspace(page, ['create-user', 'get-user']);
         await click(page, 240, 160);
         await status(page, /Add user\. Account section\./);
         const password = 'temporary-receipt-passphrase';
-        await replaceText(page, 600, 340, password);
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'password', password);
+        await submitCreate(page);
         const create = await next('create_live_config_user');
         const id = create.request.user_id;
         assert.match(id, /^[1-9][0-9]*$/);
@@ -627,13 +727,13 @@ test('retains a lost create receipt through reconnect and remap only for the ori
 for (const acknowledged of [true, false]) {
     const outcome = acknowledged ? 'confirmed' : 'unconfirmed';
     test(`keeps an accurately labelled ${outcome} create receipt when its node disappears`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
+        const page = await workspace.browser.newPage(drawerDesktop);
         try {
             const { next, data, preview } = await liveWorkspace(page, ['create-user']);
             await click(page, 240, 160);
             await status(page, /Add user\. Account section\./);
-            await replaceText(page, 600, 340, 'temporary-removed-node-password');
-            await click(page, 245, 747);
+            await fillCreateCredential(page, 'password', 'temporary-removed-node-password');
+            await submitCreate(page);
             const create = await next('create_live_config_user');
             const id = create.request.user_id;
             data.server.core.configs[0].auth_nodes = [];
@@ -655,26 +755,27 @@ for (const acknowledged of [true, false]) {
 }
 
 test('reviews open edit details once after list permission loss and saves the intact draft', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         const { next, run, user, streamState, actions } = await liveWorkspace(page);
+        const account = { ...user, limit: { traffic: { up: '9875654321', total: '12000000000' } },
+            time: { 'expire-at-ms': '1924992000123', 'expire-after-first-usage-ms': '86400123' } };
         await options(page);
         const opened = await next('get_live_config_user', { ...run, user_id: user.id });
-        opened.reply({ result: { user, if_match: '81'.repeat(24) } });
+        opened.reply({ result: { user: account, if_match: '81'.repeat(24) } });
         await status(page, /Edit user\. Account section\./);
-        await replaceText(page, 405, 245, 'Draft survives list loss');
+        await fillDrawerInput(page, 0, 'Draft survives list loss');
 
         await streamState('lost', 'Listing was denied.', 'permission');
         const review = await next('get_live_config_user', { ...run, user_id: user.id });
         const freshToken = '82'.repeat(24);
-        review.reply({ result: { user: { ...user, name: 'Updated by another operator' }, if_match: freshToken } });
+        review.reply({ result: { user: { ...account, name: 'Updated by another operator' }, if_match: freshToken } });
         await status(page, /Listing was denied\..*Review current account details before saving\. Name changed\./);
-        const [reviewButton] = await verticalRuns(page, 206, 233, 330, [69, 64, 79], 6);
-        assert.ok(reviewButton, 'Review is available after independent detail access succeeds.');
-        await click(page, 332, (reviewButton[0] + reviewButton[1]) / 2);
+        await reviewDrawerDraft(page);
         await page.waitForFunction(() => !document.querySelector('#canvas').ariaLabel.includes(
             'Review current account details before saving.'));
-        await click(page, 234, 747);
+        await saveEdit(page);
+        // A name edit leaves both saved traffic caps and expiry modes intact.
         const saved = await next('edit_live_config_user', {
             ...run, user_id: user.id, if_match: freshToken, user: { name: 'Draft survives list loss' },
         });
@@ -724,14 +825,14 @@ test('updates the open password form token after list denial and waits for an ex
 
 for (const failure of ['detail rejection', 'write grant loss', 'unverified target', 'replacement binding']) {
     test(`blocks an open draft after list loss and ${failure}`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
+        const page = await workspace.browser.newPage(drawerDesktop);
         try {
             const { next, run, user, streamState, preview, data, actions } = await liveWorkspace(page);
             await options(page);
             const opened = await next('get_live_config_user', { ...run, user_id: user.id });
             opened.reply({ result: { user, if_match: '85'.repeat(24) } });
             await status(page, /Edit user\. Account section\./);
-            await replaceText(page, 405, 245, 'Never send this existing draft');
+            await fillDrawerInput(page, 0, 'Never send this existing draft');
             const access = data.server.core.configs[0].users_access.staff;
             if (failure === 'write grant loss') {
                 access.operations = management.filter(operation => operation !== 'update-user');
@@ -757,7 +858,15 @@ for (const failure of ['detail rejection', 'write grant loss', 'unverified targe
             } else {
                 await status(page, /Access to save this account is unavailable/);
             }
-            await click(page, 234, 747);
+            if (failure === 'write grant loss') {
+                await status(page, /Account details\. Account section\./);
+            } else if (failure === 'replacement binding') {
+                await settleCanvas(page);
+                assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'),
+                    /(?:Account|Others|Stats) section\./);
+            } else {
+                await saveEdit(page);
+            }
             assert.equal(actions.filter(({ request }) => request.action === 'edit_live_config_user').length, 0);
             if (failure === 'write grant loss' || unverifiedTarget) {
                 assert.equal(actions.filter(({ request }) => request.action === 'get_live_config_user').length, 1);
@@ -835,14 +944,14 @@ test('recovers live listing with one fresh subscribe and ignores deliveries to l
 
 for (const timing of ['before an unknown reply', 'after an absent result', 'before a confirmed reply', 'after stopping WaterWall']) {
     test(`retires a create draft when its database identity is lost ${timing}`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
+        const page = await workspace.browser.newPage(drawerDesktop);
         try {
             const { next, run, config, data, actions, preview, streamState } = await liveWorkspace(page);
             await click(page, 240, 137);
             await status(page, /Add user\. Account section/);
             const password = 'temporary-create-identity-password';
-            await replaceText(page, 600, 317, password);
-            await click(page, 245, 747);
+            await fillCreateCredential(page, 'password', password);
+            await submitCreate(page);
             const create = await next('create_live_config_user');
             const id = create.request.user_id;
             const unknown = { ok: false, result: { outcome: 'unknown', user_id: id } };
@@ -903,7 +1012,7 @@ for (const timing of ['before an unknown reply', 'after an absent result', 'befo
 }
 
 test('remembers create target loss when both sockets close before the next render', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage(drawerDesktop);
     try {
         // Socket callbacks keep running while a background browser delays the next animation frame.
         await page.addInitScript(() => {
@@ -916,8 +1025,8 @@ test('remembers create target loss when both sockets close before the next rende
         const { next, run, config, actions, preview, streamState, subscription } = await liveWorkspace(page);
         await click(page, 240, 137);
         await status(page, /Add user\. Account section/);
-        await replaceText(page, 600, 317, 'temporary-create-disconnect-password');
-        await click(page, 245, 747);
+        await fillCreateCredential(page, 'password', 'temporary-create-disconnect-password');
+        await submitCreate(page);
         const create = await next('create_live_config_user');
 
         await page.evaluate(() => { window.holdWaveFrame = true; });

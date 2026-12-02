@@ -81,6 +81,26 @@ inline float button_width(const char* label)
     return ImGui::CalcTextSize(label, nullptr, true).x + 2 * ImGui::GetStyle().FramePadding.x;
 }
 
+inline bool begin_settings_card(const char* title, float width)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 8});
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::control_radius);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(theme::Color::pane));
+    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(theme::Color::divider));
+    const bool visible = ImGui::BeginChild(title, {width, 0},
+                                           ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened |
+                                               ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize,
+                                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+    if (visible) {
+        ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextPadding, {0, 3});
+        ImGui::SeparatorText(title);
+        ImGui::PopStyleVar();
+    }
+    return visible;
+}
+
 inline bool toggle_switch(const char* id, ImVec2 hit_size, ImVec2 track_size, bool enabled)
 {
     const bool pressed = ImGui::InvisibleButton(id, hit_size, ImGuiButtonFlags_EnableNav);

@@ -35,9 +35,9 @@ struct ConfigWorkspaceState {
 
 void sync_config_workspace(ConfigWorkspaceState& state, PreviewSession& session,
                            const nlohmann::json& config, bool visible);
-void render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& controls,
-                             PreviewSession& session, const nlohmann::json& config, int config_id,
-                             bool narrow);
+ConfigUsersState* render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& controls,
+                                          PreviewSession& session, const nlohmann::json& config,
+                                          int config_id, bool narrow);
 std::string describe_config_workspace(const ConfigWorkspaceState& state, const PreviewSession& session);
 CanvasViewport config_workspace_scroll_bounds(const ConfigWorkspaceState& state);
 void abandon_config_workspace(ConfigWorkspaceState& state, PreviewSession& session);

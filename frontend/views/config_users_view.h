@@ -15,12 +15,27 @@ namespace wave {
 struct ConfigUsersState {
     enum class Source { offline, live, blocked, transition };
     enum class Editor { none, add, edit, remove, password, reset_traffic };
-    enum class Section { account, access, limits, activity };
-    enum class Detail { open, open_saved_password, lookup, password, toggle, review, reconcile, saved_password };
+    enum class Section {
+        account,
+        others,
+        stats
+    };
+    enum class Detail {
+        open,
+        lookup,
+        password,
+        toggle,
+        review,
+        reconcile
+    };
     enum class Mutation { create, edit, remove, password, toggle, reset_traffic };
     enum class Column : unsigned { id = 1, name, enabled, options, traffic_usage, upload_speed, download_speed, expiry, group };
 
-    enum class StatsUrlAction { copy, reveal };
+    enum class StatsUrlAction {
+        copy,
+        reveal,
+        display
+    };
 
     struct StatsOptions {
         std::optional<std::uint64_t> request;
@@ -38,8 +53,17 @@ struct ConfigUsersState {
         std::optional<std::uint64_t> request;
         std::string account;
         std::string url;
+        std::string error;
         int clipboard = 0;
         StatsUrlAction action = StatsUrlAction::copy;
+    };
+
+    struct ExpiryDraft {
+        std::string days;
+        std::string saved_days;
+        bool after_first_use = false;
+        bool saved_after_first_use = false;
+        bool kept = false;
     };
 
     Source source = Source::blocked;
@@ -86,6 +110,7 @@ struct ConfigUsersState {
     std::string network;
     std::string password;
     std::string saved_password;
+    ExpiryDraft expiry;
     std::map<std::string, std::string, std::less<>> numbers;
     std::set<std::string, std::less<>> kept_numbers;
     std::string search_key;
@@ -109,6 +134,9 @@ struct ConfigUsersState {
     bool draft_removed = false;
     bool draft_scope_lost = false;
     bool open_account = false;
+    bool hide_password = false;
+    bool traffic_by_direction = false;
+    bool kept_traffic_mode = false;
     bool enabled = true;
     bool expected_enabled = true;
     bool editable = false;
@@ -119,10 +147,13 @@ struct ConfigUsersState {
     bool create_target_lost = false;
     bool reconcile_needed = false;
     bool mutation_context_changed = false;
+    bool drawer_closing = false;
     std::size_t roster_generation = 0;
     std::size_t roster_commits = 0;
     double next_expiry_sort = 0;
     double sort_clock = 0;
+    std::optional<double> drawer_started;
+    float drawer_top = 0;
     CanvasViewport scroll_bounds{};
 };
 
@@ -138,6 +169,8 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const n
                        std::string_view core_state, bool active, bool legacy_live);
 void render_config_users(ConfigUsersState& state, PreviewSession& session, int config_id,
                          std::string_view node, bool narrow);
+void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session, float left,
+                                float content_width, bool narrow);
 void clear_config_user_stats_link(ConfigUsersState& state, PreviewSession& session);
 void hide_config_users(ConfigUsersState& state, PreviewSession& session);
 std::string describe_config_users(const ConfigUsersState& state, const PreviewSession& session);

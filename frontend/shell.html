@@ -120,11 +120,26 @@
         padding-inline: .35rem;
       }
       #node-stats-controls :focus-visible { outline: 2px solid var(--settings-tab-focus); }
-      #node-stats-controls .account-copy { clip-path: inset(50%); pointer-events: none; }
+      #node-stats-controls .account-copy {
+        left: var(--shortcut-left);
+        top: var(--shortcut-top);
+        width: calc(var(--shortcut-right) - var(--shortcut-left));
+        height: calc(var(--shortcut-bottom) - var(--shortcut-top));
+        overflow: hidden;
+        clip-path: inset(50%);
+        pointer-events: none;
+      }
       #node-stats-controls .account-copy:focus-visible {
+        left: auto;
+        top: auto;
+        right: calc(100% - var(--shortcut-right));
+        bottom: calc(100% - var(--shortcut-bottom));
+        width: max-content;
+        max-width: var(--shortcut-right);
+        height: auto;
+        overflow-wrap: anywhere;
         clip-path: none;
         pointer-events: auto;
-        width: auto !important;
         background: var(--button-face);
         border: 1px solid var(--control-border);
         color: inherit;
@@ -814,12 +829,12 @@
           }
         });
 
-        function contentViewport() {
+        function contentViewport(avoidKeyboard = true) {
           return {
             left: visual?.offsetLeft ?? 0,
             top: visual?.offsetTop ?? 0,
             width: visual?.width ?? innerWidth,
-            height: Math.max(0, (visual?.height ?? innerHeight) - keyboardInset)
+            height: Math.max(0, (visual?.height ?? innerHeight) - (avoidKeyboard ? keyboardInset : 0))
           };
         }
 

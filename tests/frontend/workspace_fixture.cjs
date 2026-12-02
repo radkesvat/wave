@@ -10,7 +10,7 @@ const desktop = { width: 1280, height: 800 };
 const coreDesktop = { width: 1280, height: 1080 };
 // Click positions inside the users table at the coreDesktop viewport.
 const rosterColumnX = {
-    enable: 555, options: 635, trafficUsage: 756, uploadSpeed: 891, downloadSpeed: 1052, daysLeft: 1198,
+    enable: 519, options: 608, trafficUsage: 720, uploadSpeed: 853, downloadSpeed: 1014, daysLeft: 1176,
 };
 const portrait = { width: 390, height: 844 };
 const donationSlotHeight = 63;
@@ -284,6 +284,23 @@ async function replaceText(page, x, y, value) {
     await settleCanvas(page);
 }
 
+async function copyUserField(page, x, y) {
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await click(page, x, y);
+    await page.locator('#wave-text-input').waitFor({ state: 'visible', timeout });
+    await page.keyboard.press('Control+a');
+    await settleCanvas(page);
+    await page.keyboard.press('Control+c');
+}
+
+async function readUserField(page, x, y) {
+    await copyUserField(page, x, y);
+    await page.waitForFunction(async () => Boolean(await navigator.clipboard.readText()), undefined, { timeout });
+    const value = await page.evaluate(() => navigator.clipboard.readText());
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    return value;
+}
+
 function assertRequest(request, expected) {
     const { request_id: id, ...fields } = request;
     assert.ok(Number.isSafeInteger(id) && id > 0);
@@ -321,6 +338,23 @@ function verticalRuns(page, x, top, bottom, color, minimum = 1) {
 
 function horizontalRuns(page, y, left, right, color, minimum = 1) {
     return colorRuns(page, { x: left, y, width: right - left, height: 1 }, color, minimum, left);
+}
+
+async function drawerActionBounds(page, x = 850) {
+    // Sample just inside the leading edge of Create user or Save user, clear of the label.
+    await page.mouse.move(8, 8);
+    await settleCanvas(page);
+    const { height } = page.viewportSize();
+    const scanButton = async color => (await verticalRuns(page, x, height - 130, height, color, 18))
+        .findLast(([top, bottom]) => bottom - top <= 30);
+    const bounds = await scanButton([69, 64, 79]) ?? await scanButton([8, 12, 16]);
+    assert.ok(bounds, 'Expected a user drawer action near the bottom of the viewport.');
+    return bounds;
+}
+
+async function drawerActionY(page, x) {
+    const [top, bottom] = await drawerActionBounds(page, x);
+    return (top + bottom) / 2;
 }
 
 async function dialogFrame(page, scanTop = 114) {
@@ -413,9 +447,13 @@ module.exports = {
     waitForTheme,
     acknowledgeThemeSave,
     replaceText,
+    copyUserField,
+    readUserField,
     assertRequest,
     verticalRuns,
     horizontalRuns,
+    drawerActionBounds,
+    drawerActionY,
     dialogFrame,
     confirmDialog,
     graphToolbar,

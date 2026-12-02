@@ -13,31 +13,92 @@ const {
     settleCanvas,
     click,
     replaceText,
+    copyUserField,
+    readUserField,
     assertRequest,
     selectConfigTab,
     horizontalRuns,
     verticalRuns,
+    drawerActionBounds,
+    drawerActionY,
 } = require('./workspace_fixture.cjs');
 
 const workspace = setupWorkspace();
 const { mockPreview } = workspace;
 const offlineScope = { source: 'offline', run_id: 'staff-stopped' };
 const offlineAccess = { ...offlineScope, database_generation: 'staff-database-1' };
+const accountTab = [880, 62];
+const othersTab = [953, 62];
+const statsTab = [1008, 62];
+const accountName = [940, 137];
+// The password field overlaps a roster column divider.
+const accountPassword = [931, 203];
+const passwordVisibility = [1180, 203];
+const expireAfter = [940, 269];
+const startAfterFirstUse = [1098, 269];
+const trafficMode = [1200, 335];
+const totalTraffic = [940, 335];
+const uploadTraffic = [940, 335];
+const downloadTraffic = [940, 401];
+const userIdField = [940, 137];
+const groupId = [940, 236];
+const allowedIpsField = [940, 302];
+const recordStatsInterval = [940, 401];
+const deleteOptionOffset = 116; // The four regular options and the divider precede Delete.
 
-async function readUserField(page, x, y) {
-    await page.evaluate(() => navigator.clipboard.writeText(''));
-    await click(page, x, y);
-    await page.locator('#wave-text-input').waitFor({ state: 'visible', timeout });
-    await page.keyboard.press('Control+a');
-    await settleCanvas(page);
-    await page.keyboard.press('Control+c');
-    await page.waitForFunction(async () => Boolean(await navigator.clipboard.readText()), undefined, { timeout });
-    const value = await page.evaluate(() => navigator.clipboard.readText());
-    await page.evaluate(() => navigator.clipboard.writeText(''));
-    return value;
+async function saveUser(page) {
+    await click(page, 885, await drawerActionY(page));
 }
 
-async function openOfflineEditor(page, y = 226, item = 1) {
+async function createUser(page) {
+    await click(page, 890, await drawerActionY(page));
+}
+
+async function assertDrawerKeepsDocumentExtent(page) {
+    await settleCanvas(page);
+    const [documentExtent, canvasExtent] = await page.evaluate(() => {
+        const documentRoot = document.scrollingElement;
+        const canvas = document.querySelector('#canvas');
+        return [
+            [documentRoot.scrollWidth, documentRoot.scrollHeight],
+            [canvas.clientWidth, canvas.clientHeight],
+        ];
+    });
+    assert.deepEqual(documentExtent, canvasExtent, 'Drawer overlays fit inside the canvas extent.');
+}
+
+async function assertDrawerFrame(page, x, buttonScanX) {
+    const height = page.viewportSize().height;
+    const [topBorder] = await verticalRuns(page, x, 0, 24, [61, 58, 67]);
+    assert.ok(topBorder, 'The drawer has a visible top border.');
+    const topGap = topBorder[0];
+    assert.ok(topGap >= 6 && topGap <= 18,
+        `Expected a small gap between the drawer and viewport top, got ${topGap}px.`);
+    const [bottomBorder] = await verticalRuns(page, x, height - 24, height, [61, 58, 67]);
+    assert.ok(bottomBorder, 'The drawer has a visible bottom border.');
+    const viewportGap = height - bottomBorder[1];
+    assert.ok(viewportGap >= 6 && viewportGap <= 18,
+        `Expected a small gap between the drawer and viewport bottom, got ${viewportGap}px.`);
+    assert.ok(Math.abs(topGap - viewportGap) <= 1, 'The drawer viewport gaps match.');
+    const [actionTop, actionBottom] = await drawerActionBounds(page, buttonScanX);
+    const drawerPadding = bottomBorder[1] - actionBottom;
+    assert.ok(drawerPadding >= 6 && drawerPadding <= 18,
+        `Expected the actions just above the bottom of the drawer, got ${drawerPadding}px.`);
+    const bodyBorder = await verticalRuns(page, x, actionTop - 16, actionTop, [138, 132, 149]);
+    assert.ok(bodyBorder.length > 0, 'The scrollable tab body extends to the actions.');
+}
+
+async function assertInlineFrames(page, input, controlX, description) {
+    const [inputX, y] = input;
+    const frameEdges = x => verticalRuns(page, x, y - 18, y + 18, [138, 132, 149]);
+    const [inputEdges, controlEdges] = await Promise.all([frameEdges(inputX), frameEdges(controlX)]);
+    assert.equal(inputEdges.length, 2, `Expected both edges of the ${description} input.`);
+    assert.deepEqual(controlEdges, inputEdges, `Expected the ${description} controls to share a row.`);
+    const topEdges = await horizontalRuns(page, inputEdges[0][0], inputX, controlX + 1, [138, 132, 149]);
+    assert.equal(topEdges.length, 2, `Expected two separate frames on the ${description} row.`);
+}
+
+async function openOfflineEditor(page, y = 226, item = 0) {
     await click(page, rosterColumnX.options, y);
     await click(page, rosterColumnX.options + 40, y + 18 + 23 * item);
 }
@@ -75,7 +136,7 @@ test('scopes stats options to the node and copies each account URL from its row'
         const description = await page.locator('#canvas').getAttribute('aria-label');
         assert.equal(description.split(message).length - 1, 1, 'Only the Logs pane reports the save result.');
     }
-    const copyRow = (y = 226) => openOfflineEditor(page, y, 4);
+    const copyRow = (y = 226) => openOfflineEditor(page, y, 2);
     let next = 0;
     async function request(action, fields) {
         const call = await preview.action(next++);
@@ -109,6 +170,18 @@ test('scopes stats options to the node and copies each account URL from its row'
         const { subscription } = await preview.rosterAction(0);
         await preview.roster(subscription, [john]);
         await status(page, /1 users\./);
+        // The account stats shortcut mirrors the canvas Options button's bounds.
+        const rowOptions = await page.getByRole('button', { name: `Copy stats URL for account ${john.id}` }).boundingBox();
+        assert.ok(rowOptions, 'Expected a row Options button.');
+        const [[optionsLeft], [optionsRight]] = await horizontalRuns(page, 250, rosterColumnX.enable,
+            rosterColumnX.trafficUsage, [61, 58, 67]);
+        const leftPadding = rowOptions.x - optionsLeft;
+        const rightPadding = optionsRight - (rowOptions.x + rowOptions.width);
+        assert.ok(leftPadding > 0 && rightPadding > 0 && Math.abs(leftPadding - rightPadding) <= 2,
+            'Options fills its column with even padding.');
+        const [switchTrack] = await verticalRuns(page, rosterColumnX.enable, 207, 245, [243, 129, 74]);
+        assert.deepEqual([rowOptions.y, rowOptions.y + rowOptions.height], switchTrack,
+            'Options matches the Enable switch height and alignment.');
         await openOptions();
         (await request('user_stats_get_options', customers)).reply({ result: options });
         staffOptions.reply({ result: { ...options, base_path: '/staff', port: 7443 } });
@@ -208,7 +281,9 @@ test('scopes stats options to the node and copies each account URL from its row'
 });
 
 test('edits WaterWall user access and limits and creates a user with an exact ID while offline', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await workspace.browser.newPage({
+        viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'], reducedMotion: 'reduce',
+    });
     const data = fixture('stopped');
     const config = { name: 'Offline fixture', nodes: [{ name: 'staff', type: 'AuthenticationServer' }] };
     data.server.core.configs = [
@@ -227,9 +302,11 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
     uploadBandwidth.help = 'Bandwidth limits are rates for each direction. Enter 1048576 for 1 MiB/s.';
     const preview = await mockPreview(page, data, Promise.resolve(), schematic);
     const selector = { config_id: 11, node: 'staff', ...offlineScope, roster: true };
-    const passwordSelector = { action: 'get_config_user_password', config_id: 11, node: 'staff',
-        user_id: user.id, ...offlineScope };
+    const detailSelector = { action: 'get_config_user', config_id: 11, node: 'staff',
+        user_id: user.id, ...offlineScope, include_password: true };
     const storedPassword = 'fixture-saved-credential';
+    const statsUrl = `https://stats.example/staff/${user.id}#v2.1800000000000.${randomBytes(32).toString('hex')}`;
+    const statsField = page.getByRole('textbox', { name: 'Private stats URL' });
     let actionIndex = 0;
     let rosterIndex = 0;
     let subscription;
@@ -246,12 +323,18 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         assert.deepEqual(await preview.rosterAction(rosterIndex++),
             { action: 'users_roster_unsubscribe', subscription });
     };
-    const details = async record => {
+    const requestDetails = async () => {
         await openOfflineEditor(page);
         const detail = await preview.action(actionIndex++);
-        assertRequest(detail.request, { ...passwordSelector, action: 'get_config_user' });
-        detail.reply({ result: { user: record } });
-        return preview.action(actionIndex++);
+        assertRequest(detail.request, detailSelector);
+        return detail;
+    };
+    const details = async (record, password) => {
+        const detail = await requestDetails();
+        detail.reply({ result: { user: record, password } });
+        await status(page, /Edit user\. Account section\./);
+        await settleCanvas(page);
+        assert.equal(preview.actions.length, actionIndex, 'Opening Edit makes one account detail request.');
     };
     try {
         await page.goto(workspace.url);
@@ -265,64 +348,119 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await load([user]);
         await status(page, /staff tab\. AuthenticationServer users\..*1 users?\./);
 
-        const passwordRead = await details(user);
-        await status(page, /Edit user\. Account section\./);
-        assertRequest(passwordRead.request, passwordSelector);
-        await status(page, /Loading saved password\./);
+        const initialDetail = await requestDetails();
+        await status(page, /Loading account details\./);
         await leave();
         await selectConfigTab(page, 'staff');
         await load([user]);
-        await status(page, /Edit user\. Account section\. Loading saved password\./);
-        assert.equal(preview.actions.length, 3, 'Returning to the editor keeps its pending password lookup.');
-        passwordRead.reply({ result: { password: storedPassword } });
-        assert.ok(await readUserField(page, 300, 317) === storedPassword, 'The saved password is visible in the editor.');
+        await status(page, /Loading account details\./);
+        assert.equal(preview.actions.length, actionIndex, 'Returning to the tab keeps its pending account details.');
+        initialDetail.reply({ result: { user, password: storedPassword } });
+        await status(page, /Edit user\. Account section\./);
+        await assertDrawerKeepsDocumentExtent(page);
+        assert.equal(await page.getByRole('button', { name: `Copy stats URL for account ${user.id}`, exact: true })
+            .count(), 0, 'Account has no stats shortcut in the footer.');
+        assert.equal(await statsField.count(), 0);
+        await assertDrawerFrame(page, 1200);
+        assert.equal(await readUserField(page, ...accountPassword), storedPassword,
+            'The saved password is visible when Edit opens.');
         assert.ok(!(await page.locator('#canvas').getAttribute('aria-label')).includes(storedPassword));
-        await click(page, 237, 747);
-        assert.equal(preview.actions.length, 3, 'The saved password alone leaves the editor unchanged.');
-        await replaceText(page, 300, 317, '');
-        await click(page, 306, 166);
-        await status(page, /Edit user\. Access section\./);
-        await replaceText(page, 300, 279, '18446744073709551616');
+        await click(page, ...passwordVisibility);
+        await copyUserField(page, ...accountPassword);
+        await settleCanvas(page);
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '', 'Hide masks the saved password.');
+        await click(page, ...passwordVisibility);
+        assert.equal(await readUserField(page, ...accountPassword), storedPassword,
+            'Show reveals the password again without another request.');
+        await saveUser(page);
+        assert.equal(preview.actions.length, actionIndex, 'The saved password alone leaves the editor unchanged.');
+        await click(page, ...othersTab);
+        await status(page, /Edit user\. Others section\./);
+        const statsRequest = await preview.action(actionIndex++);
+        const statsSelector = { action: 'user_stats_copy_url', config_id: 11, node: 'staff', user_id: user.id };
+        assertRequest(statsRequest.request, statsSelector);
+        statsRequest.reply({ result: { url: statsUrl } });
+        await statsField.waitFor({ timeout });
+        assert.equal(await statsField.inputValue(), statsUrl);
+        assert.ok(await statsField.evaluate(input => input.readOnly && document.activeElement !== input),
+            'The link arrives without moving keyboard focus.');
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '');
+        assert.ok(!(await page.locator('#canvas').getAttribute('aria-label')).includes(statsUrl));
+        const revealedStatsField = await statsField.elementHandle();
+        await page.getByRole('button', { name: 'Copy stats URL', exact: true }).press('Enter');
+        await page.waitForFunction(async url => (await navigator.clipboard.readText()) === url, statsUrl, { timeout });
+        await page.evaluate(() => navigator.clipboard.writeText(''));
+        assert.equal(preview.actions.length, actionIndex, 'Copy uses the link already loaded in Others.');
+        await assertDrawerKeepsDocumentExtent(page);
+        await assertDrawerFrame(page, 1200);
+        await assertInlineFrames(page, groupId, 1141, 'group and enabled');
+        await assertInlineFrames(page, [940, 500], 1141, 'incoming and outgoing connections');
+        await replaceText(page, ...groupId, '18446744073709551616');
         await status(page, /Group ID requires a whole number/);
-        await click(page, 237, 747);
-        assert.equal(preview.actions.length, 3);
+        await saveUser(page);
+        assert.equal(preview.actions.length, actionIndex);
         const gid = '18446744073709551615';
         const allowedIps = '192.0.2.15/32';
-        await replaceText(page, 300, 279, gid);
-        await replaceText(page, 820, 279, allowedIps);
-        await replaceText(page, 820, 350, '');
+        await replaceText(page, ...groupId, gid);
+        await replaceText(page, ...allowedIpsField, allowedIps);
 
-        await click(page, 370, 166);
-        await status(page, /Edit user\. Limits section\./);
-        await page.mouse.move(409, 441);
+        // The two recorded tables add one shaded time row and three shaded usage rows.
+        const statsRows = () => verticalRuns(page, 1200, 100, 1000, [31, 27, 34], 14);
+        assert.deepEqual(await statsRows(), [], 'Others has no recorded tables.');
+        await click(page, ...statsTab);
+        await status(page, /Edit user\. Stats section\./);
+        await statsField.waitFor({ state: 'detached', timeout });
+        assert.equal(await revealedStatsField.evaluate(input => input.value), '');
+        assert.equal(preview.actions.length, actionIndex, 'Stats does not fetch the private URL.');
+        assert.equal((await statsRows()).length, 4, 'Stats shows Recorded times and Recorded usage.');
+        await assertDrawerFrame(page, 1200);
+
+        await click(page, ...othersTab);
+        const staleStats = await preview.action(actionIndex++);
+        assertRequest(staleStats.request, statsSelector);
+        await click(page, ...accountTab);
+        await status(page, /Edit user\. Account section\./);
+        staleStats.reply({ result: { url: statsUrl } });
+        await settleCanvas(page);
+        assert.equal(await statsField.count(), 0, 'A late link reply cannot appear in Account.');
+        await replaceText(page, ...expireAfter, '2.5001');
+        await status(page, /Expire after requires a supported number of days with up to three decimal places/);
+        await saveUser(page);
+        assert.equal(preview.actions.length, actionIndex, 'Invalid expiry days cannot be saved.');
+        await replaceText(page, ...expireAfter, '2.5');
+        await click(page, ...startAfterFirstUse);
+
+        assert.equal(await readUserField(page, ...totalTraffic), '18446744073.709');
+        await click(page, ...trafficMode);
+        assert.equal(await readUserField(page, ...uploadTraffic), '9.875');
+        assert.equal(await readUserField(page, ...downloadTraffic), '0.000');
+        await page.mouse.move(1056, 434);
         await status(page, 'Bandwidth limits are rates for each direction. Enter 1000000 for 1 MB/s.');
-        assert.equal(await readUserField(page, 300, 298), '9.875');
-        assert.equal(await readUserField(page, 820, 298), '0.000');
         for (const invalid of ['10.5312', '18446744073.710']) {
-            await replaceText(page, 300, 298, invalid);
+            await replaceText(page, ...uploadTraffic, invalid);
             await status(page, /Upload traffic \(GB\).*three decimal places/);
-            await click(page, 237, 747);
-            assert.equal(preview.actions.length, 3, 'Invalid traffic quotas cannot be saved.');
+            await saveUser(page);
+            assert.equal(preview.actions.length, actionIndex, 'Invalid traffic quotas cannot be saved.');
         }
-        await replaceText(page, 300, 298, '10.531');
-        await replaceText(page, 820, 298, '');
-        await click(page, 433, 166);
-        await status(page, /Edit user\. Activity section\./);
-        await click(page, 237, 747);
+        await replaceText(page, ...uploadTraffic, '10.531');
+        await replaceText(page, ...downloadTraffic, '');
+        await replaceText(page, 940, 467, '1000000');
+        await saveUser(page);
         const save = await preview.action(actionIndex++);
         assertRequest(save.request, {
             action: 'edit_config_user', ...selector, user_id: user.id,
-            user: { gid, 'wireguard-allowed-ips': allowedIps, time: { 'expire-at-ms': null },
-                limit: { traffic: { up: '10531000000', down: null } } },
+            user: { gid, 'wireguard-allowed-ips': allowedIps,
+                time: { 'expire-at-ms': null, 'expire-after-first-usage-ms': '216000000' },
+                limit: { traffic: { up: '10531000000', down: null, total: null }, bandwidth: { up: '1000000' } } },
         });
         const updated = { ...user, gid, 'wireguard-allowed-ips': allowedIps,
-            time: { 'created-at-ms': user.time['created-at-ms'] },
-            limit: { traffic: { up: '10531000000', total: user.limit.traffic.total } } };
+            time: { 'created-at-ms': user.time['created-at-ms'], 'expire-after-first-usage-ms': '216000000' },
+            limit: { traffic: { up: '10531000000' }, bandwidth: { up: '1000000' } } };
         await leave();
         save.reply({ feedback: 'Saved fixture user.', feedback_in_logs_only: true, result: { user_id: user.id } });
         await selectConfigTab(page, 'staff');
         await load([updated]);
-        await status(page, /staff tab\. AuthenticationServer users\..*1 users\./);
+        await status(page, /staff tab\. AuthenticationServer users\.(?!.*Edit user\.).*1 users\./);
         await expectLoggedOnce(page, 'Saved fixture user.');
         assert.equal(preview.actions.length, actionIndex, 'Returning to the tab preserves the pending save result.');
 
@@ -330,12 +468,9 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await status(page, /Selected account 9007199254740993 is disabled\. Group 18446744073709551615\./);
 
         const replacementPassword = 'fixture-replacement-credential';
-        const previousPassword = await details(updated);
-        await status(page, /Edit user\. Account section\./);
-        assertRequest(previousPassword.request, passwordSelector);
-        previousPassword.reply({ result: { password: storedPassword } });
-        await replaceText(page, 300, 317, replacementPassword);
-        await click(page, 237, 747);
+        await details(updated, storedPassword);
+        await replaceText(page, ...accountPassword, replacementPassword);
+        await saveUser(page);
         const replacement = await preview.action(actionIndex++);
         const passwordChange = {
             action: 'edit_config_user', ...selector, user_id: user.id, user: { password: replacementPassword },
@@ -343,30 +478,36 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         assertRequest(replacement.request, passwordChange);
         replacement.reply({ ok: false, feedback: 'Fixture password save failed.', feedback_in_logs_only: true });
         await expectLoggedOnce(page, 'Fixture password save failed.');
-        assert.ok(await readUserField(page, 300, 317) === replacementPassword,
+        assert.ok(await readUserField(page, ...accountPassword) === replacementPassword,
             'A rejected save leaves the replacement available to retry.');
-        await click(page, 237, 747);
+        await saveUser(page);
         const retryPassword = await preview.action(actionIndex++);
         assertRequest(retryPassword.request, passwordChange);
         retryPassword.reply({ result: { user_id: user.id } });
-        await status(page, /staff tab\. AuthenticationServer users\..*1 users\./);
+        await status(page, /staff tab\. AuthenticationServer users\.(?!.*Edit user\.).*1 users\./);
 
-        const savedPassword = await details(updated);
-        await status(page, /Edit user\. Account section\./);
-        assertRequest(savedPassword.request, passwordSelector);
-        savedPassword.reply({ result: { password: replacementPassword } });
-        assert.ok(await readUserField(page, 300, 317) === replacementPassword,
-            'Reopening the editor shows the replacement password.');
-        await click(page, 344, 747);
-        await status(page, /staff tab\. AuthenticationServer users\..*1 users\./);
+        await details(updated);
+        await copyUserField(page, ...accountPassword);
+        await settleCanvas(page);
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '',
+            'Opening an account without a returned password leaves the field empty.');
+        await click(page, ...passwordVisibility);
+        await click(page, ...passwordVisibility);
+        assert.equal(preview.actions.length, actionIndex, 'Visibility changes never request an omitted password.');
+        await click(page, 963, await drawerActionY(page));
+        await status(page, /staff tab\. AuthenticationServer users\.(?!.*Edit user\.).*1 users\./);
 
         await click(page, 235, 137);
         await status(page, /Add user\. Account section\./);
+        await assertDrawerKeepsDocumentExtent(page);
         const password = 'fixture-new-credential';
         const id = '9007199254740995';
-        await replaceText(page, 300, 317, password);
-        await replaceText(page, 820, 317, id);
-        await click(page, 242, 747);
+        await replaceText(page, ...accountPassword, password);
+        await click(page, ...othersTab);
+        await status(page, /Add user\. Others section\./);
+        assert.equal(preview.actions.length, actionIndex, 'Add does not request a private URL.');
+        await replaceText(page, ...userIdField, id);
+        await createUser(page);
         const create = await preview.action(actionIndex++);
         assertRequest(create.request, {
             action: 'create_config_user', ...selector, user: { id, password, enabled: true },
@@ -380,7 +521,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await replaceText(page, 150, 423, user.id);
         await status(page, /1 matches of 2 users/);
         await click(page, 302, 513);
-        await click(page, 192, 577);
+        await click(page, 250, 513 + deleteOptionOffset);
         await status(page, /Delete user\./);
         assert.equal(preview.actions.length, actionIndex, 'The compact Options menu waits for deletion confirmation.');
         await click(page, 64, 429);
@@ -395,7 +536,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
 });
 
 test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, reducedMotion: 'reduce' });
     const data = fixture('stopped');
     const config = { name: 'User ranges fixture', nodes: [{ name: 'staff', type: 'AuthenticationServer' }] };
     data.server.core.configs = [{ id: 12, name: config.name, enabled: true, active: false, auth_nodes: ['staff'],
@@ -417,42 +558,71 @@ test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', asyn
         opened.reply({ result: { config, revision: 'fixture', editable: true } });
         await selectConfigTab(page, 'staff');
         const { subscription } = await preview.rosterAction(0);
-        await preview.roster(subscription, []);
+        const hostClock = 1795000000000;
+        const sentRosterAt = Date.now();
+        await preview.roster(subscription, [], { host_time: String(hostClock) });
         await status(page, /staff tab\. AuthenticationServer users\..*0 users\./);
 
         await click(page, 235, 137);
         await status(page, /Add user\. Account section\./);
+        await settleCanvas(page);
+        await assertDrawerFrame(page, 1200);
+        const [desktopDrawer] = await horizontalRuns(page, 15, 800, 1270, [13, 11, 14], 300);
+        assert.deepEqual(desktopDrawer, [838, 1256],
+            'The drawer covers the rightmost 40% of the desktop Users tab, inside its rounded border.');
+        const tabBorders = await horizontalRuns(page, 61, 835, 1258, [138, 132, 149]);
+        assert.deepEqual(tabBorders, [[846, 847], [917, 918], [922, 923], [981, 982]],
+            'Only the Account and Others tabs appear.');
+        await assertInlineFrames(page, expireAfter, startAfterFirstUse[0], 'expiry');
+        await assertInlineFrames(page, totalTraffic, trafficMode[0], 'total traffic');
+        await click(page, 640, 137);
+        await status(page, /staff tab\. AuthenticationServer users\.(?!.*Add user\.).*0 users\./);
+        assert.deepEqual(await horizontalRuns(page, 15, 800, 1270, [13, 11, 14], 40), [],
+            'With reduced motion, an outside click closes the drawer immediately.');
+        assert.equal(preview.rosterActions.length, 1, 'Dismissing the drawer does not activate the refresh button.');
+        await click(page, 235, 137);
+        await status(page, /Add user\. Account section\./);
         const password = 'fixture-explicit-id';
-        await replaceText(page, 300, 317, password);
-        await replaceText(page, 820, 317, '0');
+        await replaceText(page, ...accountPassword, password);
+        await replaceText(page, ...expireAfter, '2');
+        await replaceText(page, ...totalTraffic, '1.5');
+        await click(page, ...trafficMode);
+        await click(page, ...othersTab);
+        await status(page, /Add user\. Others section\./);
+        await assertDrawerFrame(page, 1200);
+        await replaceText(page, ...userIdField, '0');
         await status(page, /User ID requires a whole number from 1 to 18446744073709551615\./);
-        await click(page, 242, 747);
+        await createUser(page);
         assert.equal(preview.actions.length, 1, 'Explicit ID 0 cannot be submitted.');
 
-        await replaceText(page, 820, 317, '1');
-        await click(page, 306, 166);
-        await status(page, /Add user\. Access section\./);
-        await replaceText(page, 300, 350, '2147483648');
+        await replaceText(page, ...userIdField, '1');
+        await replaceText(page, ...recordStatsInterval, '2147483648');
         await status(page, /Record stats interval \(ms\) requires a whole number from 0 to 2147483647\./);
-        await click(page, 242, 747);
+        await createUser(page);
         assert.equal(preview.actions.length, 1, 'An interval above INT_MAX cannot be submitted.');
         const interval = '2147483647';
-        await replaceText(page, 300, 350, interval);
-        await click(page, 370, 166);
-        await status(page, /Add user\. Limits section\./);
+        await replaceText(page, ...recordStatsInterval, interval);
+        await click(page, ...accountTab);
+        await status(page, /Add user\. Account section\./);
+        await settleCanvas(page);
         for (const outside of ['0', '0.003']) {
-            await replaceText(page, 300, 298, outside);
+            await replaceText(page, ...uploadTraffic, outside);
             await status(page, /Upload traffic \(GB\) must be between 0\.001 and 0\.002/);
-            await click(page, 242, 747);
+            await createUser(page);
             assert.equal(preview.actions.length, 1, 'A quota outside the whole-megabyte range cannot be submitted.');
         }
-        await replaceText(page, 300, 298, '0.001');
-        await click(page, 242, 747);
+        await replaceText(page, ...uploadTraffic, '0.001');
+        await createUser(page);
         const explicit = await preview.action(1);
         const minimumQuota = { traffic: { up: '1000000' } };
+        const deadline = Number(explicit.request.user.time['expire-at-ms']);
+        const earliest = hostClock + 2 * 86400000;
+        assert.ok(deadline >= earliest && deadline <= earliest + Date.now() - sentRosterAt,
+            'Expiry is two days after the server clock at submission.');
         assertRequest(explicit.request, {
             action: 'create_config_user', ...selector,
-            user: { id: '1', password, enabled: true, 'record-stat-interval-ms': interval, limit: minimumQuota },
+            user: { id: '1', password, enabled: true, 'record-stat-interval-ms': interval, limit: minimumQuota,
+                time: { 'expire-at-ms': String(deadline) } },
         });
         const created = { id: '1', enabled: true, 'record-stat-interval-ms': interval, limit: minimumQuota };
         explicit.reply({ result: { user_id: created.id } });
@@ -462,17 +632,34 @@ test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', asyn
         await click(page, 235, 137);
         await status(page, /Add user\. Account section\. Next ID 2\./);
         const automaticPassword = 'fixture-automatic-id';
-        await replaceText(page, 300, 317, automaticPassword);
-        await click(page, 370, 166);
-        await status(page, /Add user\. Limits section\./);
-        await replaceText(page, 300, 298, '0.002');
-        await replaceText(page, 820, 298, '18446744073.709');
-        await click(page, 242, 747);
+        await page.setViewportSize(portrait);
+        await settleCanvas(page);
+        await assertDrawerFrame(page, 300, 37);
+        const [portraitDrawer] = await horizontalRuns(page, 15, 0, portrait.width, [13, 11, 14], 300);
+        assert.deepEqual(portraitDrawer, [24, 366], 'The portrait drawer fills the Users tab, inside its rounded border.');
+        await assertInlineFrames(page, [110, 269], 208, 'portrait expiry');
+        await assertInlineFrames(page, [110, 335], 310, 'portrait total traffic');
+        await replaceText(page, 110, 203, automaticPassword);
+        await click(page, 310, 335);
+        await replaceText(page, 110, 335, '0.002');
+        await click(page, 310, 335);
+        await replaceText(page, 110, 335, '18446744073.709');
+
+        // The Account fields scroll inside the portrait editor, with the actions below them.
+        await page.setViewportSize({ ...portrait, height: 550 });
+        await settleCanvas(page);
+        await page.mouse.move(260, 440);
+        await page.mouse.wheel(0, 1000);
+        await settleCanvas(page);
+        assert.equal(await page.evaluate(() => window.scrollY), 0);
+        const actionY = await drawerActionY(page, 37);
+        await replaceText(page, 110, actionY - 156, '4');
+        await click(page, 78, actionY);
         const automatic = await preview.action(2);
         assertRequest(automatic.request, {
             action: 'create_config_user', ...selector,
             user: { password: automaticPassword, enabled: true,
-                limit: { traffic: { up: '2000000', down: '18446744073709000000' } } },
+                limit: { traffic: { total: '18446744073709000000' }, ips: '4' } },
         });
         // Another operator took ID 2 before the backend opened the saved database for this create.
         automatic.reply({ result: { user_id: '3' } });
@@ -508,6 +695,108 @@ async function openRosterFixture(page, source = 'offline', options = {}) {
     const scope = { config_id: configId, node, source, run_id: access.run_id };
     return { preview, data, entry, scope };
 }
+
+test('slides the Edit user drawer out on an outside click', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, reducedMotion: 'no-preference' });
+    const drawerBounds = async () => (await horizontalRuns(page, 15, 800, 1270, [13, 11, 14], 40))[0];
+    try {
+        await page.clock.install();
+        const { preview } = await openRosterFixture(page);
+        const { subscription } = await preview.rosterAction(0);
+        const account = { id: '1', name: 'Existing account', enabled: true };
+        await preview.roster(subscription, [account]);
+        await status(page, /Saved · 1 users/);
+
+        await openOfflineEditor(page);
+        (await preview.action(1)).reply({ result: { user: account } });
+        await status(page, /Edit user\. Account section\./);
+        await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 500));
+        const opened = await drawerBounds();
+        assert.deepEqual(opened, [838, 1256]);
+
+        await page.mouse.click(235, 137);
+        await page.clock.runFor(130);
+        const exiting = await drawerBounds();
+        assert.ok(exiting && exiting[0] > opened[0] && exiting[0] < opened[1],
+            'The drawer slides toward the right before disappearing.');
+        await page.clock.runFor(180);
+        assert.equal(await drawerBounds(), undefined);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user|Add user/,
+            'The outside click closes Edit without opening Add.');
+        assert.equal(preview.actions.length, 2, 'Closing the drawer does not send an account request.');
+    } finally {
+        await page.close();
+    }
+});
+
+test('prefills and regenerates user passwords locally', async () => {
+    const page = await workspace.browser.newPage({
+        viewport: coreDesktop, reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    const regeneratePassword = [1222, 203];
+    const generated = /^[A-Za-z0-9]{10}$/;
+    try {
+        const { preview, scope } = await openRosterFixture(page);
+        const { subscription } = await preview.rosterAction(0);
+        await preview.roster(subscription, []);
+        await status(page, /Saved · 0 users/);
+
+        await click(page, 235, 137);
+        await status(page, /Add user\. Account section\./);
+        const initialPassword = await readUserField(page, ...accountPassword);
+        assert.match(initialPassword, generated);
+        assert.ok(!(await page.locator('#canvas').getAttribute('aria-label')).includes(initialPassword));
+        await click(page, ...passwordVisibility);
+        await copyUserField(page, ...accountPassword);
+        await settleCanvas(page);
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '', 'Hide masks a generated password.');
+        assert.equal(preview.actions.length, 1, 'Opening Add user and toggling visibility require no request.');
+        await createUser(page);
+        const initial = await preview.action(1);
+        assertRequest(initial.request, {
+            action: 'create_config_user', ...scope, roster: true, user: { password: initialPassword, enabled: true },
+        });
+        const first = { id: '1', enabled: true };
+        initial.reply({ result: { user_id: first.id } });
+        await preview.roster(subscription, [first], { sequence: '2' });
+        await status(page, /staff tab\. AuthenticationServer users\.(?!.*Add user\.).*1 users\./);
+
+        await click(page, 235, 137);
+        await status(page, /Add user\. Account section\./);
+        await replaceText(page, ...accountPassword, 'manual-create-password');
+        await click(page, ...regeneratePassword);
+        assert.equal(preview.actions.length, 2, 'Regenerating an Add user password requires no request.');
+        await createUser(page);
+        const refreshed = await preview.action(2);
+        const refreshedPassword = refreshed.request.user?.password;
+        assert.match(refreshedPassword, generated);
+        assertRequest(refreshed.request, {
+            action: 'create_config_user', ...scope, roster: true, user: { password: refreshedPassword, enabled: true },
+        });
+        const second = { id: '2', enabled: true };
+        refreshed.reply({ result: { user_id: second.id } });
+        await preview.roster(subscription, [first, second], { sequence: '3' });
+        await status(page, /staff tab\. AuthenticationServer users\.(?!.*Add user\.).*2 users\./);
+
+        await openOfflineEditor(page, 226, 0);
+        const detail = await preview.action(3);
+        assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: first.id, include_password: true });
+        detail.reply({ result: { user: first } });
+        await status(page, /Edit user\. Account section\./);
+        await replaceText(page, ...accountPassword, 'manual-edit-password');
+        await click(page, ...regeneratePassword);
+        const draftPassword = await readUserField(page, ...accountPassword);
+        assert.match(draftPassword, generated);
+        assert.equal(preview.actions.length, 4, 'Generating a visible Edit password draft requires no request.');
+        await saveUser(page);
+        const edited = await preview.action(4);
+        assertRequest(edited.request, {
+            action: 'edit_config_user', ...scope, roster: true, user_id: first.id, user: { password: draftPassword },
+        });
+    } finally {
+        await page.close();
+    }
+});
 
 test('toggles a saved account from the compact roster', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
@@ -623,6 +912,18 @@ test('sorts, searches and scrolls 1,000 live accounts locally', async () => {
         await status(page, /0 matches of 1000 users.*No matches/);
         await replaceText(page, 420, 137, '   ');
         await status(page, /1000 users\. Sorted by ID ascending/);
+        const headerDividers = async () => (await horizontalRuns(
+            page, 185, 199, page.viewportSize().width - 8, [61, 58, 67])).map(([x]) => x);
+        const desktopDividers = await headerDividers();
+        await page.setViewportSize({ ...coreDesktop, width: 1536 });
+        await settleCanvas(page);
+        const wideDividers = await headerDividers();
+        assert.deepEqual(wideDividers.slice(0, 8), desktopDividers.slice(0, 8),
+            'Name and the other leading columns keep their widths as the viewport grows.');
+        assert.equal(wideDividers.length, 11, 'Days Left has its own divider before the outer table and pane borders.');
+        assert.ok(wideDividers[9] - wideDividers[8] > 200, 'Spare width follows the last visible column.');
+        await page.setViewportSize(coreDesktop);
+        await settleCanvas(page);
         await click(page, rosterColumnX.trafficUsage, 194);
         await status(page, /Sorted by Traffic usage ascending/);
         await click(page, 320, 222);
@@ -828,7 +1129,7 @@ test('discards broken chunks, retains a complete stale roster, and scopes data t
 });
 
 test('uses saved detail before editing and blocks a draft when its roster row is removed', async () => {
-    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, reducedMotion: 'reduce' });
     try {
         const { preview, scope } = await openRosterFixture(page);
         const { subscription } = await preview.rosterAction(0);
@@ -842,14 +1143,14 @@ test('uses saved detail before editing and blocks a draft when its roster row is
 
         await openOfflineEditor(page, 226, 0);
         const detail = await preview.action(1);
-        assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: row.id });
+        assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: row.id, include_password: true });
         await status(page, /Loading account details/);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user/);
         detail.reply({ result: { user: { ...row, email: 'provided-only-by-detail@example.invalid' } } });
         await status(page, /Edit user\. Account section/);
         await preview.roster(subscription, [], { sequence: '3', base_sequence: '2', total: 0, removed: [row.id] });
         await status(page, /This account was removed\. Its draft can no longer be saved/);
-        await click(page, 237, 747);
+        await saveUser(page);
         assert.equal(preview.actions.length, 2);
         assert.equal(preview.rosterActions.length, 2);
     } finally {
@@ -866,7 +1167,7 @@ test('resets saved traffic for the selected user only after confirmation', async
         await preview.roster(subscription, [row]);
         await status(page, /Saved · 1 users/);
 
-        await openOfflineEditor(page, 226, 3);
+        await openOfflineEditor(page, 226, 1);
         await status(page, /Reset traffic\./);
         assert.equal(preview.actions.length, 1, 'Opening confirmation sends no mutation.');
         await click(page, 336, 179);
@@ -874,7 +1175,7 @@ test('resets saved traffic for the selected user only after confirmation', async
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Reset traffic\./);
         assert.equal(preview.actions.length, 1, 'Cancel keeps the previous counters.');
 
-        await openOfflineEditor(page, 226, 3);
+        await openOfflineEditor(page, 226, 1);
         await status(page, /Reset traffic\./);
         await click(page, 243, 179);
         const reset = await preview.action(1);
@@ -924,7 +1225,8 @@ test('keeps oversized rows identifiable and deletes them by ID after confirmatio
         assert.equal(preview.actions.length, 1, 'An oversized roster row has no edit action.');
         await page.keyboard.press('Escape');
         await settleCanvas(page);
-        await openOfflineEditor(page, 226, 2);
+        await click(page, rosterColumnX.options, 226);
+        await click(page, rosterColumnX.options + 40, 226 + deleteOptionOffset);
         await status(page, /Delete user/);
         assert.equal(preview.actions.length, 1, 'The option opens confirmation before sending a write.');
         await click(page, 243, 179);
@@ -950,14 +1252,14 @@ test('discards pending saved details when a database binding changes', async () 
         await status(page, /Saved · 1 users/);
         await openOfflineEditor(page, 226, 0);
         const obsolete = await preview.action(1);
-        assertRequest(obsolete.request, { action: 'get_config_user', ...scope, user_id: row.id });
+        assertRequest(obsolete.request, { action: 'get_config_user', ...scope, user_id: row.id, include_password: true });
         entry.users_access.staff = { source: 'offline', run_id: 'new-run', database_generation: 'new-db' };
         await preview.broadcast();
         assert.equal((await preview.rosterAction(1)).action, 'users_roster_unsubscribe');
         const next = await preview.rosterAction(2);
         assert.equal(next.database_generation, 'new-db');
         await preview.roster(next.subscription, [{ ...row, enabled: false, name: 'New account' }]);
-        obsolete.reply({ result: { user: row } });
+        obsolete.reply({ result: { user: row, password: 'fixture-obsolete-credential' } });
         await status(page, /database changed\. Open the account again\..*1 users/);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user|Selected account/);
         await click(page, 320, 226);
@@ -1039,7 +1341,8 @@ test('recovers a missing saved file through a single fresh subscribe', async () 
 
 for (const recovery of ['same binding', 'replacement binding']) {
     test(`retains the saved tab and draft during a configuration read error with ${recovery}`, async () => {
-        const page = await workspace.browser.newPage({ viewport: coreDesktop });
+        const page = await workspace.browser.newPage({ viewport: coreDesktop, reducedMotion: 'reduce',
+            permissions: ['clipboard-read', 'clipboard-write'] });
         try {
             const { preview, entry, scope } = await openRosterFixture(page);
             const lost = await preview.rosterAction(0);
@@ -1049,10 +1352,12 @@ for (const recovery of ['same binding', 'replacement binding']) {
             await click(page, rosterColumnX.options, 226);
             await click(page, rosterColumnX.options + 40, 244);
             const opened = await preview.action(1);
-            assertRequest(opened.request, { action: 'get_config_user', ...scope, user_id: account.id });
-            opened.reply({ result: { user: account } });
+            assertRequest(opened.request,
+                { action: 'get_config_user', ...scope, user_id: account.id, include_password: true });
+            opened.reply({ result: { user: account, password: 'fixture-original-credential' } });
             await status(page, /Edit user\. Account section\./);
-            await replaceText(page, 405, 245, 'Saved document draft');
+            await click(page, ...passwordVisibility);
+            await replaceText(page, ...accountName, 'Saved document draft');
 
             // The other active viewer discovers the partially written config during refresh.
             const error = 'Could not read the saved configuration.';
@@ -1067,7 +1372,7 @@ for (const recovery of ['same binding', 'replacement binding']) {
             assert.equal(preview.actions.length, 2, 'The invalid graph cannot authorize a write or detail read.');
             assert.ok(await page.getByRole('tab', { name: 'staff', exact: true }).count());
 
-            await click(page, 222, 160);
+            await click(page, 870, 57);
             const retry = await preview.rosterAction(2);
             assert.deepEqual(retry, { action: 'users_roster_subscribe', ...scope, database_generation: 'staff-db',
                 subscription: retry.subscription });
@@ -1078,7 +1383,7 @@ for (const recovery of ['same binding', 'replacement binding']) {
                 await preview.broadcast();
                 await status(page, /node's database changed/);
                 await preview.roster(retry.subscription, [account]);
-                await click(page, 234, 747);
+                await click(page, 885, coreDesktop.height - 32);
                 assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user/);
                 assert.equal(preview.actions.length, 2);
                 return;
@@ -1086,15 +1391,23 @@ for (const recovery of ['same binding', 'replacement binding']) {
             await preview.broadcast();
             await preview.roster(retry.subscription, [account]);
             const review = await preview.action(2);
-            assertRequest(review.request, { action: 'get_config_user', ...scope, user_id: account.id });
-            review.reply({ result: { user: account } });
+            assertRequest(review.request,
+                { action: 'get_config_user', ...scope, user_id: account.id, include_password: true });
+            const currentPassword = 'fixture-current-credential';
+            review.reply({ result: { user: account, password: currentPassword } });
             await status(page, /Review current account details before saving/);
-            const [reviewButton] = await verticalRuns(page, 206, 150, 245, [69, 64, 79], 6);
+            const [reviewButton] = await verticalRuns(page, 854, 27, 207, [69, 64, 79], 6);
             assert.ok(reviewButton, 'The verified draft offers account review.');
-            await click(page, 332, (reviewButton[0] + reviewButton[1]) / 2);
+            await click(page, 960, (reviewButton[0] + reviewButton[1]) / 2);
             await page.waitForFunction(() => !document.querySelector('#canvas').ariaLabel.includes(
                 'Review current account details before saving.'));
-            await click(page, 234, 747);
+            await copyUserField(page, ...accountPassword);
+            await settleCanvas(page);
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '',
+                'The restored password stays masked until Show is clicked.');
+            await click(page, ...passwordVisibility);
+            assert.equal(await readUserField(page, ...accountPassword), currentPassword);
+            await saveUser(page);
             const saved = await preview.action(3);
             assertRequest(saved.request, { action: 'edit_config_user', ...scope, user_id: account.id, roster: true,
                 user: { name: 'Saved document draft' } });
@@ -1106,3 +1419,52 @@ for (const recovery of ['same binding', 'replacement binding']) {
         }
     });
 }
+
+test('keeps the active Add user field visible above the phone keyboard', async () => {
+    const page = await workspace.browser.newPage({ viewport: { ...portrait, height: 710 }, isMobile: true, hasTouch: true,
+        reducedMotion: 'reduce', userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 ' +
+            '(KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36' });
+    const keyboard = page.locator('#wave-keyboard');
+    const key = name => keyboard.getByRole('button', { name, exact: true });
+    const tap = async (x, y) => {
+        await page.touchscreen.tap(x, y);
+        await settleCanvas(page);
+    };
+    try {
+        const { preview, scope } = await openRosterFixture(page);
+        const { subscription } = await preview.rosterAction(0);
+        await preview.roster(subscription, []);
+        await status(page, /Saved · 0 users/);
+        await tap(69, 392);
+        await status(page, /Add user\. Account section\./);
+        await settleCanvas(page);
+
+        await tap(100, 598);
+        await page.waitForFunction(() => window.scrollY > 0);
+        for (const letter of 'wave') {
+            await key(letter).tap();
+        }
+        await settleCanvas(page);
+        const input = page.locator('#wave-text-input');
+        assert.ok(await input.evaluate(field => field === document.activeElement));
+        const caretY = Math.round((await input.boundingBox()).y);
+        assert.ok(caretY + 22 < (await keyboard.boundingBox()).y);
+        const [fieldBorder] = await verticalRuns(page, 250, caretY - 12, caretY, [138, 132, 149]);
+        assert.ok(fieldBorder, 'The focused Notes field stays inside the visible drawer body.');
+
+        await key('Hide keyboard').tap();
+        await keyboard.waitFor({ state: 'hidden' });
+        await settleCanvas(page);
+        await tap(70, await drawerActionY(page, 37));
+        const created = await preview.action(1);
+        const { password } = created.request.user;
+        assert.match(password, /^[A-Za-z0-9]{10}$/);
+        assertRequest(created.request, { action: 'create_config_user', ...scope, roster: true,
+            user: { notes: 'wave', password, enabled: true } });
+        created.reply({ result: { user_id: '1' } });
+        await preview.roster(subscription, [{ id: '1', enabled: true }], { sequence: '2' });
+        await status(page, /Saved · 1 users/);
+    } finally {
+        await page.close();
+    }
+});

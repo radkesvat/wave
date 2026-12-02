@@ -2314,29 +2314,50 @@ test('persists config graphs and isolates AuthenticationServer users by node', a
     assert.equal(selected.feedback, '');
     assert.equal(selected.feedback_in_logs_only, undefined);
     assert.doesNotMatch(JSON.stringify(selected.data), new RegExp(password));
-    const { initial: peer } = await connectPreview(t, fixture.origin, session);
-    assert.doesNotMatch(JSON.stringify(peer), new RegExp(password));
+    const peer = await connectPreview(t, fixture.origin, session);
+    assert.doesNotMatch(JSON.stringify(peer.initial), new RegExp(password));
     const listed = await users(socket, 'staff');
     assert.deepEqual(listed.result.users, [record]);
     assert.doesNotMatch(JSON.stringify(listed), new RegExp(password));
     const detailScope = {
         source: 'offline', run_id: listed.data.server.core.configs[0].users_access.staff.run_id,
     };
-    const detail = user_id => users(socket, 'staff', 'get_config_user', { ...detailScope, user_id });
+    const detail = (user_id, options = {}) =>
+        users(socket, 'staff', 'get_config_user', { ...detailScope, user_id, ...options });
     const openedDetail = await detail(record.id);
     assert.equal(openedDetail.ok, true, openedDetail.feedback);
     assert.deepEqual(openedDetail.result, { user: record });
     assert.doesNotMatch(JSON.stringify(openedDetail), new RegExp(password));
     assert.equal((await detail(`0${record.id}`)).ok, false);
 
+    const peerFrames = [];
+    const capturePeerFrame = ({ data }) => peerFrames.push(data);
+    peer.socket.addEventListener('message', capturePeerFrame);
+    const credentialDetail = await detail(record.id, { include_password: true });
+    assert.equal(credentialDetail.ok, true, credentialDetail.feedback);
+    assert.deepEqual(credentialDetail.result, { user: record, password });
+    assert.equal(credentialDetail.feedback, '');
+    assert.doesNotMatch(JSON.stringify(credentialDetail.data), new RegExp(password));
+    assert.deepEqual((await detail(record.id, { include_password: false })).result, { user: record });
+    assert.deepEqual((await detail(record.id, { include_password: 'true' })).result, { user: record });
+    assert.deepEqual((await users(peer.socket, 'staff', 'get_config_user', {
+        ...detailScope, user_id: record.id,
+    })).result, { user: record });
+    await nextPreviewSnapshot(peer.socket, frame => !frame.request_id);
+    peer.socket.removeEventListener('message', capturePeerFrame);
+    assert.ok(peerFrames.length > 0);
+    assert.doesNotMatch(peerFrames.join('\n'), new RegExp(password));
+
     const mapped = { id: '18446744073709551615', pass: 'mapped-credential', name: '' };
     for (const [contents, expectedName] of [
         [[mapped], ''], [{ users: [mapped] }, ''], [mapped, ''], [{ 'Name from key': mapped }, 'Name from key'],
     ]) {
         await writeFile(databases[0], JSON.stringify(contents));
-        const opened = await detail(mapped.id);
+        const opened = await detail(mapped.id, { include_password: true });
         assert.equal(opened.ok, true, opened.feedback);
-        assert.deepEqual(opened.result, { user: { id: mapped.id, name: expectedName, enabled: true } });
+        assert.deepEqual(opened.result, {
+            user: { id: mapped.id, name: expectedName, enabled: true }, password: mapped.pass,
+        });
     }
     const additional = Array.from({ length: 51 }, (_, index) => ({
         id: String(index + 1), password: `pagination-credential-${index}`,
@@ -2459,6 +2480,13 @@ test('persists config graphs and isolates AuthenticationServer users by node', a
     assert.equal(blockedPassword.ok, false);
     assert.match(blockedPassword.feedback, /Stop WaterWall/);
     assert.equal(blockedPassword.result, undefined);
+    const blockedCredentialDetail = await users(socket, 'directory', 'get_config_user', {
+        source: 'offline', run_id: rename.data.server.core.configs[0].users_access.directory.run_id,
+        user_id: record.id, include_password: true,
+    });
+    assert.equal(blockedCredentialDetail.ok, false);
+    assert.match(blockedCredentialDetail.feedback, /Stop WaterWall/);
+    assert.equal(blockedCredentialDetail.result, undefined);
     const stopped = nextPreviewSnapshot(socket, frame => frame.data.server.core.state === 'stopped');
     assert.equal((await requestPreview(socket, 'stop_core')).ok, true);
     await stopped;
@@ -2574,6 +2602,7 @@ test('rejects stale offline user requests after the database binding changes',
             ['create_config_user', { user: { id: '42', password: 'unused-create-secret' } }],
             ['get_config_user_password', { user_id: id }],
             ['get_config_user', { user_id: id }],
+            ['get_config_user', { user_id: id, include_password: true }],
         ]) {
             const result = await users(action, old.run_id, fields);
             assert.equal(result.ok, false, action);

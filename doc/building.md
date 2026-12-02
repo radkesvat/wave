@@ -811,8 +811,9 @@ Add `list-users` to enable browsing and name search.
 Open **Options** in the AuthenticationServer user toolbar. In the dialog,
 enable per-user stats and select a path and port. Save keeps the dialog open
 and applies to existing and future accounts. To share a private bookmark,
-choose **Options → Copy stats URL** on the account’s row. Save and copy results
-appear in **Logs**. Nodes can share the panel port or a dedicated port.
+choose **Options → Copy stats URL** on the account’s row or open **Others** in
+the account drawer to see and copy the link. Save and copy results appear in
+**Logs**. Nodes can share the panel port or a dedicated port.
 Both use the panel's active TLS settings. Plain HTTP requires a direct connection to an explicitly
 bound numeric loopback address. After upgrading from the old User Stats tab,
 enable each previously configured node and share its new URLs. [Per-user stats](user-stats.md)
@@ -842,8 +843,33 @@ absolute or first-use deadline, with separate displays for expiry, unlimited
 duration, first-use timers and unavailable values. Saved first-use durations
 that have started show as unavailable while their accounting clock is offline.
 Enable the optional **Group** column to see assigned groups. Unassigned rows
-show **Default**. Measured network speeds require additional WaterWall
+show **Default**. Extra table width stays after the last visible column.
+Scroll horizontally when the columns exceed the available width.
+Measured network speeds require additional WaterWall
 telemetry. [Per-user rate proposal](waterwall-user-rates.md)
+
+**Add user** and **Edit user** slide in from the right and leave small gaps
+at the top and bottom of the viewport. The scrollable tab content fills the space
+above the action buttons and validation messages. The drawers use 40% of the
+Users tab's content width on desktop and the full width on narrow screens.
+Click outside the drawer or choose **Cancel** to dismiss it. The drawer
+slides out to the right when it closes. Wave honors reduced motion for
+both transitions.
+**Account** contains the name, password, expiry, traffic,
+bandwidth and IP limits, and notes. **Others** contains the ID, email,
+access settings, and remaining limits. For existing accounts, **Stats** shows
+recorded times and usage. Related inputs and controls share a row when space
+allows and stack on narrower drawers.
+
+**Add user** starts with a randomly generated, ten-character password made
+of uppercase and lowercase letters and digits. Select the circular arrow
+beside a password field to replace its current value. In a saved account row,
+choose **Options → Edit** to load the account and its saved password from the
+verified offline database. Passwords are visible by default. Select **Hide**
+to mask the field and **Show** to reveal it again. Wave generates passwords
+in the browser, and the backend checks for duplicates when you submit.
+The backend returns saved passwords only in the requesting administrator’s
+account reply.
 
 Leave **User ID** blank to start at `1` in an empty database and then use the
 highest existing ID plus one. The form shows the next ID when it has a current
@@ -874,13 +900,22 @@ reference. The inline switch fills the fixed-width **Enable** column when the
 schematic defines the control and the source permits editing.
 
 The editor shows traffic quotas in decimal GB and uses the roster's decimal
-units for recorded traffic and estimated speeds.
+units for recorded traffic and estimated speeds. Use **Set upload/download**
+beside the total quota to enter separate upload and download quotas. Select
+**Use total limit** to switch back. Saving a different mode clears the replaced caps.
 Enter up to three decimal places for quotas. `10.531` GB is 10 GB and 531 MB.
 WaterWall stores the charged byte count. Saved values with finer precision
 retain their exact byte count until the field is changed. Bandwidth limits
-use bytes per second. Zero or blank limits mean unlimited. Absolute expiry
-uses Unix epoch milliseconds, and first-use expiry uses a duration in
-milliseconds. Clearing a numeric override restores WaterWall's default,
+use bytes per second. Zero or blank limits mean unlimited.
+
+Enter up to three decimal places in **Expire after (days)**. By default the
+countdown starts when you save. Check **Start after first use** to measure
+the duration from the account's first recorded use. Blank or zero clears the
+expiry. Editing the expiry replaces the prior policy. Accounts with combined
+saved expiries or traffic caps show their exact values in **Others** and
+keep those policies through unrelated edits.
+
+Clearing a numeric override restores WaterWall's default,
 including the 120,000 ms statistics record interval. A WireGuard account can
 have one IPv4 or IPv6 CIDR.
 
@@ -892,9 +927,9 @@ have one IPv4 or IPv6 CIDR.
 | Create an account | Available | `create-user` |
 | Edit account fields or toggle Enable | Available | `get-user` and `update-user` |
 | Change password | Available in the account editor | Separate **Change password** action with `get-user` and `change-user-password` |
-| Show saved password | Individual password read | — |
+| View saved password | Shown when the account editor opens | — |
 | Reset traffic usage | Available with confirmation | — |
-| Delete an account | Available with confirmation | — |
+| Delete an account | Choose **Options → Delete** and confirm | — |
 
 A successful live write updates the running core. WaterWall saves changes to
 disk on its normal save cycle and can keep recovery backups in the same folder.
@@ -1061,8 +1096,8 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `set_core_config_enabled` | Config `id` and boolean `enabled` |
 | `remove_core_config` | Config `id` |
 | `get_config_users` | Offline scope, optional zero-based `page`, and optional `search` string |
-| `get_config_user` | Offline scope and decimal string `user_id`. Returns the redacted editable account. |
-| `get_config_user_password` | Offline scope and decimal string `user_id`. The offline edit read returns `result.password` to the requesting administrator. |
+| `get_config_user` | Offline scope and decimal string `user_id`. Returns the redacted editable account in `result.user`. Boolean `include_password: true` adds `result.password` to the requesting administrator's reply. |
+| `get_config_user_password` | Offline scope and decimal string `user_id`. Returns `result.password` to the requesting administrator. |
 | `get_live_config_users` | `config_id`, AuthServer `node` name, and optional opaque `cursor` from the previous live page |
 | `get_live_config_user_status` | Live scope. Returns the public database status. |
 | `get_live_config_user` | Live scope and decimal string `user_id`. Returns a redacted `user`, `if_match` edit token, `accounting_time_ms` and `host_time_ms` samples. |
