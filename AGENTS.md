@@ -56,7 +56,9 @@ hard to see from the code, explain it in a short comment beside it.
 3. Implement the smallest complete fix that addresses the root cause. Avoid
    unrelated cleanup and speculative abstractions.
 4. Add or update a focused regression test when existing coverage misses a
-   reproducible defect or a meaningful behavior change.
+   reproducible defect or a meaningful behavior change. Create UI or visual
+   tests only when the user explicitly requests them or when they are essential
+   to verify critical user-facing behavior.
 5. Review the final diff for accidental changes, missing cleanup, and coverage
    of the changed behavior.
 
