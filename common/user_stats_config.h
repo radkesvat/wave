@@ -151,19 +151,6 @@ inline bool remove_user_stats_settings(nlohmann::json& node)
     return true;
 }
 
-inline bool strip_user_stats_settings(nlohmann::json& config)
-{
-    const auto nodes = config.find("nodes");
-    if (nodes == config.end() || !nodes->is_array()) {
-        return false;
-    }
-    bool changed = false;
-    for (auto& node : *nodes) {
-        changed |= remove_user_stats_settings(node);
-    }
-    return changed;
-}
-
 struct UserStatsRouteMap {
     std::map<std::pair<int, std::string>, std::string> routes;
     std::map<std::string, std::string, std::less<>> node_ids;

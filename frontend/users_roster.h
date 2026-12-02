@@ -59,6 +59,7 @@ struct UsersRoster {
         ready,
         stale,
         error,
+        paused,
         lost
     };
     enum class LossCause { identity, permission, config_unverified };
@@ -87,10 +88,17 @@ struct UsersRoster {
     std::size_t generation = 0;
     std::size_t commits = 0;
     Rows baseline;
+    // Display rows from the last subscription while its replacement is loading.
+    std::optional<Rows> retained_baseline;
     std::optional<Transfer> transfer;
     UsersClockSamples clock;
 
+    bool has_visible_baseline() const
+    {
+        return sequence || retained_baseline;
+    }
     const Rows& visible_rows() const;
+    void pause();
     bool receive(const nlohmann::json& frame, std::size_t bytes, double now);
     void reset_transfer(bool discard_rate_history = true);
     void reset_rates();

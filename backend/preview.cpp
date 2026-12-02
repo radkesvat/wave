@@ -13,7 +13,8 @@
 #include "panel_settings.h"
 #include "panel_update.h"
 #include "session_settings.h"
-#include "user_stats_config.h"
+#include "user_panel_config.h"
+#include "user_share_template.h"
 #include "user_stats_links.h"
 #include "user_stats_page.h"
 #include "users_roster_stream.h"
@@ -75,6 +76,8 @@ constexpr auto donation_reminder_interval = std::chrono::days{30};
 constexpr std::size_t max_request_bytes = 8192;
 constexpr std::size_t max_user_request_bytes = 32 * 1024;
 constexpr std::size_t max_live_user_request_bytes = 32 * 1024 + 2048;
+// Includes JSON quoting for the syntax, 32 variable names and values, and action framing.
+constexpr std::size_t max_user_share_request_bytes = 144 * 1024;
 
 bool send_workspace_snapshot(httplib::ws::WebSocket& socket, const std::string& payload, bool accepts_brotli)
 {
@@ -171,7 +174,12 @@ bool workspace_mutation(std::string_view action)
         "edit_config_user",    "delete_config_user",
         "reset_config_user_traffic", "user_stats_set_options",
     };
-    return std::ranges::find(actions, action) != std::end(actions);
+    return action == "user_share_set_options" || std::ranges::find(actions, action) != std::end(actions);
+}
+
+bool user_share_options_action(std::string_view action)
+{
+    return action == "user_share_get_options" || action == "user_share_set_options";
 }
 
 bool uses_core_schematic(std::string_view action)
@@ -199,7 +207,8 @@ bool uses_core_schematic(std::string_view action)
         "reset_config_user_traffic",
         "user_stats_get_options", "user_stats_set_options", "user_stats_copy_url",
     };
-    return live_users_operation(action).has_value() || std::ranges::find(actions, action) != std::end(actions);
+    return live_users_operation(action).has_value() || user_share_options_action(action) ||
+           std::ranges::find(actions, action) != std::end(actions);
 }
 
 Json make_core()
@@ -1776,6 +1785,7 @@ class Preview {
         const bool too_large =
             bytes > max_request_bytes &&
             !(action == "save_core_config" || action == "save_core_config_draft" ||
+              (action == "user_share_set_options" && bytes <= max_user_share_request_bytes) ||
               (action == "apply_core_settings" && bytes <= core_settings::max_bytes + 256) ||
               ((action == "create_config_user" || action == "edit_config_user") &&
                bytes <= max_user_request_bytes) ||
@@ -1803,18 +1813,22 @@ class Preview {
                                 ? !allow_missing_revision
                                 : !revision->is_number_unsigned() || *revision != schematic_revision_);
         const bool stats_action = action.starts_with("user_stats_");
+        const bool share_options_action = user_share_options_action(action);
         const bool changes_workspace =
             workspace_mutation(action) && (uses_core_schematic(action) || edits_config_registry);
         std::optional<PanelListenerRestart> listener_restart;
-        auto reply = action.empty() ? Reply{false, "Send a JSON panel action."}
-                     : too_large    ? Reply{false, "That panel request is too large."}
+        auto reply = action.empty()  ? Reply{false, "Send a JSON panel action."}
+                     : too_large     ? Reply{false, "That panel request is too large."}
                      : roster_action ? Reply{false, "The account roster requires a WebSocket connection."}
-                     : workspace_recovery_required_ && (changes_workspace || live_write || stats_action)
+                     : workspace_recovery_required_ &&
+                             (changes_workspace || live_write || stats_action || share_options_action)
                          ? Reply{false, "Restart Wave to finish workspace restore recovery."}
-                     : stale        ? Reply{false, "WaterWall changed version. Reload the form and retry."}
-                     : stats_action ? manage_user_stats(action, request, lock, session, secure_stats_transport)
-                     : live_operation ? live_config_users(*live_operation, request, lock)
-                                      : dispatch(action, request, listener_restart);
+                     : stale ? Reply{false, "WaterWall changed version. Reload the form and retry."}
+                     : stats_action
+                         ? manage_user_stats(action, request, lock, session, secure_stats_transport)
+                     : share_options_action ? manage_user_share_options(action, request)
+                     : live_operation       ? live_config_users(*live_operation, request, lock)
+                                            : dispatch(action, request, listener_restart);
         if (reply.ok && changes_workspace && action != "save_core_config_draft" &&
             action != "discard_core_config_draft") {
             pending_backup_.reset();
@@ -2357,6 +2371,35 @@ class Preview {
             return;
         }
         pending_launch_record_.reset();
+    }
+
+    bool update_panel_settings_launch_revision(int config, std::string_view previous, std::string_view saved)
+    {
+        const auto update_record = [&](Json& launch) {
+            const auto entries = launch.find("configs");
+            if (entries == launch.end() || !entries->is_array()) {
+                return false;
+            }
+            bool changed = false;
+            for (auto& entry : *entries) {
+                if (schematic_field(entry, "id") == config &&
+                    schematic_field(entry, "revision") == previous) {
+                    entry["revision"] = saved;
+                    changed = true;
+                }
+            }
+            return changed;
+        };
+        if (core_reboot_resume_.contains("launch")) {
+            auto next = core_reboot_resume_;
+            if (update_record(next.at("launch")) && !store_core_reboot_resume(std::move(next))) {
+                return false;
+            }
+        }
+        if (pending_launch_record_) {
+            update_record(pending_launch_record_->plan);
+        }
+        return true;
     }
 
     void update_core_reboot_resume()
@@ -3715,6 +3758,118 @@ class Preview {
         return found;
     }
 
+    std::string user_share_write_error(int id, std::string_view name, const Json& node,
+                                       bool active_graph_changed) const
+    {
+        if (listener_restart_pending_) {
+            return "Wait for the panel listener to restart before changing QR code syntax.";
+        }
+        if (draft_restart_contains(id) || config_files_.has_draft(name)) {
+            return "Apply or discard this configuration's draft before changing QR code syntax.";
+        }
+        if (active_graph_changed) {
+            return "The saved graph differs from the running configuration. Review it before changing QR "
+                   "code syntax.";
+        }
+        const auto panel = node.find("panel-settings");
+        if (panel != node.end() && !panel->is_object()) {
+            return "The node's saved panel settings must be an object.";
+        }
+        return {};
+    }
+
+    Reply manage_user_share_options(std::string_view action, const Json& input)
+    {
+        const auto& id = schematic_field(input, "config_id");
+        const auto name = schematic_text(schematic_field(input, "node"));
+        if (!integer_value(id, 1, std::numeric_limits<int>::max()) || !valid_core_node_name(name)) {
+            return {false, "Choose an AuthenticationServer node."};
+        }
+        const auto& configs = data_.at("server").at("core").at("configs");
+        const auto config =
+            std::ranges::find_if(configs, [&](const Json& row) { return row.at("id") == id; });
+        if (config == configs.end()) {
+            return {false, "That configuration is unavailable."};
+        }
+        const auto& config_name = config->at("name").get_ref<const std::string&>();
+        auto document = config_files_.read(config_name);
+        auto* node = document.error.empty() ? auth_node_in(document.config, name) : nullptr;
+        if (!node) {
+            return {false, "That AuthenticationServer node is unavailable."};
+        }
+        const auto revision = [&] {
+            return CoreConfigFiles::revision_of(
+                Json::array(
+                    {id, config_name, name, schematic_field(*node, "settings"), user_share_settings(*node)})
+                    .dump());
+        };
+        const int config_id = id.get<int>();
+        const auto live = live_configs_.find(config_id);
+        const bool active_graph_changed =
+            live != live_configs_.end() && document.revision != live->second.revision;
+        auto reason = user_share_write_error(config_id, config_name, *node, active_graph_changed);
+        const auto options = [&](const UserShareTemplate& share) {
+            return Json{{"template", user_share_template_json(share)},
+                        {"options", revision()},
+                        {"editable", reason.empty()},
+                        {"reason", reason}};
+        };
+        if (action == "user_share_get_options") {
+            const auto* current = active_graph_changed ? auth_node_in(live->second.config, name) : node;
+            const auto saved =
+                current ? read_user_share_template(user_share_settings(*current)) : std::nullopt;
+            const auto usable = saved && validate_user_share_template(*saved).empty();
+            return {true, {}, false, options(usable ? *saved : UserShareTemplate{})};
+        }
+        if (!reason.empty()) {
+            return {false, std::move(reason)};
+        }
+        if (schematic_field(input, "previous_options") != revision()) {
+            return {false, "The QR code options changed. Reopen Users Options before saving."};
+        }
+        const auto share = read_user_share_template(schematic_field(input, "template"));
+        if (!share || !validate_user_share_template(*share).empty()) {
+            return {false, "Enter valid QR code syntax and variables."};
+        }
+        if (share->syntax.empty() && share->variables.empty()) {
+            if (!remove_user_share_settings(*node)) {
+                return {true, {}, false, options(*share)};
+            }
+        } else {
+            const auto serialized = user_share_template_json(*share);
+            if (user_share_settings(*node) == serialized) {
+                return {true, {}, false, options(*share)};
+            }
+            (*node)["panel-settings"][user_share_key] = serialized;
+        }
+        auto contents = document.config.dump(2) + '\n';
+        if (contents.size() > max_core_config_bytes) {
+            return {false, "Wave can save configs up to 256 KiB."};
+        }
+        const auto saved = config_files_.save(config_name, contents);
+        if (!saved) {
+            return {false, "Could not save QR code syntax."};
+        }
+        if (!update_panel_settings_launch_revision(config_id, document.revision, *saved)) {
+            if (config_files_.save(config_name, document.contents)) {
+                return {false, "Could not update the WaterWall reboot resume record. The previous QR code "
+                               "syntax was kept."};
+            }
+            return {false,
+                    "Could not update the WaterWall reboot resume record or recover the previous options. "
+                    "Review the saved configuration.",
+                    true};
+        }
+        document.revision = *saved;
+        document.contents = std::move(contents);
+        auto reply = complete("Saved QR code syntax for " + config_name + " / " + std::string(name) + '.');
+        reply.result = options(*share);
+        if (live != live_configs_.end()) {
+            live->second = std::move(document);
+        }
+        return reply;
+    }
+
     bool current_user_stats_target(const UserStatsTarget& target) const
     {
         const auto saved = config_files_.read(target.scope.config);
@@ -3897,34 +4052,17 @@ class Preview {
             }
             document.revision = *saved;
             document.contents = std::move(contents);
-            const auto update_record = [&](Json& launch) {
-                const auto entries = launch.find("configs");
-                if (entries == launch.end() || !entries->is_array()) {
-                    return false;
+            if (!update_panel_settings_launch_revision(target.config, previous, *saved)) {
+                if (config_files_.save(name, previous_contents)) {
+                    return {false, "Could not update the WaterWall reboot resume record. The previous User "
+                                   "Stats options were kept."};
                 }
-                bool changed = false;
-                for (auto& entry : *entries) {
-                    if (schematic_field(entry, "id") == target.config &&
-                        schematic_field(entry, "revision") == previous) {
-                        entry["revision"] = *saved;
-                        changed = true;
-                    }
-                }
-                return changed;
-            };
-            if (core_reboot_resume_.contains("launch")) {
-                auto next = core_reboot_resume_;
-                if (update_record(next.at("launch")) && !store_core_reboot_resume(std::move(next))) {
-                    if (config_files_.save(name, previous_contents)) {
-                        return {false, "Could not update the WaterWall reboot resume record. The previous User Stats options were kept."};
-                    }
-                    user_stats_targets_ = std::move(prospective);
-                    publish_user_stats_listeners(std::move(plan));
-                    return {false, "Could not update the WaterWall reboot resume record or recover the previous options. Review the saved configuration.", true};
-                }
-            }
-            if (pending_launch_record_) {
-                update_record(pending_launch_record_->plan);
+                user_stats_targets_ = std::move(prospective);
+                publish_user_stats_listeners(std::move(plan));
+                return {false,
+                        "Could not update the WaterWall reboot resume record or recover the previous "
+                        "options. Review the saved configuration.",
+                        true};
             }
         }
         user_stats_targets_ = std::move(prospective);
@@ -4303,11 +4441,11 @@ class Preview {
     {
         Json result{{"config", document.config}, {"revision", document.revision}, {"editable", editable},
                     {"draft", nullptr}};
-        strip_user_stats_settings(result.at("config"));
+        strip_managed_user_settings(result.at("config"));
         if (draft && draft->document.error.empty()) {
             result["draft"] = {{"config", draft->document.config}, {"revision", draft->document.revision},
                                {"base_revision", draft->base_revision}};
-            strip_user_stats_settings(result.at("draft").at("config"));
+            strip_managed_user_settings(result.at("draft").at("config"));
         } else if (draft) {
             result["draft_error"] = draft->document.error;
         }
@@ -4344,7 +4482,7 @@ class Preview {
             return {false, "The draft belongs to a different configuration version. Reload it before saving again."};
         }
         auto config = input.value("config", Json{});
-        strip_user_stats_settings(config);
+        strip_managed_user_settings(config);
         if (auto error = validate_config_graph(config, base.config); !error.empty()) {
             return {false, std::move(error)};
         }
@@ -4367,7 +4505,7 @@ class Preview {
         if (auto error = configure_auth_databases(config, bindings, name, database_->directory()); !error.empty()) {
             return {false, std::move(error)};
         }
-        preserve_user_stats_settings(config, base.config, name, database_->directory());
+        preserve_managed_user_settings(config, base.config, name, database_->directory());
         const auto contents = config.dump(2) + '\n';
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save drafts up to 256 KiB."};
@@ -4459,7 +4597,7 @@ class Preview {
             return {false, "The config changed on disk. Reload it before saving again."};
         }
         auto config = input.value("config", Json{});
-        strip_user_stats_settings(config);
+        strip_managed_user_settings(config);
         if (auto error = validate_config_graph(config, document.config); !error.empty()) {
             return {false, std::move(error)};
         }
@@ -4471,7 +4609,7 @@ class Preview {
             !error.empty()) {
             return {false, std::move(error)};
         }
-        preserve_user_stats_settings(config, document.config, name, database_->directory());
+        preserve_managed_user_settings(config, document.config, name, database_->directory());
         const auto contents = config.dump(2) + '\n';
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save configs up to 256 KiB."};
@@ -4489,7 +4627,7 @@ class Preview {
         }
         update_config_tabs(row, config);
         auto reply = complete("Saved config " + std::string(name) + '.');
-        strip_user_stats_settings(config);
+        strip_managed_user_settings(config);
         reply.result = {{"config", std::move(config)}, {"revision", std::move(*saved)}, {"editable", true}};
         return reply;
     }

@@ -15,6 +15,13 @@ FetchContent_Declare(implot
 )
 FetchContent_MakeAvailable(implot)
 
+# Project Nayuki QR Code generator v1.8.0.
+FetchContent_Declare(qrcodegen
+    URL https://codeload.github.com/nayuki/QR-Code-generator/tar.gz/720f62bddb7226106071d4728c292cb1df519ceb
+    URL_HASH SHA256=d80795686f3e58448c7b76830bb5c40847b7eaae1996c28f0422a029b66c2bb0
+)
+FetchContent_MakeAvailable(qrcodegen)
+
 # xterm.js 6.0.0 and its Fit addon 0.11.0, distributed as browser modules.
 FetchContent_Declare(xterm
     URL https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz
@@ -72,6 +79,7 @@ configure_file(shell.html "${wave_shell}" @ONLY)
 configure_file(theme_swatches.h.in "${CMAKE_CURRENT_BINARY_DIR}/theme_swatches.h" @ONLY)
 
 add_executable(wave
+    "${PROJECT_SOURCE_DIR}/common/user_share_template.cpp"
     "${PROJECT_SOURCE_DIR}/common/waterwall_schematic.cpp"
     auth_session.cpp
     browser_ui.cpp
@@ -86,6 +94,7 @@ add_executable(wave
     views/config_json_import.cpp
     views/config_nodes_view.cpp
     views/config_users_view.cpp
+    views/user_share_template_view.cpp
     views/config_workspace_view.cpp
     views/console_view.cpp
     views/core_settings_view.cpp
@@ -100,6 +109,8 @@ add_executable(wave
     views/server_status_plot.cpp
     views/server_status_view.cpp
     views/settings_view.cpp
+    views/user_share_qr.cpp
+    ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
@@ -134,6 +145,7 @@ target_include_directories(wave PRIVATE
     "${imgui_SOURCE_DIR}"
     "${imgui_SOURCE_DIR}/backends"
     "${implot_SOURCE_DIR}"
+    "${qrcodegen_SOURCE_DIR}/cpp"
 )
 target_link_libraries(wave PRIVATE nlohmann_json::nlohmann_json wave-utf8proc brotlidec)
 # The WebGL renderer needs 32-bit indices for large meshes in the ImPlot demo.
@@ -187,3 +199,4 @@ configure_file("${PROJECT_SOURCE_DIR}/doc/licenses/nlohmann-json-third-party.txt
     "${CMAKE_BINARY_DIR}/site/licenses/nlohmann-json-third-party.txt" COPYONLY)
 configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/site/licenses/utf8proc.txt" COPYONLY)
 configure_file("${brotli_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/site/licenses/brotli.txt" COPYONLY)
+configure_file("${PROJECT_SOURCE_DIR}/doc/licenses/qrcodegen.txt" "${CMAKE_BINARY_DIR}/site/licenses/qrcodegen.txt" COPYONLY)

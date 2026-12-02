@@ -83,10 +83,10 @@ EM_JS(char*, read_config_editor, (int* length), {
 EM_JS(void, close_config_editor, (), { Module['closeConfigJsonEditor'](); });
 
 EM_JS(bool, update_node_stats_control, (unsigned id, const char* kind, const char* label, const char* value,
-                                       bool disabled, bool autofocus, float x, float y, float w, float h,
+                                       bool disabled, float x, float y, float w, float h,
                                        float x0, float y0, float x1, float y1), {
     return Module['nodeStats'].show(id, UTF8ToString(kind), UTF8ToString(label), UTF8ToString(value),
-                                    !!disabled, !!autofocus, x, y, w, h, x0, y0, x1, y1);
+                                    !!disabled, x, y, w, h, x0, y0, x1, y1);
 });
 EM_JS(void, finish_stats_controls, (bool covered), { Module['nodeStats'].finish(!!covered); });
 EM_JS(void, focus_stats_options, (), { Module['nodeStats'].focusOptions(); });
@@ -202,7 +202,7 @@ void finish_config_json_editor_frame()
     config_editor_drawn = false;
 }
 
-bool node_stats_control(const char* kind, const char* label, const char* value, bool autofocus)
+bool node_stats_control(const char* kind, const char* label, const char* value)
 {
     if (!ImGui::IsItemVisible()) {
         return false;
@@ -211,10 +211,9 @@ bool node_stats_control(const char* kind, const char* label, const char* value, 
     const auto size = ImGui::GetItemRectSize();
     const auto clip = ImGui::GetCurrentWindow()->ClipRect;
     const bool disabled = ImGui::GetItemFlags() & ImGuiItemFlags_Disabled;
-    // The accessible copy shortcut shares its canvas anchor with the row or detail Options button.
     return update_node_stats_control(ImHashStr(kind, 0, ImGui::GetItemID()), kind, label, value, disabled,
-                                     autofocus, position.x, position.y, size.x, size.y, clip.Min.x,
-                                     clip.Min.y, clip.Max.x, clip.Max.y);
+                                     position.x, position.y, size.x, size.y, clip.Min.x, clip.Min.y,
+                                     clip.Max.x, clip.Max.y);
 }
 
 void finish_node_stats_controls(bool covered)

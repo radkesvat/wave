@@ -378,14 +378,17 @@ const UsersRoster* PreviewSession::users_roster(std::optional<std::uint64_t> sub
     return users_roster_ && subscription == users_roster_->subscription ? &*users_roster_ : nullptr;
 }
 
-std::optional<std::uint64_t> PreviewSession::subscribe_users_roster(Json target, bool replace)
+std::optional<std::uint64_t>
+PreviewSession::subscribe_users_roster(Json target, std::optional<std::uint64_t> previous, bool replace)
 {
     if (!document_visible_ || !ready() || !supports_users_roster_) {
         return std::nullopt;
     }
-    if (users_roster_ && !replace) {
-        std::optional previous(users_roster_->subscription);
-        unsubscribe_users_roster(previous);
+    const auto* roster = users_roster(previous);
+    const bool resuming = roster && roster->state == UsersRoster::State::paused;
+    if (users_roster_ && !resuming && !replace) {
+        std::optional current(users_roster_->subscription);
+        unsubscribe_users_roster(current);
     }
     const auto subscription = next_subscription_++;
     const bool live = target.value("source", "") == "live";
@@ -394,7 +397,12 @@ std::optional<std::uint64_t> PreviewSession::subscribe_users_roster(Json target,
     if (!send_users_roster(std::move(target))) {
         return std::nullopt;
     }
-    users_roster_.emplace(UsersRoster{.subscription = subscription, .live = live});
+    if (resuming) {
+        users_roster_->subscription = subscription;
+        users_roster_->state = UsersRoster::State::loading;
+    } else {
+        users_roster_.emplace(UsersRoster{.subscription = subscription, .live = live});
+    }
     return subscription;
 }
 
@@ -407,7 +415,7 @@ bool PreviewSession::send_roster_unsubscribe(std::uint64_t subscription)
 void PreviewSession::unsubscribe_users_roster(std::optional<std::uint64_t>& subscription)
 {
     if (const auto* roster = users_roster(subscription)) {
-        if (roster->state != UsersRoster::State::lost) {
+        if (roster->state != UsersRoster::State::lost && roster->state != UsersRoster::State::paused) {
             send_roster_unsubscribe(roster->subscription);
         }
         users_roster_.reset();
@@ -417,7 +425,8 @@ void PreviewSession::unsubscribe_users_roster(std::optional<std::uint64_t>& subs
 
 void PreviewSession::refresh_users_roster(std::optional<std::uint64_t> subscription, bool resync)
 {
-    if (const auto* roster = users_roster(subscription); roster && roster->state != UsersRoster::State::lost) {
+    if (const auto* roster = users_roster(subscription);
+        roster && roster->state != UsersRoster::State::lost && roster->state != UsersRoster::State::paused) {
         if (resync) {
             users_roster_->reset_transfer();
         } else {
@@ -436,9 +445,15 @@ void PreviewSession::refresh_users_roster(std::optional<std::uint64_t> subscript
 void PreviewSession::set_document_visible(bool visible)
 {
     document_visible_ = visible;
-    if (!visible && users_roster_) {
-        std::optional subscription(users_roster_->subscription);
-        unsubscribe_users_roster(subscription);
+    if (!visible && users_roster_ && users_roster_->state != UsersRoster::State::paused) {
+        const auto subscription = users_roster_->subscription;
+        if (users_roster_->has_visible_baseline()) {
+            send_roster_unsubscribe(subscription);
+            users_roster_->pause();
+        } else {
+            std::optional current(subscription);
+            unsubscribe_users_roster(current);
+        }
     }
 }
 
@@ -652,7 +667,8 @@ bool PreviewSession::receive(std::string_view payload)
     auto frame = Json::parse(payload, nullptr, false);
     if (frame.is_object() && frame["type"] == "users_roster") {
         if (!users_roster_ || frame["subscription"] != std::to_string(users_roster_->subscription) ||
-            users_roster_->state == UsersRoster::State::lost) {
+            users_roster_->state == UsersRoster::State::lost ||
+            users_roster_->state == UsersRoster::State::paused) {
             return true;
         }
         if (!users_roster_->receive(frame, payload.size(), emscripten_get_now())) {

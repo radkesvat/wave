@@ -122,7 +122,25 @@ std::optional<UsersRosterRow> users_roster_row(const Json& row, bool detail)
 
 const UsersRoster::Rows& UsersRoster::visible_rows() const
 {
+    if (retained_baseline) {
+        return *retained_baseline;
+    }
     return !sequence && transfer ? transfer->rows : baseline;
+}
+
+void UsersRoster::pause()
+{
+    if (sequence) {
+        reset_rates();
+        retained_baseline.emplace().swap(baseline);
+    }
+    reset_transfer(false);
+    // A new subscription can restart at sequence and attempt 1.
+    sequence.reset();
+    latest_attempt = 0;
+    commits = 0;
+    fresh = false;
+    state = State::paused;
 }
 
 void UsersRoster::reset_rates()
@@ -145,7 +163,7 @@ void UsersRoster::reset_rates()
 
 void UsersRoster::reset_transfer(bool discard_rate_history)
 {
-    if (!sequence && transfer) {
+    if (!has_visible_baseline() && transfer) {
         ++generation;
     }
     transfer.reset();
@@ -174,12 +192,13 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
                              : cause == "config_unverified" ? LossCause::config_unverified
                                                               : LossCause::identity;
                 baseline.clear();
+                retained_baseline.reset();
                 sequence.reset();
                 clock = {};
                 ++generation;
                 state = State::lost;
             } else {
-                state = status == "stale" && sequence ? State::stale : State::error;
+                state = status == "stale" && has_visible_baseline() ? State::stale : State::error;
             }
         } else if (status == "ready") {
             sample_clocks(*this, frame, now);
@@ -253,7 +272,7 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
         pending.bytes += bytes;
         ++pending.next_chunk;
         pending.progress_at = now;
-        if (!sequence) {
+        if (!has_visible_baseline()) {
             ++generation;
         }
         return true;
@@ -287,6 +306,7 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
             return false;
         }
         baseline = std::move(pending.rows);
+        retained_baseline.reset();
     }
     sequence = pending.sequence;
     transfer.reset();

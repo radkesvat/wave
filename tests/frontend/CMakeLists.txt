@@ -1,4 +1,4 @@
-foreach(suite IN ITEMS panel config users users-live)
+foreach(suite IN ITEMS panel config users users-live user-share)
     add_test(
         NAME frontend.workspace.${suite}
         COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/workspace-${suite}.test.cjs"

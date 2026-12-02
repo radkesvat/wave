@@ -304,6 +304,9 @@ exact `node`, `source` (`live` or `offline`), `run_id`, the
 Subscribers receive only that node's account summaries. Navigating away,
 hiding the document, ending the sign-in or closing the connection releases
 the subscription. `users_roster_unsubscribe` takes the subscription string.
+After hiding the document, Wave can display the last complete roster from memory
+while a fresh subscription for the same scope loads. The retained rows are
+read-only and are cleared if the connection, binding or list access is lost.
 `users_roster_refresh` takes the same string and requests a reread or retry.
 Set `resync: true` to restart delivery from the latest cached baseline.
 Before sending the first baseline to a saved subscription, Wave validates

@@ -36,7 +36,8 @@ std::string validate_config_graph(const nlohmann::json& config, const nlohmann::
 std::string configure_auth_databases(nlohmann::json& config, const OfflineUsersBindings& previous,
                                      std::string_view config_name,
                                      const std::filesystem::path& executable_directory);
-void preserve_user_stats_settings(nlohmann::json& config, const nlohmann::json& previous,
-                                  std::string_view config_name, const std::filesystem::path& executable_directory);
+void preserve_managed_user_settings(nlohmann::json& config, const nlohmann::json& previous,
+                                    std::string_view config_name,
+                                    const std::filesystem::path& executable_directory);
 
 } // namespace wave

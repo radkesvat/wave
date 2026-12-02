@@ -1014,6 +1014,7 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
     state.browser_control = 0;
     layout = PanelLayout(browser_viewport.x, state);
     if (!in_workspace) {
+        render_config_users_confirmation(nullptr, session);
         render_entry(state.entry, state.auth, layout.header_height);
     } else {
         render_navigation(state, layout, viewport.x, browser_viewport.y, donation_badge(session));
@@ -1051,6 +1052,7 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
         if (active_users) {
             render_config_users_drawer(*active_users, session, view_left, view_width, layout.narrow);
         }
+        render_config_users_confirmation(active_users, session);
         render_panel_control_dialog(state.panel_controls, session, state.workspaces);
         render_dialogs(state, session);
         render_panel_update_dialog(state.panel_controls.updates, session);

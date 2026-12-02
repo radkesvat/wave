@@ -21,7 +21,7 @@ test('public User Stats opens private links without leaking the bearer and rende
         enabled: false,
         current_month: null,
         traffic: { upload: '18446744073709551615', download: '0' },
-        quota: { upload: null, download: '0', total: '1099511627776' }
+        quota: { upload: null, download: '0', total: '1500000000' }
     };
     let status = 200;
     let responseGate = Promise.resolve();
@@ -76,18 +76,24 @@ test('public User Stats opens private links without leaking the bearer and rende
     assert.equal(request.headers.referer, undefined);
     assert.equal(request.headers.cookie, undefined);
     assert.deepEqual(JSON.parse(request.body), { token });
+    assert.equal(await page.locator('#usage-total').textContent(), '18.4 EB');
     assert.equal(await page.locator('#usage-total').getAttribute('title'), '18,446,744,073,709,551,615 bytes');
     assert.equal(await page.locator('#usage-download').textContent(), '0 B');
     assert.equal(await page.locator('#quota-upload').textContent(), 'Unavailable');
     assert.equal(await page.locator('#quota-download').textContent(), 'Unlimited');
-    assert.equal(await page.locator('#quota-total').textContent(), '1 TiB');
+    assert.equal(await page.locator('#quota-total').textContent(), '1.5 GB');
     assert.equal(await page.locator('.month .value').textContent(), 'Unavailable');
     await page.getByText('Saved WaterWall snapshot').waitFor();
     assert.equal(await page.getByRole('status').textContent(), 'Stats updated.');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 
+    result.traffic.download = '1000000';
+    result.quota.upload = '1000';
     await page.reload();
     await page.getByText('Account disabled').waitFor();
+    assert.equal(await page.locator('#usage-download').textContent(), '1 MB');
+    assert.equal(await page.locator('#quota-upload').textContent(), '1 kB');
+    assert.equal(await page.locator('#usage-total').getAttribute('title'), '18,446,744,073,710,551,615 bytes');
     assert.equal(page.url(), link);
     assert.equal(requests.filter(request => request.method === 'POST').length, 2);
 
@@ -162,8 +168,7 @@ test('Chromium enables node stats and opens automatic links on the panel and ded
     const panelPort = new URL(fixture.origin).port;
     const openOptions = () => admin.getByRole('button', { name: 'Node options' }).click();
     async function enableStats(node, port) {
-        const dialog = admin.getByRole('dialog', { name: `Options for ${node}`, exact: true });
-        const form = dialog.getByRole('form', { name: `Per-user stats options for ${node}` });
+        const form = admin.getByRole('form', { name: `Per-user stats options for ${node}` });
         const enabled = form.getByRole('checkbox', { name: 'Enable per-user stats' });
         const pathField = form.getByRole('textbox', { name: 'Path' });
         const portField = form.getByRole('textbox', { name: 'Port' });
@@ -173,22 +178,24 @@ test('Chromium enables node stats and opens automatic links on the panel and ded
         await enabled.check();
         await pathField.fill(`/${node.toUpperCase()}/`);
         if (String(port) !== panelPort) await portField.fill(String(port));
-        await form.getByRole('button', { name: 'Save', exact: true }).click();
+        await form.getByRole('button', { name: 'Save stats options', exact: true }).click();
         await admin.waitForFunction(({ field, path }) => field.value === path,
             { field: await pathField.elementHandle(), path: `/${node}` });
         assert.equal(await portField.inputValue(), String(port));
-        await form.getByRole('button', { name: 'Cancel' }).click();
-        await dialog.waitFor({ state: 'hidden' });
+        await admin.getByRole('button', { name: 'Close user drawer' }).click();
+        await form.waitFor({ state: 'hidden' });
     }
     async function createAccount(node, id, name, enabled = true) {
         await perform('create_config_user', { config_id: configId, node,
-            user: { id, name, enabled, password: `synthetic account password ${id}` } });
+            user: { id, name, enabled, password: `synthetic account password ${id}`,
+                limit: { traffic: { total: '1500000000' } } } });
     }
     async function copyFirstRow(node, port, userId) {
         const rowY = 226;
         await admin.evaluate(() => navigator.clipboard.writeText(''));
         await click(admin, rosterColumnX.options, rowY);
-        await click(admin, rosterColumnX.options + 40, rowY + 18 + 4 * 23);
+        // Share and its divider precede Edit, Reset traffic, and Copy stats URL.
+        await click(admin, rosterColumnX.options + 40, rowY + 18 + 3 * 23 + 7);
         await admin.waitForFunction(async () => Boolean(await navigator.clipboard.readText()));
         const url = await admin.evaluate(() => navigator.clipboard.readText());
         const link = new URL(url);
@@ -213,5 +220,6 @@ test('Chromium enables node stats and opens automatic links on the panel and ded
         await account.goto(link);
         await account.getByText('Saved WaterWall snapshot').waitFor();
         await account.getByText(enabled ? 'Account enabled' : 'Account disabled').waitFor();
+        assert.equal(await account.locator('#quota-total').textContent(), '1.5 GB');
     }
 });

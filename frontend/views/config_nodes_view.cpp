@@ -4,7 +4,7 @@
 #include "config_json_import.h"
 #include "core_config_json.h"
 #include "dialog.h"
-#include "user_stats_config.h"
+#include "user_panel_config.h"
 #include "view_helpers.h"
 #include "waterwall_node_links.h"
 #include "waterwall_node_settings.h"
@@ -686,7 +686,7 @@ const char* title(State::Dialog dialog)
 
 Json editable_config(Json config)
 {
-    strip_user_stats_settings(config);
+    strip_managed_user_settings(config);
     return config;
 }
 
@@ -2352,7 +2352,8 @@ void render_version_bar(State& state, PreviewSession& session, bool narrow)
     const float group_gap = style.ItemSpacing.x + (narrow ? 4.f : 8.f);
     const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - inset;
     const float action_width =
-        group_gap + button_width(review_label) + (state.show_draft ? button_space(save_label) : 0.f);
+        group_gap + (state.show_draft ? button_space(save_label) + button_width(review_label)
+                                      : button_width(discard_draft_title));
     if (right - ImGui::GetItemRectMax().x >= action_width) {
         ImGui::SameLine(0.f, group_gap);
     }
@@ -2365,17 +2366,17 @@ void render_version_bar(State& state, PreviewSession& session, bool narrow)
         if (right - ImGui::GetItemRectMax().x >= button_space(review_label)) {
             ImGui::SameLine();
         }
-    }
-    ImGui::BeginDisabled(!idle || state.dirty || !field(core_status(session), "draft_apply").is_null());
-    if (theme::button(review_label, {0, height})) {
-        state.changes = describe_graph_changes(state.base, state.saved);
-        state.layout_expanded = false;
-        open_dialog(state, State::Dialog::review_draft);
-        start_preflight(state, session);
-    }
-    ImGui::EndDisabled();
-    if (right - ImGui::GetItemRectMax().x >= button_space(discard_draft_title)) {
-        ImGui::SameLine();
+        ImGui::BeginDisabled(!idle || state.dirty || !field(core_status(session), "draft_apply").is_null());
+        if (theme::button(review_label, {0, height})) {
+            state.changes = describe_graph_changes(state.base, state.saved);
+            state.layout_expanded = false;
+            open_dialog(state, State::Dialog::review_draft);
+            start_preflight(state, session);
+        }
+        ImGui::EndDisabled();
+        if (right - ImGui::GetItemRectMax().x >= button_space(discard_draft_title)) {
+            ImGui::SameLine();
+        }
     }
     ImGui::BeginDisabled(!can_discard_draft(state, session));
     ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::error));
@@ -2814,9 +2815,12 @@ std::string describe_config_nodes(const ConfigNodesState& state)
     if (state.versioned && (state.active || state.has_persistent_draft())) {
         description += std::format(" {} version.", state.show_draft ? "Draft" : base_version_label(state));
         if (state.has_persistent_draft()) {
-            description += std::format(" Draft available. {} and Draft version switch. Review and apply. "
-                                       "Discard draft.",
-                                       base_version_label(state));
+            description +=
+                std::format(" Draft available. {} and Draft version switch.", base_version_label(state));
+            if (state.show_draft) {
+                description += " Review and apply.";
+            }
+            description += " Discard draft.";
             if (state.apply_stage.empty() && state.base_revision != state.draft_base_revision) {
                 description +=
                     " The base configuration changed. You can review, copy, or discard this draft.";

@@ -48,15 +48,17 @@ async function fixtureCore(allowConfigRead) {
     }, 100);
 }
 
-async function waitForJson(path) {
+async function waitForJson(path, matches = () => true) {
     const deadline = Date.now() + timeout;
     for (;;) {
         try {
-            return JSON.parse(await readFile(path, 'utf8'));
+            const value = JSON.parse(await readFile(path, 'utf8'));
+            if (matches(value)) return value;
         } catch (error) {
             if (Date.now() >= deadline || (error.code !== 'ENOENT' && !(error instanceof SyntaxError))) throw error;
-            await delay(20);
         }
+        assert.ok(Date.now() < deadline, `Expected matching JSON in ${path}.`);
+        await delay(20);
     }
 }
 
@@ -120,7 +122,8 @@ async function draftFixture(t, { delayedOpen = false } = {}) {
     const file = name => join(core.configDir, name, 'config.json');
     const launchesFile = join(dirname(fixture.backend), 'fixture-launches.jsonl');
     const launches = async () => (await readFile(launchesFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    return { core, client, open, send, perform, create, coreState, start, restartWave, file, launches, allowConfigRead };
+    return { core, client, open, send, perform, create, coreState, start, restartWave, file, launches, allowConfigRead,
+        database: fixture.database };
 }
 
 const name = 'Main gateway';
@@ -385,6 +388,86 @@ test('preserves User Stats settings through graph saves and drafts and omits the
         assert.equal(restarted.configs[0].nodes[0].name, 'Draft accounts');
         assert.equal(restarted.configs.some(containsStats), false);
         assert.deepEqual(stats((await readSaved()).nodes[0]), current);
+    });
+
+test('stores QR code syntax per user node and omits it from WaterWall runtime files',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { perform, send, file, coreState, database, core } = fixture;
+        const type = 'AuthenticationServer';
+        const primary = 'Accounts';
+        const neighbor = 'Other accounts';
+        const id = await fixture.create(name, [{ name: primary, type }, { name: neighbor, type }, sink], true);
+        const get = async node =>
+            (await perform('user_share_get_options', { config_id: id, node })).result;
+        const set = (node, previous_options, template) =>
+            send('user_share_set_options', { config_id: id, node, previous_options, template });
+        const disabled = { syntax: '', variables: [] };
+        const template = {
+            syntax: 'vless://{password}@{domain}:8443?mode={variable 1}#{name}',
+            variables: [{ name: 'domain', value: 'sample.example' }, { name: 'variable 1', value: 'tcp' }],
+        };
+        const initial = await get(primary);
+        assert.deepEqual(initial.template, disabled);
+        assert.equal(initial.editable, true);
+        assert.equal((await set(primary, initial.options, { ...template, variables: [] })).ok, false);
+        const oversized = await set(primary, initial.options, { ...template, syntax: 'x'.repeat(145 * 1024) });
+        assert.match(oversized.feedback, /request is too large/);
+        assert.equal((await set(neighbor, initial.options, template)).ok, false);
+        const saved = await set(primary, initial.options, template);
+        assert.equal(saved.ok, true, saved.feedback);
+        assert.deepEqual(saved.result.template, template);
+        assert.notEqual(saved.result.options, initial.options);
+        assert.equal(JSON.stringify(saved.data).includes('sample.example'), false);
+        assert.equal((await set(primary, initial.options, disabled)).ok, false);
+        assert.deepEqual((await get(neighbor)).template, disabled);
+        assert.deepEqual((await get(primary)).template, template);
+
+        const { config, revision } = await getDraft(fixture, id);
+        const stored = node => node['panel-settings']?.['user-share'];
+        const hidden = graph => graph.nodes.every(node => stored(node) === undefined);
+        assert.equal(hidden(config), true);
+        const renamed = 'Renamed accounts';
+        config.nodes[0].name = renamed;
+        config.nodes[1]['panel-settings']['user-share'] = template;
+        await perform('save_core_config', { id, config, revision });
+        const readSaved = async () => JSON.parse(await readFile(file(name), 'utf8'));
+        assert.deepEqual(stored((await readSaved()).nodes[0]), template);
+        assert.equal(stored((await readSaved()).nodes[1]), undefined);
+        const launched = await fixture.start();
+        assert.equal(launched.configs.every(hidden), true);
+        const active = await get(renamed);
+        assert.deepEqual(active.template, template);
+        assert.equal(active.editable, true);
+        const revised = { ...template, variables: [template.variables[0], { name: 'variable 1', value: 'ws' }] };
+        const changed = await set(renamed, active.options, revised);
+        assert.equal(changed.ok, true, changed.feedback);
+        const running = await getDraft(fixture, id);
+        const launchRevision = db => db.core_reboot_resume?.launch?.configs.find(file => file.id === id)?.revision;
+        await waitForJson(database, db => launchRevision(db) === running.revision);
+        const changedAgain = await set(renamed, changed.result.options, template);
+        assert.equal(changedAgain.ok, true, changedAgain.feedback);
+        const updated = await getDraft(fixture, id);
+        assert.notEqual(updated.revision, running.revision);
+        assert.equal(launchRevision(await waitForJson(database)), updated.revision);
+        assert.equal((await waitForJson(core.processFile)).pid, launched.pid);
+
+        updated.config.nodes[0].name = 'Draft accounts';
+        const { draft } = await saveDraft(fixture, id, updated.config, updated);
+        assert.equal(hidden(draft.config), true);
+        const locked = await get(renamed);
+        assert.deepEqual(locked.template, template);
+        assert.equal(locked.editable, false);
+        assert.match((await set(renamed, locked.options, disabled)).feedback, /Apply or discard/);
+        await perform('discard_core_config_draft', { id, revision: draft.revision });
+
+        const stopped = coreState(state => state.state === 'stopped');
+        await perform('stop_core');
+        await stopped;
+        await fixture.restartWave();
+        assert.deepEqual((await get(renamed)).template, template);
+        assert.equal((await set(renamed, (await get(renamed)).options, disabled)).ok, true);
+        assert.equal(hidden(await readSaved()), true);
     });
 
 test('packs every startup file before the first User Stats opt-in',

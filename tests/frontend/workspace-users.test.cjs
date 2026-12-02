@@ -21,6 +21,8 @@ const {
     verticalRuns,
     drawerActionBounds,
     drawerActionY,
+    dialogFrame,
+    confirmDialog,
 } = require('./workspace_fixture.cjs');
 
 const workspace = setupWorkspace();
@@ -33,7 +35,7 @@ const statsTab = [1008, 62];
 const accountName = [940, 137];
 // The password field overlaps a roster column divider.
 const accountPassword = [931, 203];
-const passwordVisibility = [1180, 203];
+const passwordVisibility = [1145, 203];
 const expireAfter = [940, 269];
 const startAfterFirstUse = [1098, 269];
 const trafficMode = [1200, 335];
@@ -44,7 +46,10 @@ const userIdField = [940, 137];
 const groupId = [940, 236];
 const allowedIpsField = [940, 302];
 const recordStatsInterval = [940, 401];
-const deleteOptionOffset = 116; // The four regular options and the divider precede Delete.
+const rowOptionHeight = 23;
+const rowOptionDividerHeight = 6;
+const editOptionOffset = 18 + rowOptionHeight + rowOptionDividerHeight;
+const deleteOptionOffset = editOptionOffset + 3 * rowOptionHeight + rowOptionDividerHeight;
 
 async function saveUser(page) {
     await click(page, 885, await drawerActionY(page));
@@ -100,7 +105,19 @@ async function assertInlineFrames(page, input, controlX, description) {
 
 async function openOfflineEditor(page, y = 226, item = 0) {
     await click(page, rosterColumnX.options, y);
-    await click(page, rosterColumnX.options + 40, y + 18 + 23 * item);
+    await click(page, rosterColumnX.options + 40, y + editOptionOffset + rowOptionHeight * item);
+}
+
+async function chooseUserConfirmation(page, choice) {
+    await page.waitForFunction(() => document.getElementById('panel-controls').inert, null, { timeout });
+    await page.mouse.move(0, 0);
+    const { width, height } = page.viewportSize();
+    const { bottom } = await dialogFrame(page, Math.floor(height / 2) - 100);
+    const y = bottom - 15;
+    const buttons = await horizontalRuns(page, y, 0, width, [69, 64, 79], 40);
+    assert.equal(buttons.length, 2, 'Expected No and Yes buttons in the confirmation popup.');
+    const [left, right] = buttons[choice === 'Yes' ? 1 : 0];
+    await click(page, (left + right) / 2, y);
 }
 
 test('scopes stats options to the node and copies each account URL from its row', async () => {
@@ -121,9 +138,9 @@ test('scopes stats options to the node and copies each account URL from its row'
     const link = id => `https://stats.example:9444/customers/${id}#v2.1800000000000.${mac}`;
     const optionsButton = page.getByRole('button', { name: 'Node options' });
     const openOptions = () => optionsButton.press('Enter');
-    const dialogFor = node => page.getByRole('dialog', { name: `Options for ${node}`, exact: true });
-    const dialog = dialogFor('customers');
-    const form = dialog.getByRole('form', { name: 'Per-user stats options for customers' });
+    const formFor = node => page.getByRole('form', { name: `Per-user stats options for ${node}`, exact: true });
+    const form = formFor('customers');
+    const shareOptions = { options: 'unset-share', editable: true, template: { syntax: '', variables: [] } };
     async function focused(control) {
         const element = await control.elementHandle({ timeout });
         await page.waitForFunction(el => el === document.activeElement, element, { timeout });
@@ -131,8 +148,8 @@ test('scopes stats options to the node and copies each account URL from its row'
     async function expectSaveLog(message) {
         await page.waitForFunction(text => document.querySelector('#canvas').getAttribute('aria-label')
             .includes('Latest log: ' + text), message, { timeout });
-        assert.equal(await dialog.evaluate(el => el.matches(':modal')), true);
-        assert.equal((await dialog.innerText()).includes(message), false);
+        assert.equal(await form.isVisible(), true);
+        assert.equal((await form.innerText()).includes(message), false);
         const description = await page.locator('#canvas').getAttribute('aria-label');
         assert.equal(description.split(message).length - 1, 1, 'Only the Logs pane reports the save result.');
     }
@@ -160,11 +177,12 @@ test('scopes stats options to the node and copies each account URL from its row'
         await selectConfigTab(page, 'staff');
         await openOptions();
         const staffOptions = await request('user_stats_get_options', { config_id: 11, node: 'staff' });
-        const staffDialog = dialogFor('staff');
-        await staffDialog.waitFor({ timeout });
-        assert.equal(await staffDialog.evaluate(el => el.matches(':modal')), true);
+        const staffShareOptions = await request('user_share_get_options', { config_id: 11, node: 'staff' });
+        const staffForm = formFor('staff');
+        await staffForm.waitFor({ timeout });
+        assert.equal(await staffForm.evaluate(el => !!el.closest('#node-stats-drawer')), true);
         await page.keyboard.press('Escape');
-        await staffDialog.waitFor({ state: 'hidden', timeout });
+        await staffForm.waitFor({ state: 'hidden', timeout });
         await focused(optionsButton);
         await selectConfigTab(page, 'customers');
         const { subscription } = await preview.rosterAction(0);
@@ -173,6 +191,7 @@ test('scopes stats options to the node and copies each account URL from its row'
         // The account stats shortcut mirrors the canvas Options button's bounds.
         const rowOptions = await page.getByRole('button', { name: `Copy stats URL for account ${john.id}` }).boundingBox();
         assert.ok(rowOptions, 'Expected a row Options button.');
+        assert.equal(await page.getByRole('button', { name: `Reveal stats URL for account ${john.id}` }).count(), 0);
         const [[optionsLeft], [optionsRight]] = await horizontalRuns(page, 250, rosterColumnX.enable,
             rosterColumnX.trafficUsage, [61, 58, 67]);
         const leftPadding = rowOptions.x - optionsLeft;
@@ -184,11 +203,11 @@ test('scopes stats options to the node and copies each account URL from its row'
             'Options matches the Enable switch height and alignment.');
         await openOptions();
         (await request('user_stats_get_options', customers)).reply({ result: options });
+        (await request('user_share_get_options', customers)).reply({ result: shareOptions });
         staffOptions.reply({ result: { ...options, base_path: '/staff', port: 7443 } });
+        staffShareOptions.reply({ result: shareOptions });
 
         const enable = form.getByRole('checkbox', { name: 'Enable per-user stats' });
-        await focused(enable);
-        await page.locator('#canvas').evaluate(el => el.focus());
         await focused(enable);
         assert.equal(await enable.isChecked(), false);
         assert.equal(await form.getByRole('textbox', { name: 'Path' }).inputValue(), '/legacy');
@@ -213,7 +232,7 @@ test('scopes stats options to the node and copies each account URL from its row'
         assert.equal(await form.getByRole('textbox', { name: 'Port' }).inputValue(), '9443');
         const savedFeedback = 'Saved User Stats options.';
         const saved = { ...options, options: 'new-options', enabled: true, base_path: '/customers', port: 9443 };
-        await form.getByRole('button', { name: 'Save' }).press('Enter');
+        await form.getByRole('button', { name: 'Save stats options' }).press('Enter');
         (await request('user_stats_set_options', expected)).reply({
             feedback: savedFeedback, feedback_in_logs_only: true, result: saved,
         });
@@ -222,15 +241,15 @@ test('scopes stats options to the node and copies each account URL from its row'
         assert.equal(await form.getByRole('textbox', { name: 'Path' }).inputValue(), '/customers');
         assert.equal(await form.getByRole('textbox', { name: 'Port' }).inputValue(), '9443');
         await form.getByRole('textbox', { name: 'Port' }).fill('9444');
-        await form.getByRole('button', { name: 'Save' }).press('Enter');
+        await form.getByRole('button', { name: 'Save stats options' }).press('Enter');
         (await request('user_stats_set_options', {
             ...customers, previous_options: 'new-options', enabled: true, base_path: '/customers', port: 9444,
         })).reply({
             feedback: savedFeedback, feedback_in_logs_only: true, result: { ...saved, options: 'next-options', port: 9444 },
         });
         await form.getByRole('textbox', { name: 'Path' }).fill('/cancelled');
-        await form.getByRole('button', { name: 'Cancel' }).press('Enter');
-        await dialog.waitFor({ state: 'hidden', timeout });
+        await page.getByRole('button', { name: 'Close user drawer' }).press('Enter');
+        await form.waitFor({ state: 'hidden', timeout });
         await focused(optionsButton);
         await status(page, /1 users\./);
         assert.equal(preview.actions.length, next, 'Cancel makes no request.');
@@ -240,35 +259,24 @@ test('scopes stats options to the node and copies each account URL from its row'
         await expectLoggedOnce(page, 'Stats URL copied.');
         assert.deepEqual(await page.evaluate(() => window.copiedStatsUrls), [link(john.id)]);
         assert.equal((await page.locator('#canvas').getAttribute('aria-label')).includes(mac), false);
-        assert.equal(await page.getByRole('button', { name: 'Dismiss' }).count(), 0);
+        const statsField = page.getByRole('textbox', { name: 'Private stats URL' });
+        assert.equal(await statsField.count(), 0);
         await copyRow();
         await page.evaluate(() => { window.blockClipboard = true; });
         (await request('user_stats_copy_url', { ...customers, user_id: john.id })).reply({ result: { url: link(john.id) } });
-        await status(page, /Latest log: Clipboard unavailable/);
+        await status(page, /Latest log: Clipboard unavailable\. Copy the stats URL from the Others tab\./);
         const copyFailure = await page.locator('#canvas').getAttribute('aria-label');
         assert.equal(copyFailure.split('Clipboard unavailable').length - 1, 1);
         assert.equal(copyFailure.includes(mac), false);
-        assert.equal(await page.getByRole('button', { name: 'Dismiss' }).count(), 0);
-        await page.getByRole('button', { name: `Reveal stats URL for account ${john.id}` }).press('Enter');
-        (await request('user_stats_copy_url', { ...customers, user_id: john.id })).reply({ result: { url: link(john.id) } });
-        const reveal = page.getByRole('textbox', { name: 'Private stats URL' });
-        assert.equal(await reveal.inputValue(), link(john.id));
-        assert.equal(await reveal.evaluate(el => el.readOnly && document.activeElement === el &&
-            el.selectionStart === 0 && el.selectionEnd === el.value.length), true);
-        const previousField = await reveal.elementHandle();
-        await reveal.press('Control+c');
-        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link(john.id));
+        assert.equal(await statsField.count(), 0);
         assert.deepEqual(await page.evaluate(() => window.copiedStatsUrls), [link(john.id)]);
         await selectConfigTab(page, 'staff');
         await status(page, /staff tab\./);
-        assert.equal(await reveal.count(), 0);
-        assert.equal(await previousField.evaluate(el => el.value), '');
         assert.equal((await page.locator('#canvas').getAttribute('aria-label')).includes(mac), false);
 
         await selectConfigTab(page, 'customers');
         await preview.roster((await preview.rosterAction(2)).subscription, [john, paul]);
         await status(page, /2 users\./);
-        assert.equal(await reveal.count(), 0);
         await page.evaluate(() => { window.blockClipboard = false; });
         await page.getByRole('button', { name: `Copy stats URL for account ${paul.id}` }).press('Enter');
         (await request('user_stats_copy_url', { ...customers, user_id: paul.id })).reply({ result: { url: link(paul.id) } });
@@ -522,9 +530,9 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await status(page, /1 matches of 2 users/);
         await click(page, 302, 513);
         await click(page, 250, 513 + deleteOptionOffset);
-        await status(page, /Delete user\./);
+        await status(page, /Delete user\..*Delete Fixture account \(ID 9007199254740993\) from staff\?/);
         assert.equal(preview.actions.length, actionIndex, 'The compact Options menu waits for deletion confirmation.');
-        await click(page, 64, 429);
+        await chooseUserConfirmation(page, 'Yes');
         const deletion = await preview.action(actionIndex++);
         assertRequest(deletion.request, { action: 'delete_config_user', ...selector, user_id: user.id });
         deletion.reply({ result: { user_id: user.id } });
@@ -733,8 +741,10 @@ test('prefills and regenerates user passwords locally', async () => {
     const page = await workspace.browser.newPage({
         viewport: coreDesktop, reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'],
     });
-    const regeneratePassword = [1222, 203];
+    const regeneratePassword = [1187, 203];
+    const regenerateUuid = [1222, 203];
     const generated = /^[A-Za-z0-9]{10}$/;
+    const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     try {
         const { preview, scope } = await openRosterFixture(page);
         const { subscription } = await preview.rosterAction(0);
@@ -765,11 +775,17 @@ test('prefills and regenerates user passwords locally', async () => {
         await status(page, /Add user\. Account section\./);
         await replaceText(page, ...accountPassword, 'manual-create-password');
         await click(page, ...regeneratePassword);
+        assert.match(await readUserField(page, ...accountPassword), generated);
+        await click(page, ...regenerateUuid);
+        const firstUuid = await readUserField(page, ...accountPassword);
+        assert.match(firstUuid, uuidV4);
+        await click(page, ...regenerateUuid);
+        const refreshedPassword = await readUserField(page, ...accountPassword);
+        assert.match(refreshedPassword, uuidV4);
+        assert.notEqual(refreshedPassword, firstUuid);
         assert.equal(preview.actions.length, 2, 'Regenerating an Add user password requires no request.');
         await createUser(page);
         const refreshed = await preview.action(2);
-        const refreshedPassword = refreshed.request.user?.password;
-        assert.match(refreshedPassword, generated);
         assertRequest(refreshed.request, {
             action: 'create_config_user', ...scope, roster: true, user: { password: refreshedPassword, enabled: true },
         });
@@ -785,8 +801,10 @@ test('prefills and regenerates user passwords locally', async () => {
         await status(page, /Edit user\. Account section\./);
         await replaceText(page, ...accountPassword, 'manual-edit-password');
         await click(page, ...regeneratePassword);
+        assert.match(await readUserField(page, ...accountPassword), generated);
+        await click(page, ...regenerateUuid);
         const draftPassword = await readUserField(page, ...accountPassword);
-        assert.match(draftPassword, generated);
+        assert.match(draftPassword, uuidV4);
         assert.equal(preview.actions.length, 4, 'Generating a visible Edit password draft requires no request.');
         await saveUser(page);
         const edited = await preview.action(4);
@@ -841,7 +859,7 @@ test('cancels a pending live lookup from the compact roster', async () => {
         const [toggleLeft] = dividers[1];
         const optionsX = dividers[2][0] + 25;
         await click(page, optionsX, rowY);
-        await click(page, portrait.width / 2, rowY + 18);
+        await click(page, portrait.width / 2, rowY + editOptionOffset);
         const lookup = await preview.action(1);
         assertRequest(lookup.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
         await status(page, /Loading account details/);
@@ -1052,8 +1070,7 @@ for (const source of ['live', 'offline']) {
 test('discards broken chunks, retains a complete stale roster, and scopes data to visible subscriptions', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
     try {
-        const { preview, scope, entry, data } =
-            await openRosterFixture(page, 'live', { access: { operations: ['list-users'] } });
+        const { preview, scope, entry, data } = await openRosterFixture(page, 'live');
         const first = (await preview.rosterAction(0)).subscription;
         const alice = { id: '42', name: 'Alice', enabled: true };
         await preview.rosterFrame(first, { event: 'begin', attempt: '1', sequence: '1', total: 2 });
@@ -1064,7 +1081,7 @@ test('discards broken chunks, retains a complete stale roster, and scopes data t
         assert.deepEqual(await preview.rosterAction(1), { action: 'users_roster_refresh', subscription: first, resync: true });
         await preview.rosterFrame(first, { event: 'end', attempt: '1', chunks: 2 });
         await status(page, /Loading users/);
-        await preview.roster(first, [alice], { attempt: '2' });
+        await preview.roster(first, [alice], { attempt: '2', sequence: '8' });
         await status(page, /Live · 1 users/);
         await preview.rosterFrame(first, { event: 'state', state: 'stale', message: 'Core probe failed.' });
         await status(page, /Core probe failed.*Stale · 1 users.*Showing stale accounts/);
@@ -1077,32 +1094,60 @@ test('discards broken chunks, retains a complete stale roster, and scopes data t
         }, state);
         await visibility('hidden');
         assert.deepEqual(await preview.rosterAction(2), { action: 'users_roster_unsubscribe', subscription: first });
-        await preview.roster(first, [alice, { id: '43', enabled: true }], { sequence: '2' });
+        await preview.roster(first, [{ ...alice, enabled: false }], { sequence: '9' });
         await visibility('visible');
         const second = await preview.rosterAction(3);
         assert.equal(second.action, 'users_roster_subscribe');
         assert.notEqual(second.subscription, first);
-        await status(page, /Loading users/);
-        await preview.roster(second.subscription, []);
-        await status(page, /0 users.*No users/);
+        await status(page, /Refreshing accounts/);
+        await click(page, 320, 222);
+        await status(page, /Refreshing accounts.*Selected account 42 is enabled/);
+        await click(page, rosterColumnX.enable, 226);
+        await click(page, rosterColumnX.options, 226);
+        await click(page, rosterColumnX.options + 40, 226 + editOptionOffset);
+        assert.equal(preview.actions.length, 1, 'Cached rows cannot toggle accounts or open account details.');
 
+        const bob = { id: '43', name: 'Bob', enabled: true };
+        await preview.roster(first, [bob], { sequence: '10' });
+        await preview.rosterFrame(second.subscription, { event: 'begin', attempt: '1', sequence: '1', total: 2 });
+        await preview.rosterFrame(second.subscription, { event: 'chunk', attempt: '1', index: 0,
+            rows: [{ ...alice, enabled: false }], removed: [] });
+        const partial = 'Received a workspace snapshot during the roster replacement.';
+        data.logs.push({ source: 'panel', ts: '09:41:04', level: 'info', message: partial });
+        await preview.broadcast();
+        await status(page, `Latest log: ${partial}`);
+        await status(page, /Refreshing accounts.*Selected account 42 is enabled/);
+        await preview.rosterFrame(second.subscription, { event: 'chunk', attempt: '1', index: 1,
+            rows: [bob], removed: [] });
+        await preview.rosterFrame(second.subscription, { event: 'end', attempt: '1', chunks: 2 });
+        await status(page, /Live · 2 users.*Selected account 42 is disabled/);
+
+        await visibility('hidden');
+        assert.deepEqual(await preview.rosterAction(4), { action: 'users_roster_unsubscribe',
+            subscription: second.subscription });
         entry.users_access.staff = { source: 'live', operations: ['list-users'], run_id: 'restarted',
             database_generation: 'replacement' };
         await preview.broadcast();
-        assert.equal((await preview.rosterAction(4)).action, 'users_roster_unsubscribe');
+        await status(page, /The node's database changed/);
+        await visibility('visible');
         const restarted = await preview.rosterAction(5);
         assert.deepEqual(restarted, { action: 'users_roster_subscribe', ...scope, run_id: 'restarted',
             database_generation: 'replacement', subscription: restarted.subscription });
+        await status(page, /Loading users/);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /2 users|Selected account 42/);
         await preview.rosterFrame(second.subscription, { event: 'state', state: 'error', message: 'Old subscription' });
         await preview.roster(restarted.subscription, [alice]);
         await status(page, /Live · 1 users/);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Old subscription/);
 
+        await visibility('hidden');
+        assert.deepEqual(await preview.rosterAction(6), { action: 'users_roster_unsubscribe',
+            subscription: restarted.subscription });
         entry.users_access.staff.operations = ['status'];
         await preview.broadcast();
         await status(page, /check database status/);
-        assert.deepEqual(await preview.rosterAction(6), { action: 'users_roster_unsubscribe',
-            subscription: restarted.subscription });
+        await visibility('visible');
+        await settleCanvas(page);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /1 users|Alice/);
         await click(page, 260, 160);
         const databaseStatus = await preview.action(1);
@@ -1168,16 +1213,20 @@ test('resets saved traffic for the selected user only after confirmation', async
         await status(page, /Saved · 1 users/);
 
         await openOfflineEditor(page, 226, 1);
-        await status(page, /Reset traffic\./);
+        await status(page, /Reset traffic\..*Reset charged upload and download to zero for account 41\?/);
         assert.equal(preview.actions.length, 1, 'Opening confirmation sends no mutation.');
-        await click(page, 336, 179);
+        await click(page, rosterColumnX.enable, 226);
+        await status(page, /Reset traffic\./);
+        assert.equal(preview.actions.length, 1, 'The popup blocks roster actions behind it.');
+        await chooseUserConfirmation(page, 'No');
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert, null, { timeout });
         await status(page, /Selected account 41 is enabled.*Traffic usage 92 B/);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Reset traffic\./);
-        assert.equal(preview.actions.length, 1, 'Cancel keeps the previous counters.');
+        assert.equal(preview.actions.length, 1, 'No keeps the previous counters.');
 
         await openOfflineEditor(page, 226, 1);
         await status(page, /Reset traffic\./);
-        await click(page, 243, 179);
+        await chooseUserConfirmation(page, 'Yes');
         const reset = await preview.action(1);
         assertRequest(reset.request, { action: 'reset_config_user_traffic', ...scope, user_id: row.id, roster: true });
         reset.reply({ result: { user_id: row.id } });
@@ -1185,6 +1234,14 @@ test('resets saved traffic for the selected user only after confirmation', async
             { sequence: '2', base_sequence: '1' });
         await status(page, /Selected account 41 is enabled.*Traffic usage 0 B/);
         assert.equal(preview.actions.length, 2);
+
+        await openOfflineEditor(page, 226, 1);
+        await status(page, /Reset traffic\./);
+        await preview.roster(subscription, [], { sequence: '3', base_sequence: '2', removed: [row.id], total: 0 });
+        await status(page, /Reset traffic\..*This account was removed\./);
+        await confirmDialog(page, (x, y) => click(page, x, y), 420);
+        await status(page, /Reset traffic\..*This account was removed\./);
+        assert.equal(preview.actions.length, 2, 'The popup cannot reset an account removed while it was open.');
     } finally {
         await page.close();
     }
@@ -1200,11 +1257,12 @@ test('disables reset traffic while WaterWall is running with every management pe
         await status(page, /Live · 1 users/);
 
         await click(page, rosterColumnX.options, 226);
-        await click(page, rosterColumnX.options + 40, 290);
+        await click(page, rosterColumnX.options + 40, 226 + editOptionOffset + 2 * rowOptionHeight);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Reset traffic\./);
+        assert.equal(await page.locator('#panel-controls').evaluate(controls => controls.inert), false);
         assert.equal(preview.actions.length, 1);
         // A disabled menu item keeps Options open. Account details still works in the same popup.
-        await click(page, rosterColumnX.options + 40, 244);
+        await click(page, rosterColumnX.options + 40, 226 + editOptionOffset);
         const details = await preview.action(1);
         assertRequest(details.request, { action: 'get_live_config_user', ...scope, user_id: row.id });
     } finally {
@@ -1225,11 +1283,26 @@ test('keeps oversized rows identifiable and deletes them by ID after confirmatio
         assert.equal(preview.actions.length, 1, 'An oversized roster row has no edit action.');
         await page.keyboard.press('Escape');
         await settleCanvas(page);
-        await click(page, rosterColumnX.options, 226);
-        await click(page, rosterColumnX.options + 40, 226 + deleteOptionOffset);
-        await status(page, /Delete user/);
+        const openDeletion = async () => {
+            await click(page, rosterColumnX.options, 226);
+            await click(page, rosterColumnX.options + 40, 226 + deleteOptionOffset);
+            await status(page, /Delete user\..*Delete account 41 from staff\?/);
+        };
+        await openDeletion();
         assert.equal(preview.actions.length, 1, 'The option opens confirmation before sending a write.');
-        await click(page, 243, 179);
+        await chooseUserConfirmation(page, 'No');
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert, null, { timeout });
+        await status(page, /Saved · 2 users/);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Delete user\./);
+        assert.equal(preview.actions.length, 1, 'No keeps the account in the roster.');
+
+        await openDeletion();
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert, null, { timeout });
+        assert.equal(preview.actions.length, 1, 'Escape cancels the popup.');
+
+        await openDeletion();
+        await chooseUserConfirmation(page, 'Yes');
         const deletion = await preview.action(1);
         assertRequest(deletion.request, { action: 'delete_config_user', ...scope, user_id: oversized.id, roster: true });
         deletion.reply({ result: { user_id: oversized.id } });
@@ -1349,8 +1422,7 @@ for (const recovery of ['same binding', 'replacement binding']) {
             const account = { id: '42', name: 'Original name', enabled: true };
             await preview.roster(lost.subscription, [account]);
             await status(page, /Saved · 1 users\./);
-            await click(page, rosterColumnX.options, 226);
-            await click(page, rosterColumnX.options + 40, 244);
+            await openOfflineEditor(page);
             const opened = await preview.action(1);
             assertRequest(opened.request,
                 { action: 'get_config_user', ...scope, user_id: account.id, include_password: true });

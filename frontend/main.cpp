@@ -472,6 +472,21 @@ struct Application {
         }
     }
 
+    bool waiting_for_initial_theme() const
+    {
+        switch (panel.entry.page) {
+        case wave::EntryPage::checking:
+            return panel.auth.page() == wave::AuthSession::Page::panel;
+        case wave::EntryPage::sign_in:
+            return panel.auth.checking_sign_in_options();
+        case wave::EntryPage::workspace:
+            // A failed connection must expose the workspace's retry controls.
+            return session.status() == wave::PreviewStatus::loading;
+        default:
+            return false;
+        }
+    }
+
     void update_config_controls()
     {
         if (displayed_config_links != panel.config_items) {
@@ -508,6 +523,9 @@ struct Application {
         const auto previous_page = panel.page_control();
         update_session();
         update_theme_preference();
+        if (!visible && waiting_for_initial_theme()) {
+            return;
+        }
         // Use the browser viewport even when the canvas extends beyond it.
         ImVec2 browser_viewport;
         read_browser_viewport(&browser_viewport.x, &browser_viewport.y);
@@ -626,6 +644,22 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_document_visibility(bool visible)
         const auto users = workspace->users.find(workspace->selected.node);
         if (users != workspace->users.end()) {
             wave::clear_config_user_stats_link(users->second, application.session);
+            wave::clear_config_user_share(users->second, application.session);
+        }
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void wave_copy_user_share_picture()
+{
+    if (application.panel.entry.page != wave::EntryPage::workspace || wave::dialog_open() ||
+        !application.session.ready() || !application.session.document_visible()) {
+        return;
+    }
+    if (auto* workspace = application.panel.config_workspace();
+        workspace && workspace->selected.kind == wave::ConfigWorkspaceTab::Kind::users) {
+        if (const auto users = workspace->users.find(workspace->selected.node);
+            users != workspace->users.end()) {
+            wave::copy_config_user_share_picture(users->second);
         }
     }
 }

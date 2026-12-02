@@ -3,6 +3,7 @@
 #include "dialog.h"
 #include "schematic_users_ui.h"
 #include "unicode_casefold.h"
+#include "user_share_template_view.h"
 #include "user_stats_config.h"
 #include "view_helpers.h"
 #include "waterwall_schematic.h"
@@ -308,16 +309,29 @@ void clear_secrets(ConfigUsersState& state)
     clear_secret_input(std::exchange(state.password_input_id, 0));
 }
 
-void regenerate_password(ConfigUsersState& state)
+enum class PasswordFormat {
+    alphanumeric,
+    uuid
+};
+
+void regenerate_password(ConfigUsersState& state, PasswordFormat format = PasswordFormat::alphanumeric)
 {
-    constexpr std::string_view alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     constexpr char error[] = "Could not generate a password. Enter one or try again.";
-    std::string password(10, '\0');
+    const bool uuid = format == PasswordFormat::uuid;
+    const std::string_view alphabet =
+        uuid ? "0123456789abcdef" : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    std::string password = uuid ? "00000000-0000-4000-8000-000000000000" : std::string(10, '0');
     try {
         std::random_device random;
         std::uniform_int_distribution<std::size_t> index(0, alphabet.size() - 1);
         for (auto& character : password) {
-            character = alphabet[index(random)];
+            if (character == '0') {
+                character = alphabet[index(random)];
+            }
+        }
+        if (uuid) {
+            // Version 4 is fixed in the template. The variant has two random low bits.
+            password[19] = "89ab"[index(random) % 4];
         }
     } catch (const std::system_error&) {
         clear_secret(password);
@@ -350,10 +364,43 @@ void clear_config_user_stats_link(ConfigUsersState& state, PreviewSession& sessi
 namespace {
 
 constexpr double drawer_duration = 0.22;
+constexpr char user_confirmation_id[] = "###UserRosterConfirmation";
 
 bool editor_uses_drawer(Editor editor)
 {
-    return editor == Editor::add || editor == Editor::edit;
+    return editor == Editor::add || editor == Editor::edit || editor == Editor::options ||
+           editor == Editor::share;
+}
+
+bool confirming_roster_action(Editor editor)
+{
+    return editor == Editor::remove || editor == Editor::reset_traffic;
+}
+
+void clear_user_share(ConfigUsersState::ShareAccount& share, PreviewSession& session)
+{
+    session.abandon(share.request);
+    if (share.clipboard) {
+        clipboard_copy_result(share.clipboard, true);
+    }
+    clear_secret(share.text);
+    if (share.qr) {
+        std::ranges::fill(share.qr->modules, 0);
+    }
+    share = {};
+}
+
+void clear_node_options(ConfigUsersState& state, PreviewSession& session)
+{
+    session.abandon(state.stats_options.request);
+    session.abandon(state.share_options.request);
+    state.stats_options = {};
+    state.share_options = {};
+}
+
+bool drawer_saving(const ConfigUsersState& state)
+{
+    return state.mutation_request || state.stats_options.saving || state.share_options.saving;
 }
 
 void select_user(ConfigUsersState& state, Editor editor, const Json& user = {})
@@ -406,9 +453,19 @@ void dismiss_editor(ConfigUsersState& state, PreviewSession& session)
 {
     session.abandon(state.detail_request);
     clear_config_user_stats_link(state, session);
+    if (state.editor == Editor::options) {
+        session.abandon(state.stats_options.request);
+        session.abandon(state.share_options.request);
+        state.focus_options_after_close = true;
+    } else if (state.editor == Editor::share) {
+        clear_user_share(state.share_account, session);
+    }
     state.mutation_message.clear();
     state.mutation_uncertain = false;
     if (!editor_uses_drawer(state.editor) || !state.drawer_started || prefers_reduced_motion()) {
+        if (state.editor == Editor::options) {
+            clear_node_options(state, session);
+        }
         select_user(state, Editor::none);
         return;
     }
@@ -577,17 +634,24 @@ ImGuiID edit_text(const char* id, const char* label, std::string& text, const ch
     return item_id;
 }
 
-bool regenerate_password_button(float side)
+bool regenerate_password_button(float side, PasswordFormat format)
 {
-    const bool pressed = theme::button("##regenerate-password", {side, side});
+    const bool uuid = format == PasswordFormat::uuid;
+    const auto tint = uuid ? Color::info : Color::primary_text;
+    if (uuid) {
+        ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(tint));
+    }
+    const bool pressed = theme::button(uuid ? "##regenerate-uuid" : "##regenerate-password", {side, side});
+    if (uuid) {
+        ImGui::PopStyleColor();
+    }
     if (ImGui::IsItemVisible()) {
         const auto min = ImGui::GetItemRectMin();
         const ImVec2 center{min.x + side / 2, min.y + side / 2};
         const float radius = side * 0.22f;
         const float top = center.y - radius;
         const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
-        const auto color =
-            ImGui::GetColorU32(theme::rgba(disabled ? Color::disabled_text : Color::primary_text));
+        const auto color = ImGui::GetColorU32(theme::rgba(disabled ? Color::disabled_text : tint));
         auto* draw = ImGui::GetWindowDrawList();
         draw->PathArcTo(center, radius, IM_PI * 0.12f, IM_PI * 1.5f, 16);
         draw->PathStroke(color, 0, 1.7f);
@@ -597,7 +661,7 @@ bool regenerate_password_button(float side)
     }
     const bool focused = ImGui::GetIO().NavVisible && ImGui::IsItemFocused();
     if ((focused || ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) && ImGui::BeginTooltip()) {
-        view::help_text("Generate a new password");
+        view::help_text(uuid ? "Generate a random UUID" : "Generate a new password");
         ImGui::EndTooltip();
     }
     return pressed;
@@ -610,7 +674,7 @@ void edit_password(ConfigUsersState& state, const char* label, const char* hint,
     const float side = ImGui::GetFrameHeight();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float visibility_width = std::max(view::button_width("Show"), view::button_width("Hide"));
-    const float buttons_width = side + visibility_width + 2 * spacing;
+    const float buttons_width = 2 * side + visibility_width + 3 * spacing;
     ImGuiInputTextFlags flags = ImGuiInputTextFlags_NoUndoRedo;
     if (state.hide_password) {
         flags |= ImGuiInputTextFlags_Password;
@@ -629,8 +693,12 @@ void edit_password(ConfigUsersState& state, const char* label, const char* hint,
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!writable);
-    if (regenerate_password_button(side)) {
+    if (regenerate_password_button(side, PasswordFormat::alphanumeric)) {
         regenerate_password(state);
+    }
+    ImGui::SameLine();
+    if (regenerate_password_button(side, PasswordFormat::uuid)) {
+        regenerate_password(state, PasswordFormat::uuid);
     }
     ImGui::EndDisabled();
     ImGui::PopID();
@@ -1103,23 +1171,26 @@ CreateIdSuggestion suggest_create_id(const ConfigUsersState& state, const Previe
 
 bool list_stale(const UsersRoster* roster)
 {
-    return roster && (roster->state == UsersRoster::State::stale || roster->state == UsersRoster::State::error ||
-                      roster->state == UsersRoster::State::lost);
+    return roster &&
+           (roster->state == UsersRoster::State::stale || roster->state == UsersRoster::State::error ||
+            roster->state == UsersRoster::State::paused || roster->state == UsersRoster::State::lost);
 }
 
 void ensure_roster(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
                    bool replace = false)
 {
-    if ((!replace && (session.users_roster(state.subscription) || !state.binding_error.empty())) ||
-        !state.list_error.empty() || !can_list(state) ||
-        !session.ready() || !session.document_visible() || !session.supports_users_roster()) {
+    const auto* roster = session.users_roster(state.subscription);
+    const bool subscribed = roster && roster->state != UsersRoster::State::paused;
+    if ((!replace && (subscribed || !state.binding_error.empty())) || !state.list_error.empty() ||
+        !can_list(state) || !session.ready() || !session.document_visible() ||
+        !session.supports_users_roster()) {
         return;
     }
     auto target = request_for(state, "users_roster_subscribe", config_id, node);
     if (!state.database_generation.empty()) {
         target["database_generation"] = state.database_generation;
     }
-    const auto subscription = session.subscribe_users_roster(std::move(target), replace);
+    const auto subscription = session.subscribe_users_roster(std::move(target), state.subscription, replace);
     if (!subscription) {
         state.list_error = "The account list connection is unavailable.";
         return;
@@ -1139,7 +1210,8 @@ void retry_roster(ConfigUsersState& state, PreviewSession& session)
         return;
     }
     const auto* roster = session.users_roster(state.subscription);
-    if (!roster || roster->state == UsersRoster::State::lost || !state.binding_error.empty()) {
+    if (!roster || roster->state == UsersRoster::State::lost || roster->state == UsersRoster::State::paused ||
+        !state.binding_error.empty()) {
         ensure_roster(state, session, state.config_id, state.node, true);
     } else {
         session.refresh_users_roster(state.subscription);
@@ -1323,8 +1395,8 @@ void apply_detail(ConfigUsersState& state, PreviewSession& session, int config_i
         }
         const auto* roster = session.users_roster(state.subscription);
         const auto numeric_id = parse_unsigned(id);
-        const bool from_roster = purpose != Detail::lookup && roster && roster->sequence;
-        if (from_roster && numeric_id && !roster->baseline.contains(*numeric_id)) {
+        const bool from_roster = purpose != Detail::lookup && roster && roster->has_visible_baseline();
+        if (from_roster && numeric_id && !roster->visible_rows().contains(*numeric_id)) {
             state.detail_error = std::format("Account {} is no longer in the roster.", id);
             break;
         }
@@ -1413,16 +1485,19 @@ void load_stats_options(ConfigUsersState::StatsOptions& options, PreviewSession&
 // clang-format off
 EM_JS_DEPS(update_node_stats_form, "$stringToNewUTF8");
 EM_JS(char*, update_node_stats_form, (unsigned scope, const char* node, bool loaded, bool pending, bool saving,
-                                     bool ready, bool transport, bool enabled, const char* path, const char* port), {
+                                     bool ready, bool transport, bool enabled, const char* path, const char* port,
+                                     float x, float y, float width, float x0, float y0, float x1, float y1,
+                                     float* height), {
     const event = Module['nodeStats'].options(scope, UTF8ToString(node), !!loaded, !!pending, !!saving, !!ready,
-        !!transport, !!enabled, UTF8ToString(path), UTF8ToString(port));
-    return event === null ? 0 : stringToNewUTF8(event);
+        !!transport, !!enabled, UTF8ToString(path), UTF8ToString(port), x, y, width, x0, y0, x1, y1);
+    HEAPF32[height >> 2] = event.height;
+    return event.input === null ? 0 : stringToNewUTF8(event.input);
 });
 // clang-format on
 
-void render_stats_options(ConfigUsersState::StatsOptions& options, PreviewSession& session, int config_id,
-                          const std::string& node)
+void render_stats_options(ConfigUsersState& state, PreviewSession& session)
 {
+    auto& options = state.stats_options;
     if (auto reply = session.take_reply(options.request)) {
         if (reply->ok()) {
             options.loaded = true;
@@ -1443,30 +1518,36 @@ void render_stats_options(ConfigUsersState::StatsOptions& options, PreviewSessio
         }
         options.saving = false;
     }
-    if (!options.open) {
-        return;
-    }
-    auto* text = update_node_stats_form(ImGui::GetID("Node stats form"), node.c_str(), options.loaded,
-        options.request.has_value(), options.saving, session.ready(), options.transport_allowed,
-        options.enabled, options.path.c_str(), options.port.c_str());
+    const auto position = ImGui::GetCursorScreenPos();
+    const auto clip = ImGui::GetCurrentWindow()->ClipRect;
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    float height = 0;
+    auto* text = update_node_stats_form(ImGui::GetID("Node stats form"), state.node.c_str(), options.loaded,
+                                        options.request.has_value() || state.drawer_closing,
+                                        drawer_saving(state) || state.drawer_closing, session.ready(),
+                                        options.transport_allowed, options.enabled, options.path.c_str(),
+                                        options.port.c_str(), position.x, position.y, width, clip.Min.x,
+                                        clip.Min.y, clip.Max.x, clip.Max.y, &height);
+    ImGui::Dummy({width, height});
     if (!text) {
         return;
     }
     const auto event = Json::parse(text, nullptr, false);
     std::free(text);
+    if (state.drawer_closing) {
+        return;
+    }
     const auto action = view::string_field(event, "action");
     options.enabled = view::bool_field(event, "enabled");
     options.path = view::string_field(event, "path");
     options.port = view::string_field(event, "port");
-    if (action == "cancel" && !options.saving) {
-        session.abandon(options.request);
-        options = {};
-        focus_node_stats_options();
+    if (action == "cancel" && !drawer_saving(state)) {
+        dismiss_editor(state, session);
     } else if (action == "retry" && !options.request) {
         if (!session.ready()) {
             session.start(true);
         } else {
-            load_stats_options(options, session, config_id, node);
+            load_stats_options(options, session, state.config_id, state.node);
         }
     } else if (action == "save" && options.loaded && !options.request && session.ready()) {
         const auto port = parse_unsigned(options.port);
@@ -1476,13 +1557,166 @@ void render_stats_options(ConfigUsersState::StatsOptions& options, PreviewSessio
         } else if (!port || *port < 1 || *port > 65535) {
             session.add_local_log("error", "Enter a port from 1 to 65535.");
         } else {
-            options.request = session.submit({{"action", "user_stats_set_options"}, {"config_id", config_id},
-                                               {"node", node}, {"previous_options", options.previous},
-                                               {"enabled", options.enabled}, {"base_path", options.path},
-                                               {"port", *port}}, 10000);
+            options.request = session.submit({{"action", "user_stats_set_options"},
+                                              {"config_id", state.config_id},
+                                              {"node", state.node},
+                                              {"previous_options", options.previous},
+                                              {"enabled", options.enabled},
+                                              {"base_path", options.path},
+                                              {"port", *port}},
+                                             10000);
             options.saving = options.request.has_value();
         }
     }
+}
+
+std::optional<std::uint64_t> request_share_options(PreviewSession& session, int config_id,
+                                                   std::string_view node)
+{
+    return session.submit({{"action", "user_share_get_options"}, {"config_id", config_id}, {"node", node}},
+                          5000);
+}
+
+void render_share_options(ConfigUsersState& state, PreviewSession& session)
+{
+    auto& options = state.share_options;
+    if (auto reply = session.take_reply(options.request)) {
+        const auto revision = view::string_field(reply->result, "options");
+        auto saved = read_user_share_template(view::field(reply->result, "template"));
+        if (reply->ok() && saved && !revision.empty()) {
+            options.draft = *saved;
+            options.saved = std::move(*saved);
+            options.revision = revision;
+            options.editable = view::bool_field(reply->result, "editable");
+            options.read_only_reason = view::string_field(reply->result, "reason");
+            options.error.clear();
+        } else {
+            options.error = reply->message.empty() ? "Could not load QR code syntax." : reply->message;
+        }
+        options.saving = false;
+    }
+
+    if (options.revision.empty()) {
+        if (view::begin_settings_card("QR code syntax", ImGui::GetContentRegionAvail().x)) {
+            if (options.request) {
+                view::wrapped("Loading QR code syntax…", Color::secondary_text);
+            } else {
+                view::wrapped(options.error.empty() ? "QR code syntax is unavailable." : options.error,
+                              Color::warning);
+                if (theme::button("Retry##share-settings")) {
+                    if (session.ready()) {
+                        options.request = request_share_options(session, state.config_id, state.node);
+                    } else {
+                        session.start(true);
+                    }
+                }
+            }
+        }
+        ImGui::EndChild();
+        return;
+    }
+
+    const bool editable = session.ready() && options.editable && state.source != Source::transition;
+    ImGui::BeginDisabled(!editable || options.request.has_value());
+    render_user_share_template(options.draft);
+    ImGui::EndDisabled();
+    if (!editable) {
+        view::wrapped(session.ready() && !options.read_only_reason.empty() ? options.read_only_reason
+                                                                           : "QR code syntax is read only.",
+                      Color::secondary_text);
+    }
+    if (!options.error.empty()) {
+        view::wrapped(options.error, Color::warning);
+    }
+    ImGui::BeginDisabled(!editable || options.request || options.draft == options.saved);
+    if (theme::button("Save QR syntax")) {
+        options.error = validate_user_share_template(options.draft);
+        if (options.error.empty()) {
+            options.request = session.submit({{"action", "user_share_set_options"},
+                                              {"config_id", state.config_id},
+                                              {"node", state.node},
+                                              {"previous_options", options.revision},
+                                              {"template", user_share_template_json(options.draft)}},
+                                             10000);
+            options.saving = options.request.has_value();
+            if (!options.saving) {
+                options.error = "The QR code syntax request was unavailable.";
+            }
+        }
+    }
+    ImGui::EndDisabled();
+}
+
+void update_user_share(ConfigUsersState& state, PreviewSession& session)
+{
+    auto& share = state.share_account;
+    auto reply = session.take_reply(share.request);
+    if (!reply) {
+        return;
+    }
+    if (!reply->ok()) {
+        share.error = reply->message.empty() ? "Could not load the account share." : reply->message;
+        return;
+    }
+    if (!share.loading_account) {
+        auto settings = read_user_share_template(view::field(reply->result, "template"));
+        if (!settings || settings->syntax.empty()) {
+            share.error = "Set the QR code syntax in the Users toolbar Options first.";
+            return;
+        }
+        share.error = validate_user_share_template(*settings);
+        if (!share.error.empty()) {
+            return;
+        }
+        const bool uses_password = user_share_template_uses_password(*settings);
+        if (uses_password && state.source != Source::offline) {
+            share.error =
+                "WaterWall does not expose saved passwords while running. Stop it to share with this syntax.";
+            return;
+        }
+        auto request =
+            request_for(state, state.source == Source::offline ? "get_config_user" : "get_live_config_user",
+                        state.config_id, state.node);
+        request["user_id"] = share.id;
+        if (uses_password) {
+            request["include_password"] = true;
+        }
+        share.settings = std::move(*settings);
+        share.loading_account = true;
+        share.request = session.submit(std::move(request), 5000);
+        if (!share.request) {
+            share.error = "The account connection is unavailable.";
+        }
+        return;
+    }
+
+    const auto& user = view::field(reply->result, "user");
+    if (view::string_field(user, "id") != share.id) {
+        share.error = "Could not verify the selected account.";
+        return;
+    }
+    share.name = view::string_field(user, user_key("name"));
+    const auto password_entry = reply->result.find("password");
+    auto* password =
+        password_entry == reply->result.end() ? nullptr : password_entry->get_ptr<std::string*>();
+    auto expanded = expand_user_share_template(
+        share.settings,
+        password && !password->empty() ? std::optional<std::string_view>(*password) : std::nullopt,
+        share.name, share.id);
+    if (password) {
+        clear_secret(*password);
+    }
+    share.settings = {};
+    share.error = std::move(expanded.error);
+    if (share.error.empty()) {
+        share.qr = encode_user_share_qr(expanded.text);
+        if (share.qr) {
+            share.text.swap(expanded.text);
+        } else {
+            share.error = "This link is too large to encode as a QR code.";
+        }
+    }
+    clear_secret(expanded.text);
 }
 
 void request_stats_url(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
@@ -1496,28 +1730,6 @@ void request_stats_url(ConfigUsersState& state, PreviewSession& session, int con
                                    {"user_id", account}}, 10000);
 }
 
-std::optional<StatsUrlAction> stats_url_shortcut(std::string_view id)
-{
-    const auto copy = std::format("Copy stats URL for account {}", id);
-    const auto reveal = std::format("Reveal stats URL for account {}", id);
-    const bool copy_pressed = node_stats_control("copy", copy.c_str());
-    if (node_stats_control("reveal", reveal.c_str())) {
-        return StatsUrlAction::reveal;
-    }
-    return copy_pressed ? std::optional(StatsUrlAction::copy) : std::nullopt;
-}
-
-void stats_url_menu(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
-                    std::string_view id)
-{
-    if (ImGui::MenuItem("Copy stats URL")) {
-        request_stats_url(state, session, config_id, node, id, StatsUrlAction::copy);
-    }
-    if (ImGui::MenuItem("Reveal stats URL")) {
-        request_stats_url(state, session, config_id, node, id, StatsUrlAction::reveal);
-    }
-}
-
 void update_stats_link(ConfigUsersState::StatsLink& link, PreviewSession& session)
 {
     if (auto reply = session.take_reply(link.request)) {
@@ -1528,9 +1740,6 @@ void update_stats_link(ConfigUsersState::StatsLink& link, PreviewSession& sessio
                 link.clipboard = request_clipboard_copy(url->c_str());
             } else {
                 link.url = *url;
-                if (link.action == StatsUrlAction::reveal) {
-                    session.add_local_log("info", "Stats URL revealed for manual copying.");
-                }
             }
         } else if (link.action == StatsUrlAction::display) {
             link.error = reply->message;
@@ -1542,44 +1751,35 @@ void update_stats_link(ConfigUsersState::StatsLink& link, PreviewSession& sessio
         const auto result = clipboard_copy_result(link.clipboard);
         if (result != 0) {
             link.clipboard = 0;
-            const char* paste_hint =
-                link.action == StatsUrlAction::display
-                    ? "Clipboard unavailable. Select the stats URL to copy it manually."
-                    : "Clipboard unavailable. Choose Reveal stats URL to copy it manually.";
+            const char* paste_hint = link.action == StatsUrlAction::display
+                                         ? "Clipboard unavailable. Select the stats URL to copy it manually."
+                                         : "Clipboard unavailable. Copy the stats URL from the Others tab.";
             session.add_local_log(result > 0 ? "success" : "warning",
                                   result > 0 ? "Stats URL copied." : paste_hint);
         }
     }
 }
 
-void render_stats_url_field(const std::string& url, float width, bool autofocus)
+void render_readonly_link(const char* label, const std::string& url, float width)
 {
     ImGui::SetNextItemWidth(width);
     // The native read-only field handles selection and the browser's Copy command.
-    ImGui::InvisibleButton("##stats URL", {ImGui::CalcItemWidth(), ImGui::GetFrameHeight()});
-    node_stats_control("url", "Private stats URL", url.c_str(), autofocus);
+    ImGui::InvisibleButton(label, {ImGui::CalcItemWidth(), ImGui::GetFrameHeight()});
+    node_stats_control("url", label, url.c_str());
 }
 
-void render_stats_link(ConfigUsersState& state, PreviewSession& session)
+void update_roster_stats_copy(ConfigUsersState& state, PreviewSession& session)
 {
     auto& link = state.stats_link;
     if (link.account.empty()) {
         return;
     }
-    if (state.selection != link.account || !session.document_visible() || !session.ready() ||
-        !can_lookup(state)) {
+    if (link.action != StatsUrlAction::copy || state.selection != link.account ||
+        !session.document_visible() || !session.ready() || !can_lookup(state)) {
         clear_config_user_stats_link(state, session);
         return;
     }
     update_stats_link(link, session);
-    if (!link.url.empty()) {
-        const bool dismiss = theme::button("Dismiss##stats-link");
-        if (node_stats_control("button", "Dismiss") || dismiss) {
-            clear_config_user_stats_link(state, session);
-            return;
-        }
-        render_stats_url_field(link.url, -1, true);
-    }
 }
 
 void render_drawer_stats_link(ConfigUsersState& state, PreviewSession& session, int config_id,
@@ -1611,7 +1811,7 @@ void render_drawer_stats_link(ConfigUsersState& state, PreviewSession& session, 
         }
     } else {
         const float gap = ImGui::GetStyle().ItemSpacing.x;
-        render_stats_url_field(link.url, -(view::button_width("Copy") + gap), false);
+        render_readonly_link("Private stats URL", link.url, -(view::button_width("Copy") + gap));
         ImGui::SameLine();
         ImGui::BeginDisabled(link.clipboard != 0);
         const bool copy = theme::button("Copy");
@@ -1789,27 +1989,29 @@ const char* editor_title(const ConfigUsersState& state)
     case Editor::remove: return "Delete user";
     case Editor::password: return "Change password";
     case Editor::reset_traffic: return "Reset traffic";
+    case Editor::options:
+        return "User options";
+    case Editor::share:
+        return "Share user";
     case Editor::none: return "";
     }
     return "";
 }
 
-std::string reset_traffic_prompt(std::string_view id)
+std::string roster_action_prompt(const ConfigUsersState& state)
 {
-    return std::format("Reset charged upload and download to zero for account {}?", id);
+    if (state.editor == Editor::reset_traffic) {
+        return std::format("Reset charged upload and download to zero for account {}?", state.user_id);
+    }
+    if (state.name.empty()) {
+        return std::format("Delete account {} from {}?", state.user_id, state.node);
+    }
+    return std::format("Delete {} (ID {}) from {}?", state.name, state.user_id, state.node);
 }
 
 void save_editor(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
                  UserPatch patch, bool password_changed, std::optional<std::uint64_t> suggested_id)
 {
-    if (state.editor == Editor::remove || state.editor == Editor::reset_traffic) {
-        const bool reset = state.editor == Editor::reset_traffic;
-        auto request = request_for(state, reset ? "reset_config_user_traffic" : "delete_config_user", config_id, node);
-        request["user_id"] = state.user_id;
-        start_mutation(state, session, std::move(request), reset ? Mutation::reset_traffic : Mutation::remove,
-                       state.user_id);
-        return;
-    }
     const bool creating = state.editor == Editor::add;
     const bool password_only = state.editor == Editor::password;
     const bool live = state.source == Source::live;
@@ -1933,27 +2135,21 @@ std::string live_account_summary(const ConfigUsersState& state, const PreviewSes
 void render_editor(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node)
 {
     const bool creating = state.editor == Editor::add;
-    const bool removing = state.editor == Editor::remove;
-    const bool resetting = state.editor == Editor::reset_traffic;
-    const bool confirm_only = removing || resetting;
     const bool password_only = state.editor == Editor::password;
     const bool online = state.source == Source::live;
     const auto* roster = session.users_roster(state.subscription);
     const bool available = session.ready() && (state.source == Source::offline || state.source == Source::live);
-    const bool granted = creating      ? can_create(state)
+    const bool granted = creating        ? can_create(state)
                          : password_only ? can_change_password(state)
-                         : confirm_only  ? state.source == Source::offline && can_edit(state) && roster && roster->fresh
                                          : can_edit(state);
-    const bool editable = available && granted && (confirm_only || !view::bool_field(state.selected_user, "oversized"));
+    const bool editable = available && granted && !view::bool_field(state.selected_user, "oversized");
     const bool pending = state.mutation_request.has_value() || state.detail_request.has_value();
     const bool writable = editable && !pending && !state.review_required && !state.mutation_uncertain &&
                           !state.draft_scope_lost &&
                           !state.draft_removed && (!online || creating || state.edit_token.size() == 48);
     const auto suggestion = creating ? suggest_create_id(state, session) : CreateIdSuggestion{};
-    const bool tabbed = !confirm_only && !password_only;
-    const bool show_save = granted || creating || !tabbed;
-    const char* save_label = confirm_only    ? editor_title(state)
-                             : creating      ? "Create user"
+    const bool show_save = granted || creating || password_only;
+    const char* save_label = creating        ? "Create user"
                              : password_only ? "Change password###save-password"
                                              : "Save user";
     const char* close_label = granted && !state.mutation_uncertain ? "Cancel" : "Close";
@@ -1970,12 +2166,7 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
     } else {
         render_review(state, session, config_id, node);
     }
-    if (removing) {
-        const auto& user = state.name.empty() ? state.user_id : state.name;
-        view::wrapped(std::format("Delete {} from {}?", user, node));
-    } else if (resetting) {
-        view::wrapped(reset_traffic_prompt(state.user_id));
-    } else if (password_only) {
+    if (password_only) {
         view::wrapped(std::format("Account {}", state.user_id));
         edit_password(state, "New password", "Required", {}, writable);
     } else if (ImGui::BeginTabBar("User editor sections")) {
@@ -2055,7 +2246,7 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
         ImGui::EndTabBar();
     }
 
-    auto patch = confirm_only || password_only ? UserPatch{} : pending_patch(state, creating, roster);
+    auto patch = password_only ? UserPatch{} : pending_patch(state, creating, roster);
     auto previous_validation = std::exchange(state.validation, std::move(patch.issue));
     if (creating && state.numbers.at("/id").empty() && state.validation.empty()) {
         state.validation = suggestion.issue;
@@ -2067,7 +2258,7 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
         const bool password_required = password_only || (creating && !password_key.empty());
         ImGui::BeginDisabled(
             !writable || !state.validation.empty() || (password_required && !password_changed) ||
-            (!creating && !confirm_only && !password_only && patch.fields.empty() && !password_changed));
+            (!creating && !password_only && patch.fields.empty() && !password_changed));
         if (theme::button(save_label)) {
             save_editor(state, session, config_id, node, std::move(patch), password_changed, suggestion.id);
         }
@@ -2100,14 +2291,14 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
     if (pending) {
         if (spinner_inline) {
             ImGui::SameLine();
-            if (!tabbed && ImGui::GetContentRegionAvail().x < busy_spinner_width) {
+            if (password_only && ImGui::GetContentRegionAvail().x < busy_spinner_width) {
                 ImGui::NewLine();
             }
         }
         draw_busy_spinner(ImGui::GetFrameHeight());
     }
     // Use the message measured before drawing the fields. Submission uses the current validation result.
-    const auto& footer_validation = tabbed ? previous_validation : state.validation;
+    const auto& footer_validation = password_only ? state.validation : previous_validation;
     if (!footer_validation.empty()) {
         view::wrapped(footer_validation, Color::error);
     }
@@ -2265,6 +2456,7 @@ void invalidate_roster_access(ConfigUsersState& state, PreviewSession& session, 
     state.order_dirty = true;
     state.options_id.clear();
     clear_config_user_stats_link(state, session);
+    clear_config_user_share(state, session);
     if (state.selection_from_roster || !list_denial) {
         state.selection.clear();
         state.selection_from_roster = false;
@@ -2337,10 +2529,10 @@ void sync_roster(ConfigUsersState& state, PreviewSession& session)
         }
         return;
     }
-    if (roster->sequence && state.source == Source::offline && state.binding_error.empty()) {
-        state.editable = true;
+    if (state.source == Source::offline && state.binding_error.empty() && roster->has_visible_baseline()) {
+        state.editable = roster->sequence.has_value();
     }
-    if (roster->commits == state.roster_commits) {
+    if (!roster->sequence || roster->commits == state.roster_commits) {
         return;
     }
     state.roster_commits = roster->commits;
@@ -2563,6 +2755,18 @@ void render_options(ConfigUsersState& state, PreviewSession& session, int config
     const bool offline = state.source == Source::offline;
     const bool detail_allowed =
         ready && !user->limited_detail && can_lookup(state) && (!offline || state.editable);
+    if (ImGui::MenuItem("Share", nullptr, false, detail_allowed)) {
+        select_account(state, session, id);
+        select_user(state, Editor::share);
+        clear_user_share(state.share_account, session);
+        state.share_account.id = id;
+        state.share_account.name = user->name;
+        state.share_account.request = request_share_options(session, config_id, node);
+        if (!state.share_account.request) {
+            state.share_account.error = "The account connection is unavailable.";
+        }
+    }
+    ImGui::Separator();
     if (ImGui::MenuItem(offline ? "Edit" : "Account details", nullptr, false, detail_allowed)) {
         select_account(state, session, id);
         begin_detail(state, session, config_id, node, id, Detail::open);
@@ -2574,9 +2778,9 @@ void render_options(ConfigUsersState& state, PreviewSession& session, int config
     const bool can_confirm = offline && ready && can_edit(state);
     const bool reset = ImGui::MenuItem(offline ? "Reset traffic" : "Reset traffic (stop WaterWall first)",
                                        nullptr, false, can_confirm);
-    ImGui::BeginDisabled(!ready || !can_lookup(state));
-    stats_url_menu(state, session, config_id, node, id);
-    ImGui::EndDisabled();
+    if (ImGui::MenuItem("Copy stats URL", nullptr, false, ready && can_lookup(state))) {
+        request_stats_url(state, session, config_id, node, id, StatsUrlAction::copy);
+    }
     bool remove = false;
     if (offline) {
         ImGui::Separator();
@@ -2676,6 +2880,8 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
     const bool ready = session.ready() && roster->fresh && state.binding_error.empty() &&
                        !state.mutation_request && !state.detail_request && !state.mutation_uncertain;
     const bool offline = state.source == Source::offline;
+    const bool show_enable_control =
+        (can_edit(state) || (offline && roster->retained_baseline)) && user_field("enabled").is_object();
     const auto row_height = ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y;
     bool open = false;
     ImGuiListClipper clipper;
@@ -2710,7 +2916,7 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
                 select_account(state, session, id);
             }
             if (ImGui::TableSetColumnIndex(2)) {
-                if (can_edit(state) && !user->limited_detail && user_field("enabled").is_object()) {
+                if (show_enable_control && !user->limited_detail) {
                     ImGui::BeginDisabled(!ready);
                     if (view::toggle_switch("Enable account", enable_switch_size, enable_switch_size, user->enabled)) {
                         toggle_account(state, session, config_id, node, id, user->enabled);
@@ -2733,9 +2939,10 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
                     open = true;
                 }
                 if (state.editor == Editor::none) {
-                    if (const auto action = stats_url_shortcut(id)) {
+                    const auto copy = std::format("Copy stats URL for account {}", id);
+                    if (node_stats_control("copy", copy.c_str())) {
                         select_account(state, session, id);
-                        request_stats_url(state, session, config_id, node, id, *action);
+                        request_stats_url(state, session, config_id, node, id, StatsUrlAction::copy);
                     }
                 }
                 ImGui::EndDisabled();
@@ -2904,27 +3111,30 @@ std::string roster_summary(const ConfigUsersState& state, const UsersRoster* ros
         return {};
     }
     if (loading_roster(roster)) {
-        if (!roster->sequence && roster->transfer) {
+        if (roster->has_visible_baseline()) {
+            return "Refreshing accounts";
+        }
+        if (roster->transfer) {
             return std::format("Loading {} of {}", roster->transfer->rows.size(), roster->transfer->total);
         }
-        return roster->sequence ? "Refreshing accounts" : "Loading users";
+        return "Loading users";
     }
     if (roster->state == UsersRoster::State::lost) {
         return {};
     }
-    if (!roster->sequence) {
+    if (!roster->has_visible_baseline()) {
         return roster->state == UsersRoster::State::error ? "Account list unavailable" : "";
     }
     const char* label = list_stale(roster) ? "Stale" : state.source == Source::offline ? "Saved" : "Live";
     if (!has_search(state)) {
-        return std::format("{} · {} users", label, roster->baseline.size());
+        return std::format("{} · {} users", label, roster->visible_rows().size());
     }
-    return std::format("{} · {} matches of {} users", label, state.ordered_ids.size(), roster->baseline.size());
+    return std::format("{} · {} matches of {} users", label, state.ordered_ids.size(), roster->visible_rows().size());
 }
 
 std::string empty_description(const ConfigUsersState& state, const UsersRoster* roster)
 {
-    if (roster && roster->sequence && state.ordered_ids.empty()) {
+    if (roster && roster->has_visible_baseline() && state.ordered_ids.empty()) {
         return has_search(state) ? "No matches." : "No users.";
     }
     return {};
@@ -2933,7 +3143,7 @@ std::string empty_description(const ConfigUsersState& state, const UsersRoster* 
 void render_roster_status(ConfigUsersState& state, PreviewSession& session, const UsersRoster* roster,
                           std::string_view progress)
 {
-    const bool refreshing = roster && roster->sequence && loading_roster(roster);
+    const bool refreshing = roster && roster->has_visible_baseline() && loading_roster(roster);
     const bool busy = state.detail_request || state.mutation_request || state.status_request || refreshing;
     const bool cancel =
         state.detail_request &&
@@ -3009,14 +3219,20 @@ void render_node_options_button(ConfigUsersState& state, PreviewSession& session
         ImGui::SameLine();
     }
     const bool open = theme::button("Options##node-settings");
-    if (state.editor == Editor::none && (node_stats_control("open", "Node options") || open) &&
-        !state.stats_options.open) {
+    const bool native_open = node_stats_control("open", "Node options");
+    if (state.focus_options_after_close && state.editor == Editor::none) {
+        state.focus_options_after_close = false;
+        focus_node_stats_options();
+    }
+    if (state.editor == Editor::none && !state.detail_request && !state.mutation_request &&
+        (native_open || open)) {
         // A native-button click can leave roster search editing in the canvas.
         ImGui::ClearActiveID();
         clear_config_user_stats_link(state, session);
-        state.stats_options = {};
-        state.stats_options.open = true;
+        select_user(state, Editor::options);
+        clear_node_options(state, session);
         load_stats_options(state.stats_options, session, config_id, node);
+        state.share_options.request = request_share_options(session, config_id, node);
     }
 }
 
@@ -3027,6 +3243,7 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
     const bool create = can_create(state);
     const bool status = allowed(state, "status");
     const bool offline = state.source == Source::offline;
+    const bool show_create = create || (offline && roster && roster->retained_baseline);
     const bool list = can_list(state) && session.supports_users_roster();
     const bool lookup = (!list || list_stale(roster) || !state.list_error.empty()) &&
                         can_lookup(state) && state.source == Source::live;
@@ -3046,9 +3263,9 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
         }
         previous = true;
     };
-    if (create) {
+    if (show_create) {
         next_control();
-        ImGui::BeginDisabled(!session.ready() || pending || state.mutation_uncertain);
+        ImGui::BeginDisabled(!create || !session.ready() || pending || state.mutation_uncertain);
         if (theme::button("Create User")) {
             select_user(state, Editor::add);
         }
@@ -3081,7 +3298,7 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
     }
     const bool retry = !session.ready() || list_stale(roster) || !state.list_error.empty() || !state.binding_error.empty();
     if (retry || (offline && list)) {
-        if (!narrow || !previous || (!create || !status)) {
+        if (!narrow || !previous || (!show_create || !status)) {
             next_control();
         }
         ImGui::BeginDisabled(!retry && (!roster || roster->state == UsersRoster::State::loading));
@@ -3153,7 +3370,7 @@ void render_user_roster(ConfigUsersState& state, PreviewSession& session, int co
             render_database_status(state, narrow);
         }
         ImGui::EndChild();
-    } else if (rows && (rows->sequence || rows->transfer)) {
+    } else if (rows && (rows->has_visible_baseline() || rows->transfer)) {
         render_rows(state, session, config_id, node, rows, narrow);
     }
 }
@@ -3173,7 +3390,183 @@ void render_user_editor(ConfigUsersState& state, PreviewSession& session, int co
     render_editor(state, session, config_id, node);
 }
 
+constexpr char picture_copy_failure[] = "Could not copy the QR code picture. Download it instead.";
+
+void render_share_account(ConfigUsersState& state)
+{
+    auto& share = state.share_account;
+    if (share.id.empty()) {
+        return;
+    }
+    if (share.clipboard) {
+        const auto result = clipboard_copy_result(share.clipboard);
+        if (result != 0) {
+            share.clipboard = 0;
+            if (share.copying_picture) {
+                share.clipboard_status = result > 0 ? "QR code picture copied." : picture_copy_failure;
+            } else {
+                share.clipboard_status = result > 0 ? "Link copied." : "Clipboard unavailable.";
+            }
+        }
+    }
+
+    const auto label = share.name.empty() ? std::format("Account {}", share.id)
+                                          : std::format("{} · ID {}", share.name, share.id);
+    const auto available = ImGui::GetContentRegionAvail();
+    const auto label_size = ImGui::CalcTextSize(label.c_str(), nullptr, false, available.x);
+    float qr_side = 0;
+    float feedback_height = 0;
+    if (share.qr) {
+        qr_side = user_share_qr_side(*share.qr, available.x);
+        const float spacing = ImGui::GetStyle().ItemSpacing.y;
+        // The label, QR code, and four controls form a group with five gaps.
+        const float height = label_size.y + qr_side + 4 * ImGui::GetFrameHeight() + 5 * spacing;
+        // Keep space for the longest clipboard message even before a copy.
+        feedback_height = ImGui::CalcTextSize(picture_copy_failure, nullptr, false, available.x).y;
+        const float remaining = available.y - height;
+        const float top_gap = std::min(remaining / 2, remaining - feedback_height - spacing);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, std::floor(top_gap)));
+    }
+    const float label_left =
+        ImGui::GetCursorPosX() + std::max(0.0f, std::floor((available.x - label_size.x) / 2));
+    ImGui::SetCursorPosX(label_left);
+    ImGui::PushTextWrapPos(label_left + available.x);
+    view::text(label);
+    ImGui::PopTextWrapPos();
+    if (!share.qr) {
+        view::wrapped(share.error.empty() ? "Preparing QR code…" : share.error,
+                      share.error.empty() ? Color::secondary_text : Color::warning);
+        return;
+    }
+    render_user_share_qr(*share.qr, qr_side);
+    const bool download = theme::button("Download QR code", {-1, 0});
+    if (node_stats_control("button", "Download QR code") || download) {
+        download_user_share_qr(*share.qr);
+    }
+    ImGui::BeginDisabled(share.clipboard != 0);
+    const bool copy_picture = theme::button("Copy QR code picture", {-1, 0});
+    // The browser button starts the image write directly inside its click handler.
+    node_stats_control("copy-picture", "Copy QR code picture");
+    if (copy_picture) {
+        copy_config_user_share_picture(state);
+    }
+    ImGui::EndDisabled();
+
+    render_readonly_link("Share link", share.text, -1);
+    ImGui::BeginDisabled(share.clipboard != 0);
+    const bool copy = theme::button("Copy link", {-1, 0});
+    if (node_stats_control("button", "Copy link") || copy) {
+        share.copying_picture = false;
+        share.clipboard = request_clipboard_copy(share.text.c_str());
+        share.clipboard_status = share.clipboard ? "" : "Clipboard unavailable.";
+    }
+    ImGui::EndDisabled();
+    const auto feedback_position = ImGui::GetCursorScreenPos();
+    ImGui::Dummy({0, feedback_height});
+    if (!share.clipboard_status.empty()) {
+        ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), feedback_position,
+                                            ImGui::GetColorU32(theme::rgba(Color::secondary_text)),
+                                            share.clipboard_status.c_str(), nullptr, available.x);
+    }
+}
+
+void render_auxiliary_drawer(ConfigUsersState& state, PreviewSession& session, bool opening)
+{
+    ImGui::SeparatorText(editor_title(state));
+    const float footer_height = ImGui::GetFrameHeightWithSpacing();
+    const bool options = state.editor == Editor::options;
+    if (opening) {
+        ImGui::SetNextWindowScroll({0, 0});
+    }
+    if (ImGui::BeginChild("Settings body", {0, -footer_height}, ImGuiChildFlags_NavFlattened)) {
+        if (options) {
+            render_stats_options(state, session);
+            if (state.editor == Editor::options) {
+                render_share_options(state, session);
+            }
+        } else {
+            render_share_account(state);
+        }
+        capture_scroll_bounds(state);
+    }
+    ImGui::EndChild();
+    ImGui::BeginDisabled(drawer_saving(state));
+    const bool close = theme::button("Close");
+    if (node_stats_control("button", "Close user drawer") || close ||
+        (!ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+        if (!drawer_saving(state) && !state.drawer_closing && state.editor != Editor::none) {
+            dismiss_editor(state, session);
+        }
+    }
+    ImGui::EndDisabled();
+}
+
 } // namespace
+
+void clear_config_user_share(ConfigUsersState& state, PreviewSession& session)
+{
+    if (state.editor == Editor::share) {
+        clear_user_share(state.share_account, session);
+        select_user(state, Editor::none);
+    }
+}
+
+void copy_config_user_share_picture(ConfigUsersState& state)
+{
+    auto& share = state.share_account;
+    if (state.editor != Editor::share || state.drawer_closing || !share.qr || share.clipboard) {
+        return;
+    }
+    share.copying_picture = true;
+    share.clipboard = copy_user_share_qr(*share.qr);
+    share.clipboard_status = share.clipboard ? "" : picture_copy_failure;
+}
+
+void render_config_users_confirmation(ConfigUsersState* state, PreviewSession& session)
+{
+    if (!state || !confirming_roster_action(state->editor)) {
+        // A scope or page change can discard the confirmation between frames.
+        if (ImGui::IsPopupOpen(user_confirmation_id)) {
+            ImGui::ClosePopupToLevel(ImGui::GetCurrentContext()->BeginPopupStack.Size, true);
+        }
+        return;
+    }
+
+    const auto title = std::string(editor_title(*state)) + user_confirmation_id;
+    if (!ImGui::IsPopupOpen(title.c_str())) {
+        ImGui::OpenPopup(title.c_str());
+    }
+    const auto* roster = session.users_roster(state->subscription);
+    const bool can_confirm = session.ready() && state->source == Source::offline && can_edit(*state) &&
+                             roster && roster->fresh && find_row(roster, state->user_id) &&
+                             !state->draft_removed && !state->draft_scope_lost && !state->mutation_request &&
+                             !state->detail_request && !state->mutation_uncertain;
+    Dialog popup(title.c_str(), 420, {{"No"}, {"Yes", !can_confirm}});
+    if (!popup) {
+        return;
+    }
+    view::wrapped(roster_action_prompt(*state));
+    if (state->draft_removed) {
+        view::wrapped("This account was removed.", Color::warning);
+    } else if (!can_confirm) {
+        view::wrapped("The saved account is currently unavailable.", Color::warning);
+    }
+
+    const int action = popup.footer();
+    if (action < 0 && !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        return;
+    }
+    ImGui::CloseCurrentPopup();
+    if (action == 1) {
+        const bool reset = state->editor == Editor::reset_traffic;
+        auto request = request_for(*state, reset ? "reset_config_user_traffic" : "delete_config_user",
+                                   state->config_id, state->node);
+        request["user_id"] = state->user_id;
+        start_mutation(*state, session, std::move(request),
+                       reset ? Mutation::reset_traffic : Mutation::remove, state->user_id);
+    }
+    select_user(*state, Editor::none);
+}
 
 void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session, float left,
                                 float content_width, bool narrow)
@@ -3201,6 +3594,9 @@ void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session
     const auto progress =
         static_cast<float>(std::clamp((now - *state.drawer_started) / drawer_duration, 0.0, 1.0));
     if (state.drawer_closing && progress >= 1.0f) {
+        if (state.editor == Editor::options) {
+            clear_node_options(state, session);
+        }
         select_user(state, Editor::none);
         return;
     }
@@ -3220,7 +3616,7 @@ void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session
                               ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav)) {
         if (ImGui::InvisibleButton("Dismiss user editor", {visible.width, visible.height},
                                    ImGuiButtonFlags_PressedOnClickReleaseAnywhere) &&
-            !state.mutation_request && !state.drawer_closing) {
+            !drawer_saving(state) && !state.drawer_closing) {
             dismiss_editor(state, session);
         }
     }
@@ -3238,7 +3634,7 @@ void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session
         ImGui::SetNextWindowPos({right - width + offset, top});
         if (opening) {
             ImGui::SetNextWindowFocus();
-            if (state.open_account) {
+            if (state.open_account || state.editor == Editor::options || state.editor == Editor::share) {
                 ImGui::SetNextWindowScroll({0, 0});
             }
         }
@@ -3250,8 +3646,12 @@ void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session
         ImGui::PopStyleVar();
         if (shown) {
             ImGui::BeginDisabled(state.drawer_closing);
-            render_user_editor(state, session, state.config_id, state.node,
-                               session.users_roster(state.subscription));
+            if (state.editor == Editor::options || state.editor == Editor::share) {
+                render_auxiliary_drawer(state, session, opening);
+            } else {
+                render_user_editor(state, session, state.config_id, state.node,
+                                   session.users_roster(state.subscription));
+            }
             ImGui::EndDisabled();
             capture_scroll_bounds(state);
         }
@@ -3364,7 +3764,11 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
         session.abandon(state.detail_request);
         session.abandon(state.status_request);
         clear_config_user_stats_link(state, session);
+        clear_config_user_share(state, session);
         clear_secrets(state);
+        if (confirming_roster_action(state.editor)) {
+            select_user(state, Editor::none);
+        }
         if (connection_lost && source == Source::offline && state.editor == Editor::edit &&
             !state.draft_removed && !state.draft_scope_lost) {
             state.review_required = true;
@@ -3384,6 +3788,7 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
             state.draft_from_roster = false;
             if (database_changed) {
                 session.abandon(state.mutation_request);
+                clear_node_options(state, session);
                 select_user(state, Editor::none);
                 state.detail_id.clear();
                 state.mutation_id.clear();
@@ -3398,10 +3803,9 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
                 if (receipt) {
                     restore_create_receipt(state, *receipt);
                 }
-            } else if (state.editor == Editor::password || state.editor == Editor::remove ||
-                       state.editor == Editor::reset_traffic) {
+            } else if (state.editor == Editor::password) {
                 select_user(state, Editor::none);
-            } else if (state.editor != Editor::none) {
+            } else if (state.editor == Editor::add || state.editor == Editor::edit) {
                 state.review_required = true;
             }
         }
@@ -3413,18 +3817,24 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
     if (binding_became_unverified) {
         invalidate_roster_access(state, session, UsersRoster::LossCause::config_unverified);
     }
+    if (const auto* roster = session.users_roster(state.subscription);
+        roster && roster->retained_baseline && !state.binding_error.empty()) {
+        session.unsubscribe_users_roster(state.subscription);
+    }
 }
 
 void hide_config_users(ConfigUsersState& state, PreviewSession& session)
 {
-    if (state.drawer_closing) {
+    if (state.drawer_closing || state.editor == Editor::options || state.editor == Editor::share ||
+        confirming_roster_action(state.editor)) {
         select_user(state, Editor::none);
     } else {
         state.drawer_started.reset();
     }
     clear_config_user_stats_link(state, session);
-    session.abandon(state.stats_options.request);
-    state.stats_options = {};
+    clear_node_options(state, session);
+    clear_user_share(state.share_account, session);
+    state.focus_options_after_close = false;
     if (state.subscription) {
         session.unsubscribe_users_roster(state.subscription);
         state.options_id.clear();
@@ -3444,18 +3854,24 @@ void render_config_users(ConfigUsersState& state, PreviewSession& session, int c
     updates(state, session, config_id, node);
     const auto* roster = session.users_roster(state.subscription);
 
-    if (state.stats_options.open) {
-        render_stats_options(state.stats_options, session, config_id, state.node);
+    if (state.editor == Editor::share) {
+        if (!session.document_visible() || !session.ready() || !can_lookup(state) ||
+            (!state.share_account.id.empty() && roster && roster->fresh && roster->sequence &&
+             !find_row(roster, state.share_account.id))) {
+            clear_config_user_share(state, session);
+        } else {
+            update_user_share(state, session);
+        }
     }
     const bool drawer_open = editor_uses_drawer(state.editor);
-    if (state.editor != Editor::none && !drawer_open) {
+    if (state.editor == Editor::password) {
         state.drawer_started.reset();
         render_user_editor(state, session, config_id, node, roster);
         return;
     }
 
     if (!drawer_open) {
-        render_stats_link(state, session);
+        update_roster_stats_copy(state, session);
     }
     // Table resize handles flatten child hit testing. Let the drawer take hover over the disabled roster.
     ImGui::PushItemFlag(ImGuiItemFlags_AllowOverlap, drawer_open);
@@ -3475,8 +3891,9 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
             description += text;
         }
     };
-    if (state.stats_options.open) {
+    if (state.editor == Editor::options) {
         const auto& options = state.stats_options;
+        append(std::format("User options for {}.", state.node));
         append("Per-user stats options.");
         if (options.request) {
             append(busy_description);
@@ -3485,14 +3902,29 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
             append(options.enabled ? "Enable per-user stats on." : "Enable per-user stats off.");
             append(std::format("Path {}. Port {}.", options.path, options.port));
         }
+        append("QR code syntax.");
+        if (state.share_options.request) {
+            append(busy_description);
+        }
+        append(state.share_options.error);
+        return description;
+    }
+    if (state.editor == Editor::share) {
+        append("Share user.");
+        append(state.share_account.error);
+        if (state.share_account.qr) {
+            append("QR code ready.");
+        }
+        append(state.share_account.clipboard_status);
         return description;
     }
     append(access_description(state));
     append(list_notice(state, session, roster));
     if (state.editor != Editor::none) {
+        const bool confirming = confirming_roster_action(state.editor);
         append(std::string(editor_title(state)) + '.');
-        if (state.editor == Editor::reset_traffic) {
-            append(reset_traffic_prompt(state.user_id));
+        if (confirming) {
+            append(roster_action_prompt(state));
         }
         if (state.editor == Editor::add || state.editor == Editor::edit) {
             append(std::format("{} section.", section_name(state.section)));
@@ -3507,7 +3939,8 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
         }
         append(state.validation);
         if (state.draft_removed) {
-            append("This account was removed. Its draft can no longer be saved.");
+            append(confirming ? "This account was removed."
+                              : "This account was removed. Its draft can no longer be saved.");
         } else if (state.draft_scope_lost) {
             append("The account source could not be verified. Reopen the account before saving.");
         } else if (state.review_required) {
@@ -3538,7 +3971,7 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
     if (const auto summary = roster_summary(state, roster); !summary.empty()) {
         append(summary + '.');
     }
-    if (roster && roster->sequence && state.binding_error.empty()) {
+    if (roster && roster->has_visible_baseline() && state.binding_error.empty()) {
         append(std::format("Sorted by {} {}.", column_label(state.sort_column),
                            state.sort_descending ? "descending" : "ascending"));
     }
@@ -3550,7 +3983,7 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
         append(std::format("Selected account {}.", state.selection));
     }
     append(empty_description(state, rows));
-    if (list_stale(roster) && roster->sequence && state.binding_error.empty()) {
+    if (list_stale(roster) && roster->has_visible_baseline() && state.binding_error.empty()) {
         append("Showing stale accounts.");
     }
     if (state.source == Source::live) {
@@ -3574,8 +4007,8 @@ void abandon_config_users(ConfigUsersState& state, PreviewSession& session)
     session.abandon(state.detail_request);
     session.abandon(state.mutation_request);
     session.abandon(state.status_request);
-    session.abandon(state.stats_options.request);
-    state.stats_options = {};
+    clear_node_options(state, session);
+    clear_user_share(state.share_account, session);
     clear_config_user_stats_link(state, session);
     clear_secrets(state);
     state.edit_token.clear();

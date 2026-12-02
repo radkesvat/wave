@@ -282,9 +282,10 @@ test('persists draft edits, reviews and confirms the shared restart, and offers 
             assertRequest(retry.request, saveRequest);
             const edited = descriptor(saved(changed, 'edited-draft'));
             retry.reply({ result: edited });
-            await status(first, /Draft version.*Draft saved/);
+            await status(first, /Draft version.*Review and apply\..*Draft saved/);
             await clickDraftControl(first, 242);
             await status(first, /Running version.*Draft available/);
+            assert.doesNotMatch(await first.locator('#canvas').getAttribute('aria-label'), /Review and apply\./);
             assert.equal(preview.actions.length, 4);
 
             const [menuTop, menuBottom] = await graphToolbar(first, 600, 120, 225);
@@ -405,9 +406,12 @@ test('switches graph versions and discards a draft only after confirmation', asy
     const selectVersion = async draftSelected => {
         await clickDraftControl(page, draftSelected ? 312 : 242);
         await settleCanvas(page);
-        const description = draftSelected ? /2 nodes\. Draft version.*Discard draft/
+        const description = draftSelected ? /2 nodes\. Draft version.*Review and apply\..*Discard draft/
             : /1 node\. Running version.*Discard draft/;
         await status(page, description);
+        if (!draftSelected) {
+            assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Review and apply\./);
+        }
     };
     try {
         await page.goto(workspace.url);
@@ -422,7 +426,7 @@ test('switches graph versions and discards a draft only after confirmation', asy
         await status(page, /2 nodes\. Draft version.*Discard draft/);
         await selectVersion(false);
 
-        await openDiscard(551);
+        await openDiscard(405);
         await click(page, 694, (await dialogFrame(page)).bottom - 25);
         await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
         await status(page, /1 node\. Running version.*Draft available/);

@@ -117,13 +117,17 @@ function setupWorkspace() {
                 actions.push({ request, raw, reply });
                 events.emit('action');
             });
-            await gate;
             previewSocket = socket;
+            events.emit('workspace-socket');
+            await gate;
             sendSnapshot = send;
             send({ users_roster: usersRoster, ...(schematic === null ? {} : { schematic }) });
             connected.resolve();
         });
         return {
+            async waitForWorkspaceSocket() {
+                if (!previewSocket) await once(events, 'workspace-socket', { signal: AbortSignal.timeout(timeout) });
+            },
             async sendBinary(payload) {
                 await connected.promise;
                 previewSocket.send(payload);

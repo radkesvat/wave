@@ -1,7 +1,7 @@
 #include "core_config_files.h"
 
 #include "core_config_name.h"
-#include "user_stats_config.h"
+#include "user_panel_config.h"
 
 #include <openssl/sha.h>
 
@@ -201,7 +201,7 @@ std::string core_config_syntax_error(std::string_view name, const CoreConfigDocu
 std::string core_runtime_config(const CoreConfigDocument& document)
 {
     auto runtime = document.config;
-    return strip_user_stats_settings(runtime) ? runtime.dump() : document.contents;
+    return strip_managed_user_settings(runtime) ? runtime.dump() : document.contents;
 }
 
 std::string CoreConfigFiles::revision_of(std::string_view contents)

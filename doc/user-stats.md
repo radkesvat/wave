@@ -2,9 +2,10 @@
 
 Open **Configuration** and select the AuthenticationServer whose accounts you
 want to share. In the toolbar above its user list, choose **Options**. In the
-dialog, turn on **Enable per-user stats**, enter a **Path** and **Port**, and
-choose **Save**. The dialog stays open for further edits. Save and copy results
-appear in **Logs** under **Panel**. Press Escape to close the dialog.
+drawer, turn on **Enable per-user stats**, enter a **Path** and **Port**, and
+choose **Save stats options**. The drawer stays open for further edits. Save and copy
+results appear in **Logs** under **Panel**. Select **Close** or click outside the drawer
+to dismiss it.
 Wave suggests the panel’s current listening port, including when the operating
 system assigned it.
 The saved port stays with the node if the panel moves. Apply or discard a
@@ -40,9 +41,8 @@ belongs to the node. Shared or aliased databases can make stats unavailable.
 For legacy accounts with a creation time assigned in memory, let WaterWall
 save the database before sharing a bookmark that needs to survive a core restart.
 
-To copy the link manually from the roster, choose **Reveal stats URL** in
-the row's **Options**. The browser's Copy command also works on the link
-in **Others**. The private URL stays out of the logs.
+To copy the link manually, select it in **Others** and use the browser's Copy
+command. The private URL stays out of the logs.
 
 Give each link only to its intended recipient. A user can open it in a fresh
 browser, reload it, and bookmark it. The URL fragment holds the token and is
@@ -54,8 +54,10 @@ link after a panel restart or a WaterWall password change.
 
 User Stats shows cumulative upload and download charged bytes, configured
 traffic limits, the account's enabled setting, and whether the counters came
-from the live core or saved database. Disabled accounts can still open their
-stats while the node's options are enabled. Charged bytes include any
+from the live core or saved database. Traffic and quota values use decimal
+units. One MB is 1,000,000 bytes, and one GB is 1,000 MB. The value tooltip
+shows the exact byte count. Disabled accounts can still open their stats while
+the node's options are enabled. Charged bytes include any
 WaterWall charge multipliers, and producer reports may arrive after traffic
 occurs. A saved snapshot may predate the latest accepted usage. A reported zero
 counter is shown as zero, a zero traffic limit is unlimited, and missing fields

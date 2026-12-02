@@ -99,12 +99,21 @@
 
       #settings-tabs button:focus-visible { outline: 2px solid var(--settings-tab-focus); }
 
-      #node-stats-controls > :not(dialog) {
+      #node-stats-controls {
+        position: absolute;
+        inset: 0;
+        /* Bound the layout boxes of native controls as their canvas widgets slide. */
+        overflow: clip;
+        pointer-events: none;
+      }
+
+      #node-stats-controls > * {
         position: absolute;
         box-sizing: border-box;
         margin: 0;
         font: inherit;
         color: inherit;
+        pointer-events: auto;
       }
       #node-stats-controls > button {
         appearance: none;
@@ -112,7 +121,9 @@
         border: 0;
         color: transparent;
         cursor: pointer;
+        overflow: hidden;
       }
+      #node-stats-controls > button:disabled { pointer-events: none; }
       #node-stats-controls > input, #node-stats-form input:not([type="checkbox"]) {
         background: var(--settings-tab-canvas);
         border: 1px solid var(--control-border);
@@ -145,29 +156,26 @@
         color: inherit;
         z-index: 1;
       }
-      #node-stats-dialog {
+      #node-stats-drawer { overflow: clip; }
+      #node-stats-form {
+        position: absolute;
         box-sizing: border-box;
-        width: min(25rem, calc(100% - 1.5rem));
-        max-height: calc(100dvh - 1.5rem);
-        margin: auto;
-        padding: 1rem;
+        padding: .5rem;
         border: 1px solid var(--control-border);
-        border-radius: .5rem;
+        border-radius: .3rem;
         background: var(--settings-tab-canvas);
         color: inherit;
         font: inherit;
-        overflow: auto;
       }
-      #node-stats-dialog::backdrop { background: rgb(0 0 0 / 50%); }
-      #node-stats-title { margin: 0 0 .85rem; font-size: 1.15em; overflow-wrap: anywhere; }
-      #node-stats-form fieldset { display: grid; gap: .65rem; margin: 0 0 .65rem; border: 0; padding: 0; }
-      #node-stats-form legend { margin-bottom: .75rem; font-weight: bold; }
+      #node-stats-form h2 { margin: 0 0 .4rem; font-size: 1em; }
+      #node-stats-form fieldset { min-width: 0; margin: 0 0 .4rem; border: 0; padding: 0; }
+      #node-stats-form fieldset > div { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); gap: .4rem; }
       #node-stats-form input:not([type="checkbox"]) {
-        display: block; box-sizing: border-box; width: min(100%, 20rem); min-height: 2rem;
+        display: block; box-sizing: border-box; width: 100%; min-height: 1.85rem;
         font: inherit; color: inherit;
       }
       #node-stats-form button {
-        min-height: 2rem; border: 1px solid var(--control-border); border-radius: .25rem;
+        min-height: 1.85rem; border: 1px solid var(--control-border); border-radius: .25rem;
         background: var(--button-face); color: inherit; font: inherit;
       }
       #node-stats-form :disabled { opacity: .65; }
@@ -359,21 +367,21 @@
       <div id="startup" class="startup-message" role="status" hidden>Loading Wave…</div>
       <noscript><div class="startup-message">Wave requires JavaScript and WebGL 2.</div></noscript>
       <div id="node-stats-controls" role="group" aria-label="AuthenticationServer stats">
-        <dialog id="node-stats-dialog" aria-labelledby="node-stats-title">
-          <h2 id="node-stats-title"></h2>
+        <div id="node-stats-drawer" hidden>
           <form id="node-stats-form" aria-label="Per-user stats options">
+            <h2>Per-user stats</h2>
             <fieldset>
-              <legend>Per-user stats</legend>
               <label><input name="enabled" type="checkbox"> Enable per-user stats</label>
-              <label>Path <input name="path" type="text" placeholder="/staff" maxlength="129"
-                        autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-              <label>Port <input name="port" type="text" inputmode="numeric" autocomplete="off"></label>
+              <div>
+                <label>Path <input name="path" type="text" placeholder="/staff" maxlength="129"
+                          autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                <label>Port <input name="port" type="text" inputmode="numeric" autocomplete="off"></label>
+              </div>
             </fieldset>
-            <button type="submit">Save</button>
+            <button type="submit">Save stats options</button>
             <button type="button" name="retry" hidden>Retry</button>
-            <button type="button" name="cancel">Cancel</button>
           </form>
-        </dialog>
+        </div>
       </div>
       <canvas id="canvas" role="img" aria-label="Wave" tabindex="0"></canvas>
       <textarea id="wave-text-input" aria-label="Wave text input" tabindex="-1" autocomplete="off"
@@ -732,7 +740,7 @@
               !Module['_wave_scroll_window_at'](event.clientX - bounds.left, event.clientY - bounds.top);
         }
 
-        canvas.addEventListener("wheel", event => {
+        function scrollCanvas(event) {
           if (event.ctrlKey) return;
           const step = event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? 1 : 75;
           const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX);
@@ -755,7 +763,10 @@
           scrollPanel(event, -(horizontal ? event.deltaY : event.deltaX) / step,
                       horizontal ? 0 : -event.deltaY / step);
           event.preventDefault();
-        }, { passive: false });
+        }
+
+        canvas.addEventListener("wheel", scrollCanvas, { passive: false });
+        document.getElementById("node-stats-drawer").addEventListener("wheel", scrollCanvas, { passive: false });
 
         canvas.addEventListener("contextmenu", event => event.preventDefault());
         canvas.addEventListener("pointerdown", event => {
@@ -1038,13 +1049,31 @@
 
         const clipboardCopies = new Map();
         let nextClipboardCopy = 0;
-        function requestClipboardCopy(text) {
+        function trackClipboardCopy(copy) {
           const id = ++nextClipboardCopy;
           clipboardCopies.set(id, 0);
-          copyText(text, () => clipboardCopies.has(id)).then(ok => {
+          copy(() => clipboardCopies.has(id)).then(ok => {
             if (clipboardCopies.has(id)) clipboardCopies.set(id, ok ? 1 : -1);
           });
           return id;
+        }
+
+        function requestClipboardCopy(text) {
+          return trackClipboardCopy(active => copyText(text, active));
+        }
+
+        function requestClipboardPictureCopy(picture) {
+          if (!navigator.clipboard?.write || typeof ClipboardItem !== "function") return 0;
+          return trackClipboardCopy(async () => {
+            try {
+              // Start the write in the click handler while the PNG encodes.
+              const png = new Promise(resolve => picture.toBlob(resolve, "image/png"));
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+              return true;
+            } catch {
+              return false;
+            }
+          });
         }
 
         function clipboardCopyResult(id, cancel) {
@@ -1398,7 +1427,7 @@
           canvas, showPanel, updateDescription, registerHeaderControls, registerPanelPage, updateNavigation,
           updateConfigLinks, updateConfigTabs, updateSettingsTabs,
           panelFocus, setTextInput, updateKeyboardState, contentViewport, installTextInput, copyText,
-          nodeStats, requestClipboardCopy, clipboardCopyResult,
+          nodeStats, requestClipboardCopy, requestClipboardPictureCopy, clipboardCopyResult,
           applyAppearance, updateConsole,
           openConfigJsonEditor, positionConfigJsonEditor, configJsonEditorText, closeConfigJsonEditor,
           startBackupRequest, chooseWorkspaceBackup, backupRequestPending, takeWorkspaceBackupReply,

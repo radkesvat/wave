@@ -289,6 +289,7 @@ void render_about(AboutViewState& state, PreviewSession& session, std::string_vi
     ImGui::TextLinkOpenURL("utf8proc (MIT and Unicode data notices)", "/licenses/utf8proc.txt");
     ImGui::TextLinkOpenURL("Brotli (MIT)", "/licenses/brotli.txt");
     ImGui::TextLinkOpenURL("ImPlot (MIT)", "/licenses/implot.txt");
+    ImGui::TextLinkOpenURL("Project Nayuki QR Code generator (MIT)", "/licenses/qrcodegen.txt");
     ImGui::TextLinkOpenURL("xterm.js (MIT)", "/licenses/xterm.txt");
     ImGui::TextLinkOpenURL("xterm.js Fit addon (MIT)", "/licenses/xterm-addon-fit.txt");
     ImGui::TextLinkOpenURL("vanilla-jsoneditor (ISC)", "/licenses/vanilla-jsoneditor.txt");

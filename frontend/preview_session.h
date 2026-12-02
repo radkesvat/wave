@@ -74,7 +74,8 @@ class PreviewSession {
     {
         return subscription && subscription == last_lost_roster_identity_;
     }
-    std::optional<std::uint64_t> subscribe_users_roster(nlohmann::json target, bool replace = false);
+    std::optional<std::uint64_t> subscribe_users_roster(nlohmann::json target,
+                                                        std::optional<std::uint64_t> previous, bool replace);
     void unsubscribe_users_roster(std::optional<std::uint64_t>& subscription);
     void refresh_users_roster(std::optional<std::uint64_t> subscription, bool resync = false);
     void set_document_visible(bool visible);

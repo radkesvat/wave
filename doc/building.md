@@ -99,7 +99,9 @@ Choose **Menu → Theme** to switch between **Default**, **Light**, **Classic**,
 **Dark**, and **Darker**. The choice applies to the workspace, charts, node
 graph, scrollbars, terminal, and both sign-in forms. Wave saves the preset
 automatically as `theme` in `wave-db.json`. New visits to sign-in load that
-preset, and open workspaces receive updates automatically.
+preset, and open workspaces receive updates automatically. The loading screen
+stays up while Wave loads the sign-in options or the initial workspace settings.
+If the workspace connection fails, Wave shows the error and a **Reconnect** button.
 **High contrast** strengthens boundaries, secondary text, and keyboard focus
 for the current page with any theme.
 
@@ -671,16 +673,17 @@ to **Running**. Wait for **Draft saved** before refreshing or closing the
 browser. Reopening the configuration opens its saved **Draft**, including from
 another session.
 
-From either version, select **Discard draft** next to **Review and apply** and
-confirm to delete the draft and return to the running graph. WaterWall
-continues serving live traffic while you edit, leave, or discard a draft.
+From either version, select **Discard draft** and confirm to delete the draft
+and return to the running graph. WaterWall continues serving live traffic
+while you edit, leave, or discard a draft.
 
-Select **Review and apply** to compare the two versions. Review the changes to
-nodes, connections, and settings. Expand the collapsed layout section to see
-canvas changes. Wave lists all configs that will be interrupted by the shared
-WaterWall restart. It checks the saved draft's graph references, the
-executable, the saved files for the active configs, and known file dependencies.
-WaterWall checks additional node settings and chain compatibility at startup.
+In **Draft**, select **Review and apply** to compare the two versions. Review
+the changes to nodes, connections, and settings. Expand the collapsed layout
+section to see canvas changes. Wave lists all configs that will be interrupted
+by the shared WaterWall restart. It checks the saved draft's graph references,
+the executable, the saved files for the active configs, and known file
+dependencies. WaterWall checks additional node settings and chain compatibility
+at startup.
 
 Select **Apply and restart** when you can interrupt the named configs. Wave
 rechecks the plan, stops the shared process, and starts it with the draft in
@@ -792,8 +795,10 @@ inactive or the API is unavailable, the tab shows the reason and disk access
 resumes after WaterWall stops.
 
 During a refresh or account request, the spinner appears at the right end of
-the summary above the Users table. The rows stay in place. Successful account
-changes appear in **Logs**.
+the summary above the Users table. The rows stay in place. Returning to the
+browser tab also keeps the last complete rows visible until the refresh finishes.
+The row actions become available again when Wave verifies the refreshed list.
+Successful account changes appear in **Logs**.
 
 **Search** finds an exact decimal ID or a case-insensitive substring of the
 displayed name. Surrounding whitespace is ignored, and spaces inside names
@@ -808,8 +813,8 @@ directly. A `get-user` grant is enough to view it. Save or cancel pending
 account edits before using **Change password** when that action is granted.
 Add `list-users` to enable browsing and name search.
 
-Open **Options** in the AuthenticationServer user toolbar. In the dialog,
-enable per-user stats and select a path and port. Save keeps the dialog open
+Open **Options** in the AuthenticationServer user toolbar. In the drawer,
+enable per-user stats and select a path and port. **Save stats options** keeps the drawer open
 and applies to existing and future accounts. To share a private bookmark,
 choose **Options → Copy stats URL** on the account’s row or open **Others** in
 the account drawer to see and copy the link. Save and copy results appear in
@@ -818,11 +823,27 @@ Both use the panel's active TLS settings. Plain HTTP requires a direct connectio
 bound numeric loopback address. After upgrading from the old User Stats tab,
 enable each previously configured node and share its new URLs. [Per-user stats](user-stats.md)
 
+Under **QR code syntax**, enter the link template for that node. For example,
+`vless://{password}@{domain}:{port}/x=231,y={variable 1}` uses the selected
+account's password and three custom variables. Add each custom variable by name
+and value, then select **Save QR syntax**. The built-in variables are `{password}`,
+`{name}`, and `{id}`. Names are case-sensitive and can contain internal spaces.
+Values and literal text are copied as entered. Use `\{`, `\}`, `\:`, and
+`\\` for literal braces, a colon, or a backslash. An empty syntax disables sharing.
+
+Open **Options → Share** on an account row to scan the QR code, download it as a
+PNG, or copy the picture to the clipboard. Select the generated link in the
+read-only field or use **Copy link**.
+Wave generates the code in the browser after reading the selected account.
+A template with `{password}` requires saved
+database access while WaterWall is stopped. With live account lookup permission,
+templates that omit `{password}` also work while WaterWall is running.
+
 **Traffic usage** shows total charged upload and download combined in decimal
 units, where 1 MB is 1,000,000 bytes and 1 GB is 1,000 MB. It can be sorted
 locally, including for large imported accounts. A missing counter makes the
 total unavailable. To clear one user's usage, stop WaterWall, open
-**Options → Reset traffic** on that user's row, and confirm. Wave sets both
+**Options → Reset traffic** on that user's row, and select **Yes**. Wave sets both
 charged counters to zero. The account keeps its configured quota and expiry.
 WaterWall 1.6.0 has no live API operation for this reset.
 
@@ -862,8 +883,9 @@ recorded times and usage. Related inputs and controls share a row when space
 allows and stack on narrower drawers.
 
 **Add user** starts with a randomly generated, ten-character password made
-of uppercase and lowercase letters and digits. Select the circular arrow
-beside a password field to replace its current value. In a saved account row,
+of uppercase and lowercase letters and digits. The first circular arrow
+generates another ten-character password. The colored circular arrow generates
+a random UUID v4 in the same password field. In a saved account row,
 choose **Options → Edit** to load the account and its saved password from the
 verified offline database. Passwords are visible by default. Select **Hide**
 to mask the field and **Show** to reveal it again. Wave generates passwords
@@ -928,8 +950,8 @@ have one IPv4 or IPv6 CIDR.
 | Edit account fields or toggle Enable | Available | `get-user` and `update-user` |
 | Change password | Available in the account editor | Separate **Change password** action with `get-user` and `change-user-password` |
 | View saved password | Shown when the account editor opens | — |
-| Reset traffic usage | Available with confirmation | — |
-| Delete an account | Choose **Options → Delete** and confirm | — |
+| Reset traffic usage | Choose **Options → Reset traffic** and select **Yes** | — |
+| Delete an account | Choose **Options → Delete** and select **Yes** | — |
 
 A successful live write updates the running core. WaterWall saves changes to
 disk on its normal save cycle and can keep recovery backups in the same folder.
@@ -1111,6 +1133,8 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `user_stats_get_options` | `config_id` and AuthenticationServer `node` name. Returns saved form values, transport eligibility, any route error, and an opaque `options` revision. |
 | `user_stats_set_options` | `config_id`, `node`, the last `options` revision as `previous_options`, and selected `enabled`, `base_path`, and integer `port`. On success, returns the current values and revision in the same format as `user_stats_get_options`. The outcome is recorded in the panel log. |
 | `user_stats_copy_url` | `config_id`, `node`, and canonical decimal string `user_id`. Returns the private `url` in the requesting session's action reply. |
+| `user_share_get_options` | `config_id` and AuthenticationServer `node` name. Returns `template` with `syntax` and a list of custom `variables` containing `name` and `value`, an opaque `options` revision, and `editable` with a `reason` if read-only. |
+| `user_share_set_options` | `config_id`, `node`, the last `options` revision as `previous_options`, and the edited `template`. Returns the saved template and new revision. |
 
 Config snapshots report `has_draft` when a persistent draft exists. During
 apply and recovery, `server.core.draft_apply` reports the draft's config

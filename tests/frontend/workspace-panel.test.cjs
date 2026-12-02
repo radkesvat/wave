@@ -135,13 +135,28 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
     const page = await workspace.browser.newPage({ viewport: desktop });
     const data = fixture();
     delete data.server.version;
+    data.settings.theme = 'light';
     const firstSnapshot = Promise.withResolvers();
     const preview = await mockPreview(page, data, firstSnapshot.promise);
     try {
         assert.equal((await page.goto(workspace.url)).status(), 200);
-        await status(page, /Wave Server Status.*Loading panel data/);
+        await preview.waitForWorkspaceSocket();
+        await settleCanvas(page);
+        assert.equal(await page.locator('#startup').isVisible(), true, 'The loader stays visible while the theme is pending.');
+        assert.equal(await page.locator('#canvas').isVisible(), false, 'The canvas stays hidden until the theme arrives.');
+        assert.equal(await page.locator('#panel-controls').isVisible(), false);
+
+        await page.evaluate(() => {
+            const observer = new MutationObserver(() => {
+                window.firstWorkspaceTheme = document.querySelector('meta[name="theme-color"]').content.toLowerCase();
+                observer.disconnect();
+            });
+            observer.observe(document.getElementById('canvas'), { attributeFilter: ['data-ready'] });
+        });
         firstSnapshot.resolve();
         await waitForServerStatus(page);
+        assert.equal(await page.evaluate(() => window.firstWorkspaceTheme), '#f0f2f7');
+        assert.equal(await page.locator('#startup').isVisible(), false);
 
         await openView(page, 'Server Status');
         await status(page, /CPU 25\.0%\. Memory 4\.0 \/ 16\.0 GiB.*Upload 2\.0 MiB\/s\. Download 6\.0 MiB\/s/);

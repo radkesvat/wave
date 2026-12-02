@@ -8,10 +8,12 @@ const drawerDesktop = { viewport: coreDesktop, reducedMotion: 'reduce' };
 const drawerInputX = 880;
 const management = ['status', 'list-users', 'get-user', 'create-user', 'update-user', 'change-user-password'];
 const appliedMessage = 'Applied to the running core. WaterWall saves it on its normal schedule.';
+const rowOptionHeight = 23;
+const detailOptionOffset = 18 + rowOptionHeight + 6; // Share and its divider precede Account details.
 
 async function options(page, y = 226, item = 0) {
     await click(page, rosterColumnX.options, y);
-    await click(page, rosterColumnX.options + 40, y + 18 + 23 * item);
+    await click(page, rosterColumnX.options + 40, y + detailOptionOffset + rowOptionHeight * item);
 }
 
 async function drawerInputRows(page) {
@@ -492,9 +494,11 @@ test('regenerates a password for a looked-up account with only the detail and pa
         await click(page, 973, await drawerActionY(page));
         await status(page, /Change password\./);
         await replaceText(page, 300, 245, 'fixture-password-only');
+        await click(page, 1210, 245);
+        assert.match(await readUserField(page, 300, 245), /^[A-Za-z0-9]{10}$/);
         await click(page, 1245, 245);
         const password = await readUserField(page, 300, 245);
-        assert.match(password, /^[A-Za-z0-9]{10}$/);
+        assert.match(password, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
         assert.equal(actions.length, 2, 'Regenerating a live password requires no request.');
         await click(page, 266, 272);
         const write = await next('change_live_config_user_password');
@@ -602,7 +606,7 @@ test('keeps account options bound to a reordered row and prevents saving a remov
         await status(page, new RegExp(`Selected account ${user.id} is enabled`));
         await delta([{ ...user, stats: { traffic: { up: '300', down: '700' } } }], { total: 2 });
         await status(page, new RegExp(`Selected account ${user.id} is enabled\\..*Traffic usage 1\\.0 kB`));
-        await click(page, rosterColumnX.options + 40, 244);
+        await click(page, rosterColumnX.options + 40, 226 + detailOptionOffset);
         const details = await next('get_live_config_user', { ...run, user_id: user.id });
         details.reply({ result: { user, if_match: '59'.repeat(24) } });
         await status(page, /Edit user\. Account section\./);

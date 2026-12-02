@@ -17,6 +17,13 @@ function settleCanvas(page) {
     return page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+async function assertStartupScreen(page) {
+    await page.locator('#startup').waitFor({ timeout });
+    await settleCanvas(page);
+    assert.equal(await page.locator('#startup').isVisible(), true);
+    assert.equal(await page.locator('#canvas').isVisible(), false);
+}
+
 async function matchingPixels(page, clip, color) {
     const image = await page.screenshot({ clip, scale: 'css' });
     return page.evaluate(async ({ content, color }) => {
@@ -389,13 +396,15 @@ test('uses the phone workspace over HTTP while both sockets are unavailable and 
         await settleCanvas(phone);
     }
     const signIn = phone.waitForResponse('**/api/auth/sign-in', { timeout });
+    const identityRequest = phone.waitForRequest(sessionEndpoint, { timeout });
     await phone.locator('#wave-keyboard').getByRole('button', { name: 'Return', exact: true }).tap({ timeout });
     assert.equal((await signIn).status(), 204);
 
     const initialWorkspace = workspaceRead();
     let identity;
     try {
-        await waitForStatus(phone, 'Checking the session…');
+        await identityRequest;
+        await assertStartupScreen(phone);
         identity = phone.waitForResponse(sessionEndpoint, { timeout });
     } finally {
         heldSession.release();
@@ -613,7 +622,8 @@ test('sets a panel base path, authenticates an administrator and closes the term
     }
     assert.equal((await acceptedSignIn).status(), 204);
     try {
-        await waitForStatus(page, 'Checking the session…');
+        await page.waitForURL(fixture.origin + base + '/', { timeout });
+        await assertStartupScreen(page);
     } finally {
         sessionGate.resolve();
     }
@@ -706,7 +716,16 @@ test('uses the saved panel theme for sign-in in a fresh browser context', async 
     assert.equal(reply.data.settings.theme, 'light');
 
     const visitor = await browser.newPage({ viewport });
-    await visitor.goto(panel);
+    const optionsEndpoint = panel + 'api/auth/sign-in';
+    const heldOptions = await holdFirstAuthRequest(visitor, optionsEndpoint);
+    try {
+        const options = visitor.waitForRequest(optionsEndpoint, { timeout });
+        await visitor.goto(panel);
+        await options;
+        await assertStartupScreen(visitor);
+    } finally {
+        heldOptions.release();
+    }
     await waitForStatus(visitor, /^Sign in to Wave\. Pattern sign-in\./);
     await waitForTheme(visitor, 'f0f2f7');
     const borderColor = [104, 113, 137];

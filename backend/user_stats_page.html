@@ -176,7 +176,8 @@
     const stats = element("stats");
     const source = element("source");
     const refresh = element("refresh");
-    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    const units = ["B", "kB", "MB", "GB", "TB", "PB", "EB"];
+    const bytesPerUnit = 1000n;
     let token = "";
     let activeRequest;
 
@@ -194,8 +195,8 @@
       }
       let scale = 1n;
       let unit = 0;
-      while (unit + 1 < units.length && amount >= 1024n * scale) {
-        scale *= 1024n;
+      while (unit + 1 < units.length && amount >= bytesPerUnit * scale) {
+        scale *= bytesPerUnit;
         unit++;
       }
       const tenths = (amount * 10n + scale / 2n) / scale;

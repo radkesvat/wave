@@ -1,24 +1,21 @@
-// The node form and revealed URL use native inputs so browser editing, selection
+// The node form and link fields use native inputs so browser editing, selection
 // and assistive technology continue to work alongside the canvas roster.
 function createNodeStatsControls(group, canvas) {
   const elements = new Map();
   const drawn = new Set();
-  const dialog = group.querySelector("dialog");
-  const title = dialog.querySelector("h2");
-  const form = dialog.querySelector("form");
+  const drawer = group.querySelector("#node-stats-drawer");
+  const form = drawer.querySelector("form");
   const fields = form.querySelector("fieldset");
   const save = form.querySelector('[type="submit"]');
-  const { enabled, path, port, retry, cancel } = form.elements;
+  const { enabled, path, port, retry } = form.elements;
   let formDrawn = false;
   let formScope;
   let formLoaded = false;
+  let dismissible = false;
   let changed = false;
   let action = "";
   let moveFocus;
   let submitFocus;
-  function showText(element, text) {
-    if (element.textContent !== text) element.textContent = text;
-  }
   function position(element, left, top, width, height, clipLeft, clipTop, clipRight, clipBottom) {
     const style = element.style;
     if (element.className === "account-copy") {
@@ -53,12 +50,14 @@ function createNodeStatsControls(group, canvas) {
     }
   });
   retry.addEventListener("click", () => { action = "retry"; });
-  cancel.addEventListener("click", () => { action = "cancel"; });
-  dialog.addEventListener("cancel", event => {
-    event.preventDefault();
-    if (!cancel.disabled) action = "cancel";
+  form.addEventListener("keydown", event => {
+    if (event.key === "Escape" && dismissible) {
+      event.preventDefault();
+      action = "cancel";
+    }
   });
-  function options(scope, node, loaded, pending, saving, ready, transport, on, base, number) {
+  function options(scope, node, loaded, pending, saving, ready, transport, on, base, number,
+                   left, top, width, clipLeft, clipTop, clipRight, clipBottom) {
     formDrawn = true;
     if (scope !== formScope) {
       formScope = scope;
@@ -66,7 +65,6 @@ function createNodeStatsControls(group, canvas) {
       changed = false;
       action = "";
       submitFocus = undefined;
-      showText(title, "Options for " + node);
       form.setAttribute("aria-label", "Per-user stats options for " + node);
     }
     if (!changed) {
@@ -78,19 +76,34 @@ function createNodeStatsControls(group, canvas) {
     fields.disabled = pending;
     save.disabled = pending || !ready || (enabled.checked && !transport);
     retry.hidden = loaded || pending;
-    cancel.disabled = saving;
+    dismissible = !saving;
     form.setAttribute("aria-busy", String(pending));
-    if (loaded && !formLoaded) moveFocus = enabled;
     if (submitFocus && !pending && !action) {
       moveFocus = submitFocus;
       submitFocus = undefined;
     }
-    formLoaded = loaded;
-    if (!action && !changed) return null;
-    const event = { action, enabled: enabled.checked, path: path.value, port: port.value };
+    drawer.hidden = false;
+    form.style.width = width + "px";
+    const height = form.getBoundingClientRect().height;
+    const x = Math.max(left, clipLeft);
+    const y = Math.max(top, clipTop);
+    const visibleWidth = Math.min(left + width, clipRight) - x;
+    const visibleHeight = Math.min(top + height, clipBottom) - y;
+    drawer.hidden = visibleWidth <= 0 || visibleHeight <= 0;
+    if (!drawer.hidden) {
+      if (loaded && !formLoaded && document.activeElement === canvas &&
+          visibleWidth >= width - 1) moveFocus = enabled;
+      formLoaded = formLoaded || (loaded && visibleWidth >= width - 1);
+      Object.assign(drawer.style, { left: x + "px", top: y + "px",
+        width: visibleWidth + "px", height: visibleHeight + "px" });
+      form.style.left = (left - x) + "px";
+      form.style.top = (top - y) + "px";
+    }
+    if (!action && !changed) return { height, input: null };
+    const input = JSON.stringify({ action, enabled: enabled.checked, path: path.value, port: port.value });
     changed = false;
     action = "";
-    return JSON.stringify(event);
+    return { height, input };
   }
   function finish(covered) {
     const hidden = covered || document.hidden;
@@ -101,12 +114,12 @@ function createNodeStatsControls(group, canvas) {
         elements.delete(id);
       } else input.hidden = hidden;
     }
-    if (formDrawn && !hidden && !dialog.open) dialog.showModal();
-    if ((!formDrawn || hidden) && dialog.open) dialog.close();
+    group.querySelector('button[aria-label="Node options"]')
+      ?.setAttribute("aria-expanded", String(formDrawn && !hidden));
+    if (!formDrawn || hidden) drawer.hidden = true;
     if (!formDrawn) formScope = undefined;
     if (moveFocus && !hidden && moveFocus.isConnected && !moveFocus.closest("[hidden]")) {
       moveFocus.focus({ preventScroll: true });
-      if (moveFocus.readOnly) moveFocus.select();
     }
     moveFocus = undefined;
     formDrawn = false;
@@ -118,7 +131,7 @@ function createNodeStatsControls(group, canvas) {
       finish(true);
     }
   });
-  function show(id, kind, label, value, disabled, autofocus, ...bounds) {
+  function show(id, kind, label, value, disabled, ...bounds) {
     drawn.add(id);
     let input = elements.get(id);
     if (!input) {
@@ -127,16 +140,21 @@ function createNodeStatsControls(group, canvas) {
         input.type = "text";
         input.autocomplete = "off";
         input.readOnly = true;
-        if (autofocus) moveFocus = input;
       } else {
         input.type = "button";
         input.textContent = label;
         if (kind === "open") {
-          input.setAttribute("aria-haspopup", "dialog");
-          input.setAttribute("aria-controls", dialog.id);
+          input.setAttribute("aria-controls", drawer.id);
         }
-        if (kind === "copy" || kind === "reveal") input.className = "account-copy";
-        input.addEventListener("click", () => { input.activated = true; });
+        if (kind === "copy") input.className = "account-copy";
+        input.addEventListener("click", () => {
+          if (kind === "copy-picture") {
+            Module['_wave_copy_user_share_picture']();
+            return;
+          }
+          input.activated = true;
+          if (kind === "open") canvas.focus({ preventScroll: true });
+        });
       }
       if (kind === "open") group.prepend(input);
       else group.append(input);

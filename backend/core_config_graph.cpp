@@ -3,7 +3,8 @@
 #include "core_config_json.h"
 #include "core_config_users.h"
 #include "schematic_rules.h"
-#include "user_stats_config.h"
+#include "user_panel_config.h"
+#include "user_share_template.h"
 #include "waterwall_node_links.h"
 #include "waterwall_users.h"
 
@@ -360,10 +361,10 @@ std::string configure_auth_databases(Json& config, const OfflineUsersBindings& p
     return {};
 }
 
-void preserve_user_stats_settings(Json& config, const Json& previous, std::string_view config_name,
-                                  const fs::path& executable_directory)
+void preserve_managed_user_settings(Json& config, const Json& previous, std::string_view config_name,
+                                    const fs::path& executable_directory)
 {
-    std::map<std::string, const Json*, std::less<>> settings_by_database;
+    std::map<std::string, const Json*, std::less<>> nodes_by_database;
     for (const auto& node : field(previous, "nodes")) {
         if (!uses_auth_database(node)) {
             continue;
@@ -372,26 +373,33 @@ void preserve_user_stats_settings(Json& config, const Json& previous, std::strin
         if (database.empty()) {
             continue;
         }
-        const auto& settings = user_stats_settings(node);
-        const Json* trusted = field(node, "type") == auth_server_type && valid_user_stats_settings(node)
-            ? &settings
-            : nullptr;
-        if (auto [existing, inserted] = settings_by_database.emplace(std::move(database), trusted); !inserted) {
+        const auto* trusted = field(node, "type") == auth_server_type ? &node : nullptr;
+        if (auto [existing, inserted] = nodes_by_database.emplace(std::move(database), trusted); !inserted) {
             // Ambiguous saved bindings cannot establish a trusted node identity.
             existing->second = nullptr;
         }
     }
-    if (settings_by_database.empty()) {
+    if (nodes_by_database.empty()) {
         return;
     }
     // The managed database follows the node through graph renames.
     for (auto& node : config.at("nodes")) {
-        if (field(node, "type") == auth_server_type) {
-            const auto database = auth_database_name(node, config_name, executable_directory);
-            if (const auto existing = settings_by_database.find(database);
-                existing != settings_by_database.end() && existing->second) {
-                node["panel-settings"][user_stats_key] = *existing->second;
-            }
+        if (field(node, "type") != auth_server_type) {
+            continue;
+        }
+        const auto database = auth_database_name(node, config_name, executable_directory);
+        const auto existing = nodes_by_database.find(database);
+        if (existing == nodes_by_database.end() || !existing->second) {
+            continue;
+        }
+        const auto& previous_node = *existing->second;
+        if (valid_user_stats_settings(previous_node)) {
+            node["panel-settings"][user_stats_key] = user_stats_settings(previous_node);
+        }
+        const auto& saved_share = user_share_settings(previous_node);
+        const auto share = read_user_share_template(saved_share);
+        if (share && validate_user_share_template(*share).empty()) {
+            node["panel-settings"][user_share_key] = saved_share;
         }
     }
 }

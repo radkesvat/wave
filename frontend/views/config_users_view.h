@@ -2,6 +2,8 @@
 
 #include "browser_ui.h"
 #include "preview_session.h"
+#include "user_share_qr.h"
+#include "user_share_template.h"
 
 #include <map>
 #include <optional>
@@ -14,7 +16,16 @@ namespace wave {
 
 struct ConfigUsersState {
     enum class Source { offline, live, blocked, transition };
-    enum class Editor { none, add, edit, remove, password, reset_traffic };
+    enum class Editor {
+        none,
+        add,
+        edit,
+        remove,
+        password,
+        reset_traffic,
+        options,
+        share
+    };
     enum class Section {
         account,
         others,
@@ -33,7 +44,6 @@ struct ConfigUsersState {
 
     enum class StatsUrlAction {
         copy,
-        reveal,
         display
     };
 
@@ -42,11 +52,35 @@ struct ConfigUsersState {
         nlohmann::json previous;
         std::string path;
         std::string port;
-        bool open = false;
         bool loaded = false;
         bool saving = false;
         bool enabled = false;
         bool transport_allowed = false;
+    };
+
+    struct ShareOptions {
+        std::optional<std::uint64_t> request;
+        UserShareTemplate draft;
+        UserShareTemplate saved;
+        std::string revision;
+        std::string error;
+        std::string read_only_reason;
+        bool editable = false;
+        bool saving = false;
+    };
+
+    struct ShareAccount {
+        std::optional<std::uint64_t> request;
+        std::string id;
+        std::string name;
+        UserShareTemplate settings;
+        std::string text;
+        std::string error;
+        std::string clipboard_status;
+        std::optional<UserShareQr> qr;
+        int clipboard = 0;
+        bool copying_picture = false;
+        bool loading_account = false;
     };
 
     struct StatsLink {
@@ -76,6 +110,8 @@ struct ConfigUsersState {
     nlohmann::json grants;
     StatsOptions stats_options;
     StatsLink stats_link;
+    ShareOptions share_options;
+    ShareAccount share_account;
     Editor editor = Editor::none;
     Section section = Section::account;
     Detail detail = Detail::open;
@@ -148,6 +184,7 @@ struct ConfigUsersState {
     bool reconcile_needed = false;
     bool mutation_context_changed = false;
     bool drawer_closing = false;
+    bool focus_options_after_close = false;
     std::size_t roster_generation = 0;
     std::size_t roster_commits = 0;
     double next_expiry_sort = 0;
@@ -169,9 +206,12 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const n
                        std::string_view core_state, bool active, bool legacy_live);
 void render_config_users(ConfigUsersState& state, PreviewSession& session, int config_id,
                          std::string_view node, bool narrow);
+void render_config_users_confirmation(ConfigUsersState* state, PreviewSession& session);
 void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session, float left,
                                 float content_width, bool narrow);
 void clear_config_user_stats_link(ConfigUsersState& state, PreviewSession& session);
+void clear_config_user_share(ConfigUsersState& state, PreviewSession& session);
+void copy_config_user_share_picture(ConfigUsersState& state);
 void hide_config_users(ConfigUsersState& state, PreviewSession& session);
 std::string describe_config_users(const ConfigUsersState& state, const PreviewSession& session);
 void abandon_config_users(ConfigUsersState& state, PreviewSession& session);
