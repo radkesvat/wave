@@ -67,10 +67,9 @@ For every included node, record the following in `nodes`.
   behavior. Check any settings that disable or change a port.
 - Constructor settings and inherited helpers. Capture required and optional
   keys, nested fields, accepted JSON forms, choices, aliases, ranges,
-  defaults, and UI labels and hints. Record required-but-generated settings
-  and default-dependent behavior in the relevant metadata. When the core
-  supplies a default, the form can describe it while keeping the override
-  absent until edited.
+  defaults, and UI labels and hints. Verify the behavior when each field is
+  omitted against the tagged constructors and helpers. Record required settings
+  that WaterWall generates in the relevant metadata.
 - Branches and references to other nodes, including collections of links,
   aliases, target-type restrictions, and conditions that make a link active.
   Check startup, chain, or link resolution code for constraints that appear
@@ -109,10 +108,25 @@ entry under its registered type name.
 ```
 
 Every node setting of kind `choice` needs a nonempty `choices` array of
-strings, including settings nested in `children`. The `object` and
-`object_list` kinds take nested `children`. Use `required`, `nullable`, and
-`aliases` to match how the constructor reads a value. Other kinds include
-`text`, `boolean`, `number`, `string_list`, `array`, `text_or_list`,
+strings, including settings nested in `children`.
+
+An optional field with selectable options must declare a typed JSON `default`
+whenever omitting the field selects a fixed option. Use `"default": false`
+for a Boolean and a string from `choices` for a `choice` or `port` field.
+Wave shows a `port` field's special values as buttons below the input.
+A mode like `"random"` can be a fixed default even when it produces a
+different value each time. Wave adds a muted `(default)` hint beside the
+matching option. Choosing it writes the value explicitly. Leaving the field
+unset keeps it out of config JSON.
+
+If omission inherits another setting, depends on runtime conditions, or
+leaves the field unspecified, describe that behavior in `hint`. Use the same
+rules for nested fields. Describe verified defaults that have no matching
+option in the field's hint.
+
+The `object` and `object_list` kinds take nested `children`. Use `required`,
+`nullable`, and `aliases` to match how the constructor reads a value. Other
+kinds include `text`, `boolean`, `number`, `string_list`, `array`, `text_or_list`,
 `integer_or_boolean`, `port`, `port_list`, `port_range`, `json`, and
 `node_target`. Use `node_target` and the matching entry in `links` for
 a graph-visible target. A `branch` carries traffic and a `reference` names
@@ -224,6 +238,9 @@ adapter or format change before that release can use it.
 2. Test in an isolated Wave deployment with the matching WaterWall binary.
    Check the node catalog and graph ports. Exercise required fields, alias
    normalization, edge values, branch links, and preserved imported configs.
+   Check that dropdowns and special value buttons mark the release's fixed
+   defaults, that choosing a marked option writes the value to Settings JSON,
+   and that clearing the field removes the override.
    Open the core settings, configure and start a minimal chain, check log
    sources, and exercise the offline and live user views if supported. Include
    examples and fixtures from the exact tag and keep any compatibility tests
@@ -249,7 +266,10 @@ with unchanged package descriptors can be picked up on backend startup or by
 switching away from and back to that release.
 
 The native Wave executable embeds the reviewed 1.6.0 schematic and seeds
-its cache from that copy on a fresh installation. To provision 1.6.0
+its cache from that copy on a fresh installation. For a cached schematic with
+the same release and source, Wave can also use its bundled dropdown defaults
+when the matching node and field omit them. Explicit cached defaults take
+precedence. To provision 1.6.0
 offline, put the executable with execute permission at
 `waterwall_bin/1.6.0/Waterwall`. For another release, provide its reviewed
 schematic and its executable together in `waterwall_bin/<version>/`.

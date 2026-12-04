@@ -140,6 +140,15 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
     const preview = await mockPreview(page, data, firstSnapshot.promise);
     try {
         assert.equal((await page.goto(workspace.url)).status(), 200);
+        const icon = page.locator('link[rel="icon"]');
+        assert.equal(await icon.getAttribute('type'), 'image/png');
+        const iconSize = await icon.evaluate(async link => {
+            const image = new Image();
+            image.src = link.href;
+            await image.decode();
+            return [image.naturalWidth, image.naturalHeight];
+        });
+        assert.deepEqual(iconSize, [32, 32]);
         await preview.waitForWorkspaceSocket();
         await settleCanvas(page);
         assert.equal(await page.locator('#startup').isVisible(), true, 'The loader stays visible while the theme is pending.');
@@ -371,13 +380,40 @@ test('views dated host metrics and inspects a raw range using local date inputs'
         const inspect = { from_ms: selected - 5 * 60 * 1000, to_ms: selected + 5 * 60 * 1000, buckets: 1200, raw: 1 };
         const raw = await historyCall(1, inspect);
         const halfSecond = selected + 500;
+        const spikeIndex = 318;
+        const rawPoints = [];
+        for (let index = 0; index < inspect.buckets; index++) {
+            const time = inspect.from_ms + index * 500;
+            // Keep the half-second reading isolated between two recording gaps.
+            if (time !== halfSecond && Math.abs(time - halfSecond) < 20_000) continue;
+            const value = index === spikeIndex ? 90 : index === spikeIndex + 1 ? 5 : 25;
+            rawPoints.push({
+                ...point(time, time, 1, true),
+                break_before: !rawPoints.length || time - rawPoints.at(-1).end_ms > 500,
+                cpu_percent: { min: value, max: value, avg: value, count: 1 },
+            });
+        }
         await raw.fulfill({ json: {
             from_ms: inspect.from_ms, to_ms: inspect.to_ms, resolution_ms: 500,
-            points: [point(halfSecond, halfSecond, 1, true)],
+            points: rawPoints,
         } });
         await status(page, /CPU\. Metrics range: Raw samples\..*Points show recorded samples\. Breaks show missing data/);
+        const rawGapX = timeX(halfSecond + 10_000, inspect);
+        await page.mouse.move(rawGapX, 165);
+        await status(page, /No samples were recorded here\./);
         await page.mouse.move(timeX(halfSecond, inspect), 165);
         await status(page, /Jan 03, 07:00:01\.5(?!\d).*CPU 25%\./);
+
+        await page.mouse.move(0, 0);
+        await settleCanvas(page);
+        const traceAt = x => verticalRuns(page, x, 115, 430, [243, 129, 74]);
+        const spikeX = timeX(inspect.from_ms + spikeIndex * 500, inspect);
+        const [baseline] = await traceAt(spikeX - 10);
+        assert.ok(baseline, 'Expected a visible baseline in the dense raw trace.');
+        const extrema = (await Promise.all([-2, -1, 0, 1, 2].map(offset => traceAt(spikeX + offset)))).flat();
+        assert.ok(extrema.some(([top]) => top < baseline[0] - 20), 'The raw trace retains the spike.');
+        assert.ok(extrema.some(([, bottom]) => bottom > baseline[1] + 10), 'The raw trace retains the trough.');
+        assert.deepEqual(await traceAt(rawGapX), [], 'The raw trace does not connect across the recording gap.');
 
         await chooseMetricsRange(page, 'CPU', 'Reset zoom');
         await status(page, /CPU\. Metrics range: Live\./);
@@ -1322,8 +1358,8 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
     const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
     const toolbarY = 613;
     const filters = [
-        ['panel', 'Panel', 307], ['core', 'Core', 378], ['dns', 'DNS', 444],
-        ['network', 'Network', 536], ['internal', 'Internal', 625],
+        ['panel', 'Panel', 307], ['core', 'Core', 386], ['dns', 'DNS', 460],
+        ['network', 'Network', 560], ['internal', 'Internal', 657],
     ];
     const data = fixture();
     data.logs = filters.map(([source], index) => ({
@@ -1332,7 +1368,7 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
     const lines = data.logs.map(({ ts, level, message }, index) => `${ts} [${filters[index][1]}] [${level}] ${message}`);
     const copy = async () => {
         await page.evaluate(() => navigator.clipboard.writeText(''));
-        await click(page, 813, toolbarY);
+        await click(page, 845, toolbarY);
         await page.waitForFunction(async () => (await navigator.clipboard.readText()).length > 0, null, { timeout });
         return (await page.evaluate(() => navigator.clipboard.readText())).trimEnd().split('\n');
     };
@@ -1341,11 +1377,11 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
         await page.goto(workspace.url);
         await openView(page, 'About');
         await status(page, /5 log entries\./);
-        await page.mouse.move(1084, toolbarY + 6);
+        await page.mouse.move(1116, toolbarY + 6);
         await status(page, /Use spaces to require all terms, commas to match alternatives/);
         await page.mouse.move(0, 0);
-        await click(page, 663, toolbarY);
-        await page.mouse.move(794, toolbarY + 23);
+        await click(page, 695, toolbarY);
+        await page.mouse.move(826, toolbarY + 23);
         await status(page, /Follow new entries while you are at the bottom of Logs/);
         await page.keyboard.press('Escape');
         assert.deepEqual(await copy(), lines);
@@ -1355,10 +1391,10 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
             assert.deepEqual(await copy(), lines.filter((_, row) => row !== index));
             await click(page, x, toolbarY);
         }
-        await replaceText(page, 921, toolbarY, 'dns');
+        await replaceText(page, 953, toolbarY, 'dns');
         await status(page, /1 log entr(?:y|ies)\. Latest log: Fixture log 3/);
         assert.deepEqual(await copy(), [lines[2]]);
-        await click(page, 411, toolbarY); // The DNS label also toggles its checkbox.
+        await click(page, 427, toolbarY); // The DNS label also toggles its checkbox.
         await status(page, /0 log entries\./);
     } finally {
         await page.close();
@@ -1483,7 +1519,7 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
         await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
         await progressIndicator.waitFor({ state: 'hidden', timeout });
 
-        const clearLogs = () => click(page, 753, 849);
+        const clearLogs = () => click(page, 785, 849);
         await clearLogs();
         const cleared = await preview.action(6);
         assertRequest(cleared.request, { action: 'clear_logs' });

@@ -1,5 +1,6 @@
 #include "waterwall_schematic.h"
 
+#include "bundled_waterwall_schematic.h"
 #include "core_settings.h"
 #include "schematic_rules.h"
 #include "schematic_users_ui.h"
@@ -97,7 +98,46 @@ Kind field_kind(std::string_view name)
     return static_cast<Kind>(found - kinds.begin());
 }
 
-std::vector<Field> fields(WaterWallSchematic& source, const Json& definitions, unsigned depth = 0)
+const Json& bundled_nodes_for_defaults(const Json& document)
+{
+    static const auto bundled = Json::parse(bundled_waterwall_schematic_json);
+    static const Json empty;
+    return document.at("version") == bundled.at("version") &&
+                   schematic_field(document, "source") == bundled.at("source")
+               ? bundled.at("nodes")
+               : empty;
+}
+
+const Json& matching_field(const Json& fields, const Json& item)
+{
+    for (const auto& candidate : fields) {
+        if (candidate.at("key") == item.at("key") && candidate.at("kind") == item.at("kind")) {
+            return candidate;
+        }
+    }
+    static const Json empty;
+    return empty;
+}
+
+bool valid_default(const Field& field, const Json& value)
+{
+    if (field.required) {
+        return false;
+    }
+    switch (field.kind) {
+    case Kind::boolean:
+        return value.is_boolean();
+    case Kind::choice:
+        return node_settings::detail::choice_value(value, field);
+    case Kind::port:
+        return std::ranges::any_of(field.choices, [&](const char* option) { return value == option; });
+    default:
+        return false;
+    }
+}
+
+std::vector<Field> fields(WaterWallSchematic& source, const Json& definitions, const Json& reference_fields,
+                          unsigned depth = 0)
 {
     require(definitions.is_array() && depth < 16, "Invalid node field list.");
     std::vector<Field> result;
@@ -128,8 +168,18 @@ std::vector<Field> fields(WaterWallSchematic& source, const Json& definitions, u
         }
         require(field.kind != Kind::choice || !field.choices.empty(),
                 "A choice field must define at least one string option.");
+        const auto& reference = matching_field(reference_fields, item);
+        if (const auto fallback = item.find("default"); fallback != item.end()) {
+            require(valid_default(field, *fallback),
+                    "Invalid default for node field " + std::string(field.key) + '.');
+            field.default_value = &*fallback;
+        } else if (const auto& bundled_default = schematic_field(reference, "default");
+                   valid_default(field, bundled_default)) {
+            // Older caches omit this metadata. Keep the received JSON intact for snapshot comparisons.
+            field.default_value = &bundled_default;
+        }
         if (const auto children = item.find("children"); children != item.end()) {
-            field.children = fields(source, *children, depth + 1);
+            field.children = fields(source, *children, schematic_field(reference, "children"), depth + 1);
         }
         result.push_back(std::move(field));
     }
@@ -238,6 +288,7 @@ std::shared_ptr<const WaterWallSchematic> prepare_waterwall_schematic(Json docum
     validate_metadata(document);
     auto next = std::make_shared<WaterWallSchematic>(std::move(document));
     const auto& definitions = next->data.at("nodes");
+    const auto& reference_nodes = bundled_nodes_for_defaults(next->data);
     require(definitions.is_object() && !definitions.empty(), "Expected a nonempty object of node types.");
     for (const auto& [name, definition] : definitions.items()) {
         require(!name.empty() && name.size() <= 128 && name.find('\0') == std::string::npos,
@@ -263,8 +314,10 @@ std::shared_ptr<const WaterWallSchematic> prepare_waterwall_schematic(Json docum
                 optional_text(*next_field, "hint");
             }
             next->types.push_back(name);
-            next->nodes.emplace(name, WaterWallSchematic::Node{fields(*next, definition.at("fields")),
-                                                               links(definition.at("links"), definitions)});
+            const auto& reference = schematic_field(schematic_field(reference_nodes, name), "fields");
+            next->nodes.emplace(name,
+                                WaterWallSchematic::Node{fields(*next, definition.at("fields"), reference),
+                                                         links(definition.at("links"), definitions)});
         } catch (const std::exception& error) {
             throw std::runtime_error(name + ": " + error.what());
         }

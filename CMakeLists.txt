@@ -11,6 +11,13 @@ endif()
 
 configure_file(common/wave_version.h.in generated/wave_version.h @ONLY)
 
+set(waterwall_schematic_source "${CMAKE_CURRENT_SOURCE_DIR}/backend/schematics/waterwall-1.6.0.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${waterwall_schematic_source}")
+# Encode the source bytes so JSON text and line endings survive the C++ compiler verbatim.
+file(READ "${waterwall_schematic_source}" schematic_hex HEX)
+string(REGEX REPLACE "(..)" "\\\\x\\1" schematic_bytes "${schematic_hex}")
+configure_file(backend/bundled_waterwall_schematic.h.in generated/bundled_waterwall_schematic.h @ONLY)
+
 include(FetchContent)
 FetchContent_Declare(nlohmann_json
     URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0

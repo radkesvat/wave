@@ -70,12 +70,12 @@ bool render_source_filters(LogsViewState& state)
 {
     const auto& style = ImGui::GetStyle();
     const float available = ImGui::GetContentRegionAvail().x;
+    const float spacing = style.ItemSpacing.x + style.FramePadding.x;
     float used = ImGui::GetItemRectSize().x;
     bool changed = false;
-    const auto draw = [&](std::string_view source, const char* label, float extra_spacing) {
+    const auto draw = [&](std::string_view source, const char* label) {
         const float label_width = ImGui::CalcTextSize(label).x + style.ItemInnerSpacing.x;
         const float width = label_width + ImGui::GetFrameHeight();
-        const float spacing = style.ItemSpacing.x + extra_spacing;
         if (used + spacing + width <= available) {
             ImGui::SameLine(0, spacing);
             used += spacing;
@@ -93,9 +93,9 @@ bool render_source_filters(LogsViewState& state)
         }
         used += width;
     };
-    draw("panel", "Panel", style.FramePadding.x);
+    draw("panel", "Panel");
     for (const auto& source : core_sources()) {
-        draw(schematic_text(source.at("name")), source.at("label").get_ref<const std::string&>().c_str(), 0);
+        draw(schematic_text(source.at("name")), source.at("label").get_ref<const std::string&>().c_str());
     }
     return changed;
 }

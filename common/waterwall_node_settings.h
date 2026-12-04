@@ -51,6 +51,7 @@ struct Field {
     bool case_insensitive = false;
     bool allow_random_port = false;
     bool string_alias_fallback = false;
+    const nlohmann::json* default_value = nullptr;
 };
 
 inline const char* field_key(const nlohmann::json& object, const Field& field)

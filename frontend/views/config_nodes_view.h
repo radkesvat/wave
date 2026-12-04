@@ -99,6 +99,8 @@ struct ConfigNodesState {
     std::string node_next;
     bool custom_json = false;
     std::string settings_text;
+    std::string settings_error;
+    std::string setting_structure_errors;
     ImGuiID previous_draft_text_id = 0;
     std::map<std::string, SettingInput, std::less<>> invalid_setting_inputs;
     std::string json_text;

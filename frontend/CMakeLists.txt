@@ -8,10 +8,10 @@ FetchContent_Declare(imgui
 )
 FetchContent_MakeAvailable(imgui)
 
-# ImPlot v1.1. Pin the archive to both its commit and content hash.
+# RKS_implot with viewport-aware dense line sampling. Pin the commit and archive hash.
 FetchContent_Declare(implot
-    URL https://codeload.github.com/epezent/implot/tar.gz/819f200639455a58b6b3d4156b70e4271aeb2d00
-    URL_HASH SHA256=75491b25e1027ed0d1c9b1cd1fdcfb94efabfc45328d4356461e96419833960d
+    URL https://codeload.github.com/radkesvat/RKS_implot/tar.gz/1cacbfda931a17ca3f7803117b629c16dd0a034d
+    URL_HASH SHA256=143a073978484fe1e9d583f5cb2c1fb60bfebcf56425957aa0af99c3789bbb58
 )
 FetchContent_MakeAvailable(implot)
 

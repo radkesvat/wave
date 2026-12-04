@@ -8,8 +8,11 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <limits>
 #include <ranges>
+#include <span>
 #include <string_view>
+#include <vector>
 
 namespace wave {
 namespace {
@@ -262,6 +265,58 @@ bool incomplete(const HostMetricPoint& point, HostMetric metric)
     return !point.continuous || !values || values->count != point.count;
 }
 
+std::span<const HostMetricPoint> visible_points(const HostMetricsTimeline& timeline,
+                                                MetricsTimeRange viewport)
+{
+    // Include a point on either side for lines and gaps that cross the visible edges.
+    const auto first =
+        std::ranges::lower_bound(timeline.points, viewport.from_ms, {}, &HostMetricPoint::end_ms);
+    const auto end =
+        std::ranges::upper_bound(timeline.points, viewport.to_ms, {}, &HostMetricPoint::start_ms);
+    return {first == timeline.points.begin() ? first : first - 1,
+            end == timeline.points.end() ? end : end + 1};
+}
+
+double status_plot_ratio(double value, StatusScale scale)
+{
+    return std::clamp(value * scale.multiplier / positive_ceiling(scale.ceiling), 0.0, 1.0);
+}
+
+void plot_sampled_lines(std::span<const HostMetricPoint> points, std::initializer_list<TimelineSeries> series,
+                        StatusScale scale, MetricsTimeRange viewport, ImPlotRange axis_range)
+{
+    constexpr double gap = std::numeric_limits<double>::quiet_NaN();
+    const double span = static_cast<double>(viewport.to_ms - viewport.from_ms);
+    std::vector<double> timestamps;
+    std::vector<double> values;
+    timestamps.reserve(points.size());
+    values.reserve(points.size());
+    for (const auto& line : series) {
+        timestamps.clear();
+        values.clear();
+        const HostMetricPoint* previous = nullptr;
+        for (const auto& point : points) {
+            // Match Wave's clamped viewport even on the frame that changes ImPlot's linked range.
+            const auto x =
+                std::lerp(axis_range.Min, axis_range.Max, (point.start_ms - viewport.from_ms) / span);
+            if (previous && gap_before(point, *previous)) {
+                timestamps.push_back(x);
+                values.push_back(gap);
+            }
+            timestamps.push_back(x);
+            values.push_back(incomplete(point, line.metric)
+                                 ? gap
+                                 : status_plot_ratio(reading(point, line.metric)->avg, scale));
+            previous = &point;
+        }
+        constexpr auto flags = static_cast<ImPlotItemFlags>(ImPlotItemFlags_NoFit) |
+                               ImPlotLineFlags_SampleMinMax | ImPlotLineFlags_SortedX;
+        ImPlot::PlotLine(line.name, timestamps.data(), values.data(), static_cast<int>(values.size()),
+                         {ImPlotProp_LineColor, theme::rgba(line.color), ImPlotProp_LineWeight, 2.0f,
+                          ImPlotProp_Flags, flags});
+    }
+}
+
 void draw_timeline_labels(const PlotArea& area, const MetricsTimeRange& viewport, ImDrawList& draw)
 {
     const auto span = viewport.to_ms - viewport.from_ms;
@@ -280,13 +335,16 @@ void draw_timeline_labels(const PlotArea& area, const MetricsTimeRange& viewport
     }
 }
 
-struct TimelineInput {
+struct TimelinePlotResult {
     bool hovered = false;
     bool clicked = false;
+    bool sampled_lines = false;
 };
 
-TimelineInput read_timeline_input(const PlotArea& area, const MetricsTimeRange& viewport, bool zoomed,
-                                  TimelineInteraction& interaction)
+TimelinePlotResult plot_timeline(const PlotArea& area, const HostMetricsTimeline& timeline,
+                                 std::initializer_list<TimelineSeries> series, StatusScale scale,
+                                 MetricsTimeRange& viewport, MetricsTimeRange bounds, bool zoomed,
+                                 TimelineInteraction& interaction)
 {
     auto& input = ImPlot::GetInputMap();
     const auto previous_input = input;
@@ -300,9 +358,8 @@ TimelineInput read_timeline_input(const PlotArea& area, const MetricsTimeRange& 
 
     constexpr auto flags =
         ImPlotFlags_NoFrame | ImPlotFlags_NoLegend | ImPlotFlags_NoMenus | ImPlotFlags_NoMouseText;
-    TimelineInput result;
+    TimelinePlotResult result;
     if (ImPlot::BeginPlot("##metrics-timeline", {area.right - area.left, area.bottom - area.top}, flags)) {
-        // ImPlot manages input. Wave manages the selected time range and draws the recorded samples.
         double from = 0;
         double to = (viewport.to_ms - viewport.from_ms) / 1000.0;
         constexpr auto axis_flags = ImPlotAxisFlags_NoDecorations | ImPlotAxisFlags_NoInitialFit;
@@ -325,7 +382,11 @@ TimelineInput read_timeline_input(const PlotArea& area, const MetricsTimeRange& 
         const MetricsTimeRange changed{viewport.from_ms + std::llround(range.Min * 1000),
                                        viewport.from_ms + std::llround(range.Max * 1000)};
         if (changed != viewport) {
-            interaction.zoom = changed;
+            const auto next = clamp_host_metrics_zoom(bounds, changed);
+            if (next != viewport) {
+                interaction.zoom = next;
+                viewport = next;
+            }
         }
         constexpr auto button = ImGuiMouseButton_Left;
         result.hovered = ImPlot::IsPlotHovered();
@@ -340,6 +401,15 @@ TimelineInput read_timeline_input(const PlotArea& area, const MetricsTimeRange& 
                 ImPlot::CancelPlotSelection();
             }
             result.hovered = false;
+        }
+        // The archive decoder validates timestamp order. Live has at most status_history_capacity points.
+        if (timeline.individual_samples && timeline.points.size() > status_history_capacity &&
+            viewport.to_ms > viewport.from_ms) {
+            const auto points = visible_points(timeline, viewport);
+            if (points.size() > 2 * size.x) {
+                plot_sampled_lines(points, series, scale, viewport, range);
+                result.sampled_lines = true;
+            }
         }
         ImPlot::EndPlot();
     }
@@ -450,14 +520,10 @@ TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_
     const ImVec2 size{std::max(1.0f, ImGui::GetContentRegionAvail().x), height};
     const auto area = draw_plot_grid(ticks, left_gutter, size);
     TimelineInteraction interaction;
-    const auto input = area && viewport.to_ms > viewport.from_ms
-                           ? read_timeline_input(*area, viewport, zoomed, interaction)
-                           : TimelineInput{};
-    if (interaction.zoom) {
-        const auto next = clamp_host_metrics_zoom(bounds, *interaction.zoom);
-        interaction.zoom = next == viewport ? std::nullopt : std::optional{next};
-        viewport = next;
-    }
+    const auto plot =
+        area && viewport.to_ms > viewport.from_ms
+            ? plot_timeline(*area, timeline, series, scale, viewport, bounds, zoomed, interaction)
+            : TimelinePlotResult{};
     ImGui::SetCursorScreenPos(position);
     ImGui::Dummy(size);
     const auto span = viewport.to_ms - viewport.from_ms;
@@ -483,23 +549,16 @@ TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_
         const auto fraction = std::clamp(static_cast<double>(x - left) / (right - left), 0.0, 1.0);
         return viewport.from_ms + static_cast<std::int64_t>(std::llround(fraction * span));
     };
-    const bool show_hover = input.hovered && in_plot(mouse) && !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
+    const bool show_hover = plot.hovered && in_plot(mouse) && !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
                             !interaction.zoom && !interaction.reset_zoom;
     const auto y_at = [&](double value) {
-        const auto ratio = std::clamp(value * scale.multiplier / positive_ceiling(scale.ceiling), 0.0, 1.0);
-        return bottom - static_cast<float>(ratio) * (bottom - top);
+        return bottom - static_cast<float>(status_plot_ratio(value, scale)) * (bottom - top);
     };
     const auto middle = [](const HostMetricPoint& point) {
         return point.start_ms + (point.end_ms - point.start_ms) / 2;
     };
 
-    // Include a point on either side for lines and gaps that cross the visible edges.
-    const auto first =
-        std::ranges::lower_bound(timeline.points, viewport.from_ms, {}, &HostMetricPoint::end_ms);
-    const auto end =
-        std::ranges::upper_bound(timeline.points, viewport.to_ms, {}, &HostMetricPoint::start_ms);
-    const auto visible = std::ranges::subrange(first == timeline.points.begin() ? first : first - 1,
-                                               end == timeline.points.end() ? end : end + 1);
+    const auto visible = visible_points(timeline, viewport);
 
     const HostMetricPoint* hit = nullptr;
     float hit_distance = 4.f;
@@ -573,21 +632,24 @@ TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_
             if (connected) {
                 const auto& prior = *reading(*last, line.metric);
                 const float prior_x = x_at(middle(*last));
-                if (prior_x <= right && x >= left) {
+                const bool has_band = prior.min < prior.max || metric->min < metric->max;
+                if ((!plot.sampled_lines || has_band) && prior_x <= right && x >= left) {
                     const float first_x = std::max(prior_x, left);
                     const float last_x = std::min(x, right);
                     const double first_fraction = x > prior_x ? (first_x - prior_x) / (x - prior_x) : 0;
                     const double last_fraction = x > prior_x ? (last_x - prior_x) / (x - prior_x) : 1;
-                    if (prior.min < prior.max || metric->min < metric->max) {
+                    if (has_band) {
                         draw.AddQuadFilled({first_x, y_at(std::lerp(prior.min, metric->min, first_fraction))},
                                            {first_x, y_at(std::lerp(prior.max, metric->max, first_fraction))},
                                            {last_x, y_at(std::lerp(prior.max, metric->max, last_fraction))},
                                            {last_x, y_at(std::lerp(prior.min, metric->min, last_fraction))},
                                            band);
                     }
-                    draw.AddLine({first_x, y_at(std::lerp(prior.avg, metric->avg, first_fraction))},
-                                 {last_x, y_at(std::lerp(prior.avg, metric->avg, last_fraction))}, line_color,
-                                 2);
+                    if (!plot.sampled_lines) {
+                        draw.AddLine({first_x, y_at(std::lerp(prior.avg, metric->avg, first_fraction))},
+                                     {last_x, y_at(std::lerp(prior.avg, metric->avg, last_fraction))},
+                                     line_color, 2);
+                    }
                 }
             } else if (x >= left && x <= right && high < low) {
                 draw.AddLineV(x, high, low, line_color, 1);
@@ -618,7 +680,7 @@ TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_
     }
 
     const auto time = hit ? std::clamp(middle(*hit), viewport.from_ms, viewport.to_ms) : time_at(mouse.x);
-    if (input.clicked && in_plot(io.MouseClickedPos[ImGuiMouseButton_Left])) {
+    if (plot.clicked && in_plot(io.MouseClickedPos[ImGuiMouseButton_Left])) {
         interaction.selection_ms = time;
     }
     if (begin_status_tooltip()) {

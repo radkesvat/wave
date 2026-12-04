@@ -626,8 +626,9 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
                                        : std::max(min_height, viewport_height - layout.header_height -
                                                                   2 * margin - layout.donation_slot_height);
     const float footer_y = height - nav_inset.y - (layout.narrow ? 1 : footer_item_count) * row_height;
+    const float footer_divider_y = footer_y - 2;
     const float config_y = nav_inset.y + row_height + nav_status_gap;
-    const float config_height = std::min(state.config_items.size() * row_height, footer_y - config_y);
+    const float config_height = std::min(state.config_items.size() * row_height, footer_divider_y - config_y);
     const ImVec2 sidebar_origin{margin, layout.header_height + margin};
     ImGui::SetCursorScreenPos(sidebar_origin);
 
@@ -653,6 +654,10 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
         navigation_divider(width, nav_inset.y + row_height, 2 * theme::border_width);
 
         render_config_links(state, width, config_y, config_height, row_height, layout.narrow);
+        // The Server Status divider already separates the footer when there is no space between them.
+        if (footer_divider_y > config_y) {
+            navigation_divider(width, footer_divider_y);
+        }
         for (std::size_t row = 0; row < footer_item_count; ++row) {
             const auto& item = navigation[row + 1];
             if (layout.narrow) {

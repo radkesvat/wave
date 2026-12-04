@@ -12,11 +12,11 @@ For a prebuilt Linux package, see [Install and manage a Wave release](installing
 - CMake 3.24 or newer and Ninja on your `PATH`
 - Git and Python 3 for the Emscripten SDK setup
 - Emscripten SDK 7.0.1
-- Network access on the first build to fetch Dear ImGui v1.93.0, ImPlot v1.1,
-  nlohmann/json v3.12.0, utf8proc v2.12.0, Brotli v1.2.1,
+- Network access on the first build to fetch Dear ImGui v1.93.0, RKS_implot
+  commit `1cacbfd`, nlohmann/json v3.12.0, utf8proc v2.12.0, Brotli v1.2.1,
   xterm.js 6.0.0, its Fit Addon 0.11.0, vanilla-jsoneditor 3.13.1,
   lossless-json 4.3.4, and the SDK's SDL2 port.
-  [ImPlot release](https://github.com/epezent/implot/releases/tag/v1.1) [xterm.js](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) [Fit Addon](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0)
+  [RKS_implot commit](https://github.com/radkesvat/RKS_implot/commit/1cacbfda931a17ca3f7803117b629c16dd0a034d) [xterm.js](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) [Fit Addon](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0)
 
 The SDK supplies the Clang-based `emcc` and `em++` drivers and the Emscripten CMake toolchain.
 Install the SDK outside the Wave checkout and activate it in the shell you will
@@ -56,6 +56,8 @@ JavaScript loader. [Emscripten optimization guide](https://emscripten.org/docs/o
 **Tools**. It defaults to `OFF`, including in the web presets used by CI.
 For development, set it to `ON` in a local `CMakeUserPresets.json` preset
 or configure with `cmake --preset web-debug -DWAVE_ENABLE_UI_DEMOS=ON`.
+In **ImPlot Demo → Plots → Dense Line Plots**, switch among Off, MinMax, and
+LTTB to compare sampling while panning and zooming.
 
 Run the native backend to serve either frontend build. Pass
 `--site-dir build/web-debug/site` to use the debug build. [Native backend](#native-backend)
@@ -402,6 +404,11 @@ use up to two decimal places and show positive values below 0.01 as `<0.01`.
 To request individual half-second readings, select a point and choose
 **Inspect samples** from that chart's range menu.
 
+When more than two recorded samples are visible per logical pixel of chart
+width, the raw trace can use MinMax sampling to retain peaks and troughs in
+each pixel column. Zoom in to see individual readings. Tooltips and sample
+selection still use the recorded values.
+
 For a **Custom range**, enter how many days ago each end should be, from 0 to
 30. Use 0 for now. Each day is 24 elapsed hours. Wave uses the current time
 when you apply the range or refresh its unzoomed view.
@@ -707,11 +714,14 @@ Select a config in the sidebar and open the **Nodes** tab. Use the graph's
 purpose, or search across all categories by family or type name. **Other**
 lists any types from the selected schematic that have no assigned category.
 Choosing a type slides its settings into the same window. **Back**, beside
-**Add node** or **Apply changes**, returns to the library. **Back to settings**
-and reselecting the current type both keep your edits. Choosing a different
-type keeps the node name and opens **Fields** with empty settings and
-**Custom JSON** turned off.
-**Cancel** at the left of the footer closes the dialog and discards these edits.
+**Add node** or **Apply changes**, returns to the library. Reselecting the
+current type keeps your edits. In **Edit node**, **Back to settings** also
+returns to the current type. Choosing a different type keeps the node name
+and opens **Fields** with empty settings and **Custom JSON** turned off.
+**Cancel** at the left of the footer closes the dialog and discards these
+edits. It is available on both the settings form and the node library.
+The book icon beside the type name opens the current WaterWall
+documentation for that node in a new tab.
 Wave skips the slide when your device requests reduced motion.
 
 The graph fills the workspace below the toolbar and follows its rounded bottom corners.
@@ -724,9 +734,10 @@ defined in WaterWall settings, including split paths, pairs, fallbacks,
 authentication dependencies, and route targets.
 In **Node details**, enter a unique name and choose the next node when the type
 supports one. On wider screens these details sit beside the settings. On a
-phone they appear above the settings. Use **Fields** for the selected type’s
-controls and value checks. The bundled 1.6.0 schematic includes named targets,
-Router rules, and SniffRouter routes. Expand a list to edit its entries.
+phone they appear above the settings. The box at the bottom of **Node details**
+appears only when there’s a node editor error. Use **Fields** for the selected
+type’s controls and value checks. The bundled 1.6.0 schematic includes named
+targets, Router rules, and SniffRouter routes. Expand a list to edit its entries.
 The trash button removes its row, and **+ Add entry** appends a row at the end.
 Object entries show a name, address, or target when available. Expand an entry
 to edit its fields.
@@ -734,6 +745,7 @@ to edit its fields.
 or object, **Set empty list** or **Set empty object** saves an explicit `[]`
 or `{}`.
 
+Port fields with special values show a button for each option below the input.
 Changing a field updates **Settings JSON**
 and preserves other settings in the object. You can open the **Settings JSON**
 tab to inspect the object. Typing there selects **Custom JSON** and disables

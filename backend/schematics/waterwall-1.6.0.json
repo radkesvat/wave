@@ -193,8 +193,8 @@
         {
           "path": "/record-stat-interval-ms",
           "label": "Record stats interval (ms)",
-          "hint": "WaterWall default",
-          "help": "Interval in milliseconds for recording stats. Blank uses WaterWall's default of two minutes.",
+          "hint": "Default: 120000 ms",
+          "help": "Interval in milliseconds for recording stats. Leave blank for 120000 ms.",
           "maximum": 2147483647
         },
         {
@@ -1425,6 +1425,7 @@
           "minimum": 0.001
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -1489,7 +1490,7 @@
         },
         {
           "choices": ["hourly", "daily", "weekly"],
-          "hint": "Requires a backup directory.",
+          "hint": "Omit to disable backups. An interval requires a backup directory.",
           "key": "normal-backups",
           "kind": "choice",
           "label": "Backup interval"
@@ -1522,18 +1523,21 @@
               "required": true
             },
             {
+              "default": false,
               "hint": "Default false.",
               "key": "allow-stats-push",
               "kind": "boolean",
               "label": "Allow statistics reporting"
             },
             {
+              "default": false,
               "hint": "Default false.",
               "key": "allow-user-pull",
               "kind": "boolean",
               "label": "Allow user snapshots"
             },
             {
+              "default": false,
               "hint": "Default false.",
               "key": "allow-user-write",
               "kind": "boolean",
@@ -1584,6 +1588,7 @@
           "label": "Administrative audit log"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -1671,7 +1676,7 @@
             "kill",
             "kill-connection"
           ],
-          "hint": "Passive by default.",
+          "hint": "WaterWall requires a mode. Choose passive to drop data or active to close a connection.",
           "key": "mode",
           "kind": "choice",
           "label": "Mode"
@@ -1911,6 +1916,7 @@
         },
         {
           "choices": ["dest_context->port"],
+          "default": "dest_context->port",
           "key": "port",
           "kind": "port",
           "label": "Target port",
@@ -1935,6 +1941,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -1949,7 +1956,8 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
-              "hint": "Uses core settings by default.",
+              "default": "only-ipv4",
+              "hint": "This node resolves IPv4 addresses only.",
               "key": "strategy",
               "kind": "choice",
               "label": "Address selection"
@@ -2072,12 +2080,14 @@
     "Disturber": {
       "fields": [
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "disturb-upstream",
           "kind": "boolean",
           "label": "Disturb upstream"
         },
         {
+          "default": false,
           "key": "disturb-downstream",
           "kind": "boolean",
           "label": "Disturb downstream"
@@ -2167,6 +2177,7 @@
     "DomainResolver": {
       "fields": [
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "resolve",
           "kind": "boolean",
@@ -2174,6 +2185,7 @@
         },
         {
           "choices": ["native", "direct", "chain"],
+          "default": "native",
           "hint": "Native by default.",
           "key": "mode",
           "kind": "choice",
@@ -2188,6 +2200,7 @@
             "only-ipv4",
             "only-ipv6"
           ],
+          "default": "core-settings",
           "hint": "Uses core settings by default.",
           "key": "strategy",
           "kind": "choice",
@@ -2205,6 +2218,7 @@
           "label": "DNS branch"
         },
         {
+          "default": false,
           "key": "verbose",
           "kind": "boolean",
           "label": "Verbose DNS logging"
@@ -2287,6 +2301,7 @@
           "required": true
         },
         {
+          "default": false,
           "hint": "Default false (stream mode).",
           "key": "packet-mode",
           "kind": "boolean",
@@ -2398,6 +2413,7 @@
           "required": true
         },
         {
+          "default": false,
           "hint": "Default false (stream mode).",
           "key": "packet-mode",
           "kind": "boolean",
@@ -2714,6 +2730,7 @@
         },
         {
           "choices": ["random_node", "random_port"],
+          "default": "random_port",
           "key": "sequence",
           "kind": "port",
           "label": "Sequence",
@@ -2729,11 +2746,13 @@
           "minimum": 0.0
         },
         {
+          "default": true,
           "key": "increment-sequence",
           "kind": "boolean",
           "label": "Increment sequence"
         },
         {
+          "default": false,
           "key": "increment-acknowledgment",
           "kind": "boolean",
           "label": "Increment acknowledgment"
@@ -2741,41 +2760,49 @@
         {
           "children": [
             {
+              "default": false,
               "key": "fin",
               "kind": "boolean",
               "label": "FIN"
             },
             {
+              "default": false,
               "key": "syn",
               "kind": "boolean",
               "label": "SYN"
             },
             {
+              "default": false,
               "key": "rst",
               "kind": "boolean",
               "label": "RST"
             },
             {
+              "default": false,
               "key": "psh",
               "kind": "boolean",
               "label": "PSH"
             },
             {
+              "default": false,
               "key": "ack",
               "kind": "boolean",
               "label": "ACK"
             },
             {
+              "default": false,
               "key": "urg",
               "kind": "boolean",
               "label": "URG"
             },
             {
+              "default": false,
               "key": "ece",
               "kind": "boolean",
               "label": "ECE"
             },
             {
+              "default": false,
               "key": "cwr",
               "kind": "boolean",
               "label": "CWR"
@@ -2922,6 +2949,7 @@
         },
         {
           "choices": ["random_node", "random_port"],
+          "default": "random_port",
           "key": "sequence",
           "kind": "port",
           "label": "Sequence",
@@ -2937,11 +2965,13 @@
           "minimum": 0.0
         },
         {
+          "default": true,
           "key": "increment-sequence",
           "kind": "boolean",
           "label": "Increment sequence"
         },
         {
+          "default": false,
           "key": "increment-acknowledgment",
           "kind": "boolean",
           "label": "Increment acknowledgment"
@@ -2949,41 +2979,49 @@
         {
           "children": [
             {
+              "default": false,
               "key": "fin",
               "kind": "boolean",
               "label": "FIN"
             },
             {
+              "default": false,
               "key": "syn",
               "kind": "boolean",
               "label": "SYN"
             },
             {
+              "default": false,
               "key": "rst",
               "kind": "boolean",
               "label": "RST"
             },
             {
+              "default": false,
               "key": "psh",
               "kind": "boolean",
               "label": "PSH"
             },
             {
+              "default": false,
               "key": "ack",
               "kind": "boolean",
               "label": "ACK"
             },
             {
+              "default": false,
               "key": "urg",
               "kind": "boolean",
               "label": "URG"
             },
             {
+              "default": false,
               "key": "ece",
               "kind": "boolean",
               "label": "ECE"
             },
             {
+              "default": false,
               "key": "cwr",
               "kind": "boolean",
               "label": "CWR"
@@ -3466,7 +3504,7 @@
           "label": "HTTP headers"
         },
         {
-          "hint": "Enabled by default when both versions are allowed.",
+          "hint": "Defaults to true when both HTTP versions are allowed and false when only one is allowed.",
           "key": "upgrade",
           "kind": "boolean",
           "label": "Enable upgrade"
@@ -3487,6 +3525,7 @@
           "label": "Upgrade response headers"
         },
         {
+          "default": false,
           "key": "websocket",
           "kind": "boolean",
           "label": "WebSocket transport"
@@ -3509,12 +3548,13 @@
         {
           "case_insensitive": true,
           "choices": ["single", "split", "classic", "legacy", "half-duplex", "dual", "dual-connection"],
-          "hint": "Default single.",
+          "hint": "Defaults to single unless the legacy http1-split setting is true.",
           "key": "http1-mode",
           "kind": "choice",
           "label": "HTTP/1.1 transport"
         },
         {
+          "default": false,
           "hint": "Used when HTTP/1.1 transport is omitted.",
           "key": "http1-split",
           "kind": "boolean",
@@ -3627,6 +3667,7 @@
                 "path-segment",
                 "path-template"
               ],
+              "default": "query",
               "hint": "Default query.",
               "key": "id-placement",
               "kind": "choice",
@@ -3653,6 +3694,7 @@
                 "path-segment",
                 "path-template"
               ],
+              "default": "query",
               "hint": "Default query.",
               "key": "direction-placement",
               "kind": "choice",
@@ -3677,6 +3719,7 @@
               "label": "Download direction value"
             },
             {
+              "default": true,
               "hint": "Default true.",
               "key": "cache-bypass",
               "kind": "boolean",
@@ -3708,6 +3751,7 @@
                 "path-segment",
                 "path-template"
               ],
+              "default": "header",
               "hint": "Default header.",
               "key": "token-placement",
               "kind": "choice",
@@ -3733,11 +3777,13 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "stay-alive",
           "kind": "boolean",
           "label": "Keep client line alive"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -3797,6 +3843,7 @@
       "fields": [
         {
           "choices": ["connect", "http"],
+          "default": "connect",
           "hint": "Default connect.",
           "key": "mode",
           "kind": "choice",
@@ -3842,6 +3889,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -3856,7 +3904,8 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
-              "hint": "Uses core settings by default.",
+              "default": "accept-dns-returned-order",
+              "hint": "Uses the order returned by DNS when resolution is enabled.",
               "key": "strategy",
               "kind": "choice",
               "label": "Address selection"
@@ -3886,6 +3935,7 @@
         },
         {
           "choices": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+          "default": "POST",
           "hint": "HTTP mode only. Default POST.",
           "key": "method",
           "kind": "choice",
@@ -3899,6 +3949,7 @@
         },
         {
           "choices": ["none", "fixed", "chunked"],
+          "default": "chunked",
           "hint": "HTTP mode only. Default chunked. HEAD requires none.",
           "key": "body-mode",
           "kind": "choice",
@@ -3942,6 +3993,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -4085,6 +4137,7 @@
     "HttpProxyServer": {
       "fields": [
         {
+          "default": false,
           "hint": "Exclusive with local users and AuthenticationClient.",
           "key": "no-auth",
           "kind": "boolean",
@@ -4165,6 +4218,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -4262,12 +4316,13 @@
           "label": "HTTP headers"
         },
         {
+          "default": false,
           "key": "no-split-upload-buffering-limit",
           "kind": "boolean",
           "label": "Disable split upload buffer limit"
         },
         {
-          "hint": "Enabled by default when both versions are allowed.",
+          "hint": "Defaults to true when both HTTP versions are allowed and false when only one is allowed.",
           "key": "upgrade",
           "kind": "boolean",
           "label": "Enable upgrade"
@@ -4288,6 +4343,7 @@
           "label": "Upgrade response headers"
         },
         {
+          "default": false,
           "key": "websocket",
           "kind": "boolean",
           "label": "WebSocket transport"
@@ -4305,12 +4361,13 @@
         {
           "case_insensitive": true,
           "choices": ["single", "split", "classic", "legacy", "half-duplex", "dual", "dual-connection"],
-          "hint": "Default single.",
+          "hint": "Defaults to single unless the legacy http1-split setting is true.",
           "key": "http1-mode",
           "kind": "choice",
           "label": "HTTP/1.1 transport"
         },
         {
+          "default": false,
           "hint": "Used when HTTP/1.1 transport is omitted.",
           "key": "http1-split",
           "kind": "boolean",
@@ -4423,6 +4480,7 @@
                 "path-segment",
                 "path-template"
               ],
+              "default": "query",
               "hint": "Default query.",
               "key": "id-placement",
               "kind": "choice",
@@ -4449,6 +4507,7 @@
                 "path-segment",
                 "path-template"
               ],
+              "default": "query",
               "hint": "Default query.",
               "key": "direction-placement",
               "kind": "choice",
@@ -4473,6 +4532,7 @@
               "label": "Download direction value"
             },
             {
+              "default": true,
               "hint": "Default true.",
               "key": "cache-bypass",
               "kind": "boolean",
@@ -4504,6 +4564,7 @@
                 "path-segment",
                 "path-template"
               ],
+              "default": "header",
               "hint": "Default header.",
               "key": "token-placement",
               "kind": "choice",
@@ -4529,6 +4590,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -4616,6 +4678,7 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "sni-blender",
           "kind": "boolean",
           "label": "Enable SNI blender"
@@ -4636,16 +4699,19 @@
         },
         {
           "aliases": ["carry-original-tcp-flags", "bit-transport"],
+          "default": false,
           "key": "preserve-tcp-bitflags",
           "kind": "boolean",
           "label": "Preserve TCP flags"
         },
         {
+          "default": false,
           "key": "source-port-ghost",
           "kind": "boolean",
           "label": "Source port ghost"
         },
         {
+          "default": false,
           "key": "dest-port-ghost",
           "kind": "boolean",
           "label": "Destination port ghost"
@@ -4682,6 +4748,7 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "first-sni-random-tcp-sequence",
           "kind": "boolean",
           "label": "Random first SNI TCP sequence"
@@ -4771,26 +4838,31 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "synfin-sni-random-syn-checksum",
           "kind": "boolean",
           "label": "Random SYN checksum"
         },
         {
+          "default": false,
           "key": "synfin-sni-random-fin-checksum",
           "kind": "boolean",
           "label": "Random FIN checksum"
         },
         {
+          "default": false,
           "key": "synfin-sni-random-syn-sequence",
           "kind": "boolean",
           "label": "Random SYN sequence"
         },
         {
+          "default": false,
           "key": "synfin-sni-random-fin-sequence",
           "kind": "boolean",
           "label": "Random FIN sequence"
         },
         {
+          "default": false,
           "key": "synfin-sni-use-rst",
           "kind": "boolean",
           "label": "Use RST"
@@ -4813,6 +4885,7 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "smuggle-fin",
           "kind": "boolean",
           "label": "Smuggle FIN"
@@ -4850,6 +4923,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-ack",
           "kind": "choice",
           "label": "Upstream ACK flag"
@@ -4870,6 +4944,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-cwr",
           "kind": "choice",
           "label": "Upstream CWR flag"
@@ -4890,6 +4965,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-ece",
           "kind": "choice",
           "label": "Upstream ECE flag"
@@ -4910,6 +4986,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-fin",
           "kind": "choice",
           "label": "Upstream FIN flag"
@@ -4930,6 +5007,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-psh",
           "kind": "choice",
           "label": "Upstream PSH flag"
@@ -4950,6 +5028,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-rst",
           "kind": "choice",
           "label": "Upstream RST flag"
@@ -4970,6 +5049,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-syn",
           "kind": "choice",
           "label": "Upstream SYN flag"
@@ -4990,6 +5070,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "up-tcp-bit-urg",
           "kind": "choice",
           "label": "Upstream URG flag"
@@ -5010,6 +5091,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-ack",
           "kind": "choice",
           "label": "Downstream ACK flag"
@@ -5030,6 +5112,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-cwr",
           "kind": "choice",
           "label": "Downstream CWR flag"
@@ -5050,6 +5133,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-ece",
           "kind": "choice",
           "label": "Downstream ECE flag"
@@ -5070,6 +5154,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-fin",
           "kind": "choice",
           "label": "Downstream FIN flag"
@@ -5090,6 +5175,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-psh",
           "kind": "choice",
           "label": "Downstream PSH flag"
@@ -5110,6 +5196,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-rst",
           "kind": "choice",
           "label": "Downstream RST flag"
@@ -5130,6 +5217,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-syn",
           "kind": "choice",
           "label": "Downstream SYN flag"
@@ -5150,6 +5238,7 @@
             "flip",
             "switch"
           ],
+          "hint": "Omit to preserve this flag.",
           "key": "dw-tcp-bit-urg",
           "kind": "choice",
           "label": "Downstream URG flag"
@@ -5282,12 +5371,14 @@
         },
         {
           "choices": ["up", "down"],
+          "hint": "Required in the legacy form. Omit when using upstream or downstream rule objects.",
           "key": "direction",
           "kind": "choice",
           "label": "Legacy direction"
         },
         {
           "choices": ["source-ip", "dest-ip"],
+          "hint": "Required in the legacy form. Omit when using upstream or downstream rule objects.",
           "key": "mode",
           "kind": "choice",
           "label": "Legacy address mode"
@@ -5310,6 +5401,7 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "only120",
           "kind": "boolean",
           "label": "Preserve final eight IPv6 bits"
@@ -5385,6 +5477,7 @@
           "minimum": 118.0
         },
         {
+          "default": false,
           "key": "fec",
           "kind": "boolean",
           "label": "Forward error correction"
@@ -5406,12 +5499,14 @@
           "minimum": 1.0
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "kcp-nodelay",
           "kind": "boolean",
           "label": "Low-delay mode"
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "kcp-no-congestion-control",
           "kind": "boolean",
@@ -5542,6 +5637,7 @@
           "minimum": 118.0
         },
         {
+          "default": false,
           "key": "fec",
           "kind": "boolean",
           "label": "Forward error correction"
@@ -5563,12 +5659,14 @@
           "minimum": 1.0
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "kcp-nodelay",
           "kind": "boolean",
           "label": "Low-delay mode"
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "kcp-no-congestion-control",
           "kind": "boolean",
@@ -5698,6 +5796,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "sensitive-mode",
           "kind": "boolean",
           "label": "Require ping replies"
@@ -5749,6 +5848,7 @@
         },
         {
           "choices": ["debug", "info", "warning", "error", "fatal"],
+          "default": "debug",
           "hint": "Debug by default in log mode.",
           "key": "level",
           "kind": "choice",
@@ -5756,6 +5856,7 @@
         },
         {
           "choices": ["per-payload", "split-direction", "single-file"],
+          "default": "split-direction",
           "hint": "Split by direction by default in file modes.",
           "key": "output-mode",
           "kind": "choice",
@@ -5872,12 +5973,14 @@
           "minimum": 1.0
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "keepalive",
           "kind": "boolean",
           "label": "Keepalive"
         },
         {
+          "default": false,
           "key": "log-main-line-stats",
           "kind": "boolean",
           "label": "Log main line statistics"
@@ -5968,12 +6071,14 @@
           "minimum": 1.0
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "keepalive",
           "kind": "boolean",
           "label": "Keepalive"
         },
         {
+          "default": false,
           "key": "log-main-line-stats",
           "kind": "boolean",
           "label": "Log main line statistics"
@@ -6055,6 +6160,7 @@
         },
         {
           "choices": ["none", "ipv4", "transport"],
+          "default": "none",
           "hint": "None by default.",
           "key": "skip",
           "kind": "choice",
@@ -6062,6 +6168,7 @@
         },
         {
           "aliases": ["tls_header"],
+          "default": false,
           "key": "tls_record_header",
           "kind": "boolean",
           "label": "Use TLS record header"
@@ -6099,6 +6206,7 @@
         },
         {
           "choices": ["none", "ipv4", "transport"],
+          "default": "none",
           "hint": "None by default.",
           "key": "skip",
           "kind": "choice",
@@ -6106,6 +6214,7 @@
         },
         {
           "aliases": ["tls_header"],
+          "default": false,
           "key": "tls_record_header",
           "kind": "boolean",
           "label": "Use TLS record header"
@@ -6563,6 +6672,7 @@
       "fields": [
         {
           "choices": ["both", "tcp", "udp"],
+          "default": "both",
           "hint": "Both TCP and UDP by default.",
           "key": "protocol",
           "kind": "choice",
@@ -6570,11 +6680,13 @@
         },
         {
           "choices": ["none", "loose", "hard"],
+          "default": "none",
           "key": "packet-validation-level",
           "kind": "choice",
           "label": "Packet validation"
         },
         {
+          "default": false,
           "key": "sensitive-mode",
           "kind": "boolean",
           "label": "Sensitive mode"
@@ -6610,6 +6722,7 @@
       "fields": [
         {
           "choices": ["random"],
+          "default": "random",
           "hint": "Random by default.",
           "key": "identifier",
           "kind": "port",
@@ -6625,12 +6738,14 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "send-replies",
           "kind": "boolean",
           "label": "Send replies"
         },
         {
           "choices": ["direct", "ipv6-in-ipv4"],
+          "default": "direct",
           "hint": "Direct by default.",
           "key": "mode",
           "kind": "choice",
@@ -6676,6 +6791,7 @@
       "fields": [
         {
           "choices": ["random"],
+          "default": "random",
           "hint": "Random by default.",
           "key": "identifier",
           "kind": "port",
@@ -6691,12 +6807,14 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "send-replies",
           "kind": "boolean",
           "label": "Send replies"
         },
         {
           "choices": ["direct", "ipv6-in-ipv4"],
+          "default": "direct",
           "hint": "Direct by default.",
           "key": "mode",
           "kind": "choice",
@@ -6742,6 +6860,7 @@
       "fields": [
         {
           "choices": ["random"],
+          "default": "random",
           "hint": "Random by default.",
           "key": "identifier",
           "kind": "port",
@@ -6757,6 +6876,7 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "send-replies",
           "kind": "boolean",
           "label": "Send replies"
@@ -6779,6 +6899,7 @@
       "fields": [
         {
           "choices": ["random"],
+          "default": "random",
           "hint": "Random by default.",
           "key": "identifier",
           "kind": "port",
@@ -6794,6 +6915,7 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "send-replies",
           "kind": "boolean",
           "label": "Send replies"
@@ -6821,6 +6943,7 @@
           "required": true
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "verify",
           "kind": "boolean",
@@ -6894,6 +7017,7 @@
           "minimum": 16384.0
         },
         {
+          "default": false,
           "key": "verbose",
           "kind": "boolean",
           "label": "Verbose logging"
@@ -7002,6 +7126,7 @@
           "minimum": 16384.0
         },
         {
+          "default": false,
           "key": "verbose",
           "kind": "boolean",
           "label": "Verbose logging"
@@ -7071,16 +7196,20 @@
           "label": "Excluded IP protocol numbers"
         },
         {
+          "default": false,
           "key": "skip-sysctl",
           "kind": "boolean",
           "label": "Skip sysctl changes"
         },
         {
+          "default": true,
           "key": "multi-queue",
           "kind": "boolean",
           "label": "Multiple queues"
         },
         {
+          "default": true,
+          "hint": "Enabled by default on Linux.",
           "key": "kernel-queue-tune",
           "kind": "boolean",
           "label": "Tune kernel queues"
@@ -7106,6 +7235,7 @@
         },
         {
           "choices": ["reassemble", "preserve-fragments"],
+          "default": "reassemble",
           "hint": "Reassemble by default.",
           "key": "fragment-policy",
           "kind": "choice",
@@ -7113,6 +7243,7 @@
         },
         {
           "choices": ["prefix", "peer", "spread", "auto"],
+          "default": "prefix",
           "hint": "Prefix by default.",
           "key": "opaque-flow-mode",
           "kind": "choice",
@@ -7156,6 +7287,7 @@
           "required": true
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "verify",
           "kind": "boolean",
@@ -7180,6 +7312,7 @@
           "label": "ECH configuration"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "x25519mlkem768",
           "kind": "boolean",
@@ -7226,12 +7359,14 @@
               "required": true
             },
             {
+              "default": true,
               "hint": "Default true.",
               "key": "wait-for-est",
               "kind": "boolean",
               "label": "Wait for transport establishment"
             },
             {
+              "default": false,
               "hint": "Default false.",
               "key": "tls-hello-fragment",
               "kind": "boolean",
@@ -7319,6 +7454,7 @@
           "label": "TLS 1.3 record shaping"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -7335,6 +7471,7 @@
           "aliases": ["method"],
           "case_insensitive": true,
           "choices": ["chacha20-poly1305", "aes-gcm", "chacha20poly1305", "aes256gcm", "aes-256-gcm"],
+          "default": "chacha20-poly1305",
           "hint": "Default chacha20-poly1305.",
           "key": "algorithm",
           "kind": "choice",
@@ -7620,6 +7757,7 @@
           "aliases": ["method"],
           "case_insensitive": true,
           "choices": ["chacha20-poly1305", "aes-gcm", "chacha20poly1305", "aes256gcm", "aes-256-gcm"],
+          "default": "chacha20-poly1305",
           "hint": "Default chacha20-poly1305.",
           "key": "algorithm",
           "kind": "choice",
@@ -7651,6 +7789,7 @@
         {
           "case_insensitive": true,
           "choices": ["auto", "sequence", "counter", "random"],
+          "default": "auto",
           "hint": "Default auto.",
           "key": "tls12-gcm-server-nonce-policy",
           "kind": "choice",
@@ -7856,6 +7995,7 @@
               "label": "Line mark"
             },
             {
+              "hint": "Leave unset to match both resolver DNS and other traffic.",
               "key": "resolver-dns",
               "kind": "boolean",
               "label": "DNS-generated traffic"
@@ -7895,6 +8035,7 @@
           "label": "Sniffing modes"
         },
         {
+          "default": false,
           "key": "sniff-even-if-domain-is-already-provided",
           "kind": "boolean",
           "label": "Sniff known domains"
@@ -7910,6 +8051,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -7924,6 +8066,7 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
+              "default": "core-settings",
               "hint": "Uses core settings by default.",
               "key": "strategy",
               "kind": "choice",
@@ -8333,6 +8476,7 @@
           "aliases": ["proto"],
           "case_insensitive": true,
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
+          "default": "tcp",
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
@@ -8349,6 +8493,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -8363,7 +8508,8 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
-              "hint": "Uses core settings by default.",
+              "default": "accept-dns-returned-order",
+              "hint": "Preserves the resolver’s returned address order by default.",
               "key": "strategy",
               "kind": "choice",
               "label": "Address selection"
@@ -8386,6 +8532,7 @@
           "label": "DNS policy"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -8496,18 +8643,21 @@
           "label": "Authentication client"
         },
         {
-          "hint": "Exclusive with AuthenticationClient.",
+          "default": false,
+          "hint": "Enable only when no AuthenticationClient is configured.",
           "key": "no-auth",
           "kind": "boolean",
           "label": "Allow unauthenticated access"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "connect",
           "kind": "boolean",
           "label": "Allow TCP requests"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "udp",
           "kind": "boolean",
@@ -8528,6 +8678,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -8580,6 +8731,7 @@
         },
         {
           "choices": ["passthrough", "pass", "pass-through", "close"],
+          "default": "passthrough",
           "hint": "Passthrough by default.",
           "key": "on-identification-failure",
           "kind": "choice",
@@ -8601,6 +8753,7 @@
           "required": true
         },
         {
+          "default": false,
           "key": "verbose",
           "kind": "boolean",
           "label": "Verbose logging"
@@ -8695,6 +8848,7 @@
       "fields": [
         {
           "choices": ["tcp", "TCP", "udp", "UDP"],
+          "default": "tcp",
           "hint": "TCP by default.",
           "key": "mode",
           "kind": "choice",
@@ -8702,6 +8856,7 @@
         },
         {
           "choices": ["upload", "UPLOAD", "send", "download", "DOWNLOAD", "receive", "bidirectional", "both", "BOTH"],
+          "default": "upload",
           "hint": "Upload by default.",
           "key": "direction",
           "kind": "choice",
@@ -8771,16 +8926,19 @@
           "minimum": 0.0
         },
         {
+          "default": false,
           "key": "json-summary",
           "kind": "boolean",
           "label": "Print JSON summary"
         },
         {
+          "default": false,
           "key": "verify-payload",
           "kind": "boolean",
           "label": "Verify payload"
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "terminate-on-complete",
           "kind": "boolean",
@@ -8823,11 +8981,13 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "json-summary",
           "kind": "boolean",
           "label": "Print JSON summary"
         },
         {
+          "default": false,
           "key": "quiet",
           "kind": "boolean",
           "label": "Quiet output"
@@ -8886,12 +9046,14 @@
           "minimum": 0.0
         },
         {
+          "default": true,
           "hint": "Enabled by default.",
           "key": "wait-for-est",
           "kind": "boolean",
           "label": "Wait for connection established"
         },
         {
+          "default": false,
           "key": "tls-hello-fragment",
           "kind": "boolean",
           "label": "Fragment TLS hello"
@@ -8979,11 +9141,13 @@
       "fields": [
         {
           "choices": ["none", "loose", "hard"],
+          "default": "none",
           "key": "packet-validation-level",
           "kind": "choice",
           "label": "Packet validation"
         },
         {
+          "default": false,
           "key": "sensitive-mode",
           "kind": "boolean",
           "label": "Sensitive mode"
@@ -9017,6 +9181,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "fake-checksum",
           "kind": "boolean",
           "label": "Use fake checksum"
@@ -9080,11 +9245,13 @@
               "required": true
             },
             {
+              "hint": "Inherits the connector’s TCP no-delay setting when unset.",
               "key": "nodelay",
               "kind": "boolean",
               "label": "Disable Nagle's algorithm"
             },
             {
+              "hint": "Inherits the connector’s TCP Fast Open setting when unset.",
               "key": "fastopen",
               "kind": "boolean",
               "label": "TCP Fast Open"
@@ -9105,7 +9272,7 @@
                     "only-ipv4",
                     "only-ipv6"
                   ],
-                  "hint": "Uses core settings by default.",
+                  "hint": "Omitting this DNS override uses the connector’s DNS strategy.",
                   "key": "strategy",
                   "kind": "choice",
                   "label": "Address selection"
@@ -9159,6 +9326,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -9173,6 +9341,7 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
+              "default": "core-settings",
               "hint": "Uses core settings by default.",
               "key": "strategy",
               "kind": "choice",
@@ -9196,11 +9365,13 @@
           "hint": "Controls hostname resolution and which IP addresses WaterWall selects."
         },
         {
+          "default": true,
           "key": "nodelay",
           "kind": "boolean",
           "label": "Disable Nagle's algorithm"
         },
         {
+          "default": false,
           "key": "fastopen",
           "kind": "boolean",
           "label": "TCP Fast Open"
@@ -9374,6 +9545,8 @@
         },
         {
           "choices": ["iptables", "socket"],
+          "default": "socket",
+          "hint": "Applies to port ranges. Port lists always use sockets.",
           "key": "multiport-backend",
           "kind": "choice",
           "label": "Multiport backend"
@@ -9425,6 +9598,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "nodelay",
           "kind": "boolean",
           "label": "Disable Nagle's algorithm"
@@ -9505,11 +9679,13 @@
               "required": true
             },
             {
+              "hint": "Inherits the connector’s TCP no-delay setting when unset.",
               "key": "nodelay",
               "kind": "boolean",
               "label": "Disable Nagle's algorithm"
             },
             {
+              "hint": "Inherits the connector’s TCP Fast Open setting when unset.",
               "key": "fastopen",
               "kind": "boolean",
               "label": "TCP Fast Open"
@@ -9530,7 +9706,7 @@
                     "only-ipv4",
                     "only-ipv6"
                   ],
-                  "hint": "Uses core settings by default.",
+                  "hint": "Omitting this DNS override uses the connector’s DNS strategy.",
                   "key": "strategy",
                   "kind": "choice",
                   "label": "Address selection"
@@ -9584,6 +9760,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -9598,6 +9775,7 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
+              "default": "core-settings",
               "hint": "Uses core settings by default.",
               "key": "strategy",
               "kind": "choice",
@@ -9622,17 +9800,20 @@
         },
         {
           "choices": ["connection", "packet"],
+          "default": "connection",
           "hint": "Connection-based by default.",
           "key": "balance-mode",
           "kind": "choice",
           "label": "UDP load balancing"
         },
         {
+          "default": true,
           "key": "nodelay",
           "kind": "boolean",
           "label": "Disable Nagle's algorithm"
         },
         {
+          "default": false,
           "key": "fastopen",
           "kind": "boolean",
           "label": "TCP Fast Open"
@@ -9806,6 +9987,7 @@
         },
         {
           "choices": ["iptables", "socket"],
+          "hint": "For a port range, TCP uses sockets and UDP uses iptables when available, otherwise sockets. Port lists use sockets.",
           "key": "multiport-backend",
           "kind": "choice",
           "label": "Multiport backend"
@@ -9857,6 +10039,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "nodelay",
           "kind": "boolean",
           "label": "Disable Nagle's algorithm"
@@ -9910,11 +10093,13 @@
     "TesterClient": {
       "fields": [
         {
+          "default": false,
           "key": "packet-mode",
           "kind": "boolean",
           "label": "Packet mode"
         },
         {
+          "default": false,
           "key": "packet-stateless",
           "kind": "boolean",
           "label": "Stateless packets"
@@ -9935,6 +10120,7 @@
             },
             {
               "choices": ["tcp", "udp", "icmp", "raw", "none"],
+              "default": "none",
               "key": "transport",
               "kind": "choice",
               "label": "Transport"
@@ -9954,6 +10140,7 @@
               "minimum": 1.0
             },
             {
+              "default": false,
               "key": "worker-affine-flow",
               "kind": "boolean",
               "label": "Keep flow on one worker"
@@ -10005,6 +10192,7 @@
             },
             {
               "choices": ["tcp", "udp"],
+              "hint": "Omitting this setting leaves the destination protocol unspecified.",
               "key": "protocol",
               "kind": "choice",
               "label": "Transport"
@@ -10015,11 +10203,13 @@
           "label": "Destination context"
         },
         {
+          "default": false,
           "key": "allow-early-response",
           "kind": "boolean",
           "label": "Allow early response"
         },
         {
+          "default": false,
           "key": "packet-start-immediately",
           "kind": "boolean",
           "label": "Start packets immediately"
@@ -10058,11 +10248,13 @@
     "TesterServer": {
       "fields": [
         {
+          "default": false,
           "key": "packet-mode",
           "kind": "boolean",
           "label": "Packet mode"
         },
         {
+          "default": false,
           "key": "packet-stateless",
           "kind": "boolean",
           "label": "Stateless packets"
@@ -10083,6 +10275,7 @@
             },
             {
               "choices": ["tcp", "udp", "icmp", "raw", "none"],
+              "default": "none",
               "key": "transport",
               "kind": "choice",
               "label": "Transport"
@@ -10102,6 +10295,7 @@
               "minimum": 1.0
             },
             {
+              "default": false,
               "key": "worker-affine-flow",
               "kind": "boolean",
               "label": "Keep flow on one worker"
@@ -10138,11 +10332,13 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "packet-init-on-start",
           "kind": "boolean",
           "label": "Initialize packets on start"
         },
         {
+          "default": false,
           "key": "streaming-response",
           "kind": "boolean",
           "label": "Stream responses"
@@ -10188,12 +10384,14 @@
           "label": "Offered ALPN protocols"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "verify",
           "kind": "boolean",
           "label": "Verify server certificate"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "x25519mlkem768",
           "kind": "boolean",
@@ -10252,12 +10450,14 @@
               "required": true
             },
             {
+              "default": true,
               "hint": "Default true.",
               "key": "wait-for-est",
               "kind": "boolean",
               "label": "Wait for transport establishment"
             },
             {
+              "default": false,
               "hint": "Default false.",
               "key": "tls-hello-fragment",
               "kind": "boolean",
@@ -10345,6 +10545,7 @@
           "label": "TLS 1.3 record shaping"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -10603,6 +10804,7 @@
             "TLS1.2",
             "TLS1.3"
           ],
+          "default": "TLSv1.2",
           "hint": "Default TLSv1.2.",
           "key": "min-version",
           "kind": "choice",
@@ -10624,6 +10826,7 @@
             "TLS1.2",
             "TLS1.3"
           ],
+          "default": "TLSv1.3",
           "hint": "Default TLSv1.3.",
           "key": "max-version",
           "kind": "choice",
@@ -10636,6 +10839,7 @@
           "label": "OpenSSL cipher list"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "prefer-server-ciphers",
           "kind": "boolean",
@@ -10669,6 +10873,7 @@
           "minimum": 0.0
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "session-tickets",
           "kind": "boolean",
@@ -10762,6 +10967,7 @@
           "label": "TLS 1.3 record shaping"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -11080,6 +11286,7 @@
           "aliases": ["proto"],
           "case_insensitive": true,
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
+          "default": "tcp",
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
@@ -11104,6 +11311,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -11118,7 +11326,8 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
-              "hint": "Uses core settings by default.",
+              "default": "accept-dns-returned-order",
+              "hint": "Preserves the resolver’s returned address order by default.",
               "key": "strategy",
               "kind": "choice",
               "label": "Address selection"
@@ -11141,6 +11350,7 @@
           "label": "DNS policy"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -11310,12 +11520,14 @@
           "minimum": 0.0
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "connect",
           "kind": "boolean",
           "label": "Allow TCP requests"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "udp",
           "kind": "boolean",
@@ -11329,6 +11541,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -11428,16 +11641,20 @@
           "minimum": 68.0
         },
         {
+          "default": true,
           "key": "gso",
           "kind": "boolean",
           "label": "Generic segmentation offload"
         },
         {
+          "default": true,
           "key": "multi-queue",
           "kind": "boolean",
           "label": "Multiple queues"
         },
         {
+          "default": true,
+          "hint": "Enabled by default on Linux.",
           "key": "kernel-queue-tune",
           "kind": "boolean",
           "label": "Tune kernel queues"
@@ -11450,6 +11667,7 @@
         },
         {
           "choices": ["reassemble", "preserve-fragments"],
+          "default": "reassemble",
           "hint": "Reassemble by default.",
           "key": "fragment-policy",
           "kind": "choice",
@@ -11457,12 +11675,14 @@
         },
         {
           "choices": ["prefix", "peer", "spread", "auto"],
+          "default": "prefix",
           "hint": "Prefix by default.",
           "key": "opaque-flow-mode",
           "kind": "choice",
           "label": "Opaque flow mode"
         },
         {
+          "default": false,
           "key": "system-route",
           "kind": "boolean",
           "label": "Enable the system route"
@@ -11474,6 +11694,7 @@
           "label": "Route table"
         },
         {
+          "hint": "Defaults to the system-route setting.",
           "key": "loop-protection",
           "kind": "boolean",
           "label": "Route loop protection"
@@ -11598,6 +11819,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -11612,6 +11834,7 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
+              "default": "core-settings",
               "hint": "Uses core settings by default.",
               "key": "strategy",
               "kind": "choice",
@@ -11636,6 +11859,7 @@
         },
         {
           "choices": ["connection", "packet"],
+          "default": "connection",
           "hint": "Connection-based by default.",
           "key": "balance-mode",
           "kind": "choice",
@@ -11810,6 +12034,7 @@
         },
         {
           "choices": ["iptables", "socket"],
+          "hint": "Port ranges use iptables when available, otherwise sockets. Port lists use sockets.",
           "key": "multiport-backend",
           "kind": "choice",
           "label": "Multiport backend"
@@ -11938,6 +12163,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -11952,7 +12178,8 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
-              "hint": "Uses core settings by default.",
+              "default": "accept-dns-returned-order",
+              "hint": "Preserves the resolver’s returned address order by default.",
               "key": "strategy",
               "kind": "choice",
               "label": "Address selection"
@@ -11990,6 +12217,7 @@
           "label": "Source IP address"
         },
         {
+          "default": false,
           "key": "verbose",
           "kind": "boolean",
           "label": "Verbose logging"
@@ -12098,6 +12326,7 @@
         },
         {
           "choices": ["stream", "datagram", "dest_context->protocol"],
+          "hint": "Choose a mode for standalone use. A creating node can select the mode dynamically.",
           "key": "payload-mode",
           "kind": "choice",
           "label": "Payload mode"
@@ -12109,6 +12338,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "key": "verbose",
           "kind": "boolean",
           "label": "Verbose logging"
@@ -12167,6 +12397,7 @@
           "aliases": ["proto"],
           "case_insensitive": true,
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
+          "default": "tcp",
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
@@ -12191,6 +12422,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -12205,7 +12437,8 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
-              "hint": "Uses core settings by default.",
+              "default": "accept-dns-returned-order",
+              "hint": "Preserves the resolver’s returned address order by default.",
               "key": "strategy",
               "kind": "choice",
               "label": "Address selection"
@@ -12228,6 +12461,7 @@
           "label": "DNS policy"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -12355,12 +12589,14 @@
           "minimum": 0.0
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "connect",
           "kind": "boolean",
           "label": "Allow TCP requests"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "udp",
           "kind": "boolean",
@@ -12374,6 +12610,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -12483,6 +12720,7 @@
           "aliases": ["proto"],
           "case_insensitive": true,
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
+          "default": "tcp",
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
@@ -12507,6 +12745,7 @@
             },
             {
               "choices": ["native", "direct", "chain"],
+              "default": "native",
               "hint": "Native by default.",
               "key": "mode",
               "kind": "choice",
@@ -12521,7 +12760,8 @@
                 "only-ipv4",
                 "only-ipv6"
               ],
-              "hint": "Uses core settings by default.",
+              "default": "accept-dns-returned-order",
+              "hint": "Preserves the resolver’s returned address order by default.",
               "key": "strategy",
               "kind": "choice",
               "label": "Address selection"
@@ -12546,24 +12786,26 @@
         {
           "case_insensitive": true,
           "choices": ["aes-128-gcm", "chacha20-poly1305", "auto", "none", "zero"],
+          "default": "aes-128-gcm",
           "hint": "Default aes-128-gcm.",
           "key": "security",
           "kind": "choice",
           "label": "Payload security"
         },
         {
-          "hint": "Defaults to true except in zero mode.",
+          "hint": "Defaults to false in zero mode and true in other modes.",
           "key": "chunk-masking",
           "kind": "boolean",
           "label": "Mask chunk lengths"
         },
         {
-          "hint": "Defaults to true in encrypted modes.",
+          "hint": "Defaults to true in encrypted modes and false in other modes.",
           "key": "global-padding",
           "kind": "boolean",
           "label": "Pad chunks"
         },
         {
+          "default": false,
           "hint": "Encrypted modes only. Default false.",
           "key": "authenticated-length",
           "kind": "boolean",
@@ -12571,12 +12813,14 @@
         },
         {
           "choices": ["wrap", "strict"],
+          "default": "wrap",
           "hint": "Default wrap.",
           "key": "encrypted-counter-policy",
           "kind": "choice",
           "label": "Encrypted counter policy"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "send-termination",
           "kind": "boolean",
@@ -12584,12 +12828,14 @@
         },
         {
           "choices": ["none", "packetaddr"],
+          "default": "none",
           "hint": "Default none.",
           "key": "packet-encoding",
           "kind": "choice",
           "label": "UDP packet encoding"
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -12722,12 +12968,14 @@
           "label": "Authentication client"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "connect",
           "kind": "boolean",
           "label": "Allow TCP requests"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "udp",
           "kind": "boolean",
@@ -12789,6 +13037,7 @@
         },
         {
           "choices": ["wrap", "strict"],
+          "default": "wrap",
           "hint": "Default wrap.",
           "key": "encrypted-counter-policy",
           "kind": "choice",
@@ -12801,12 +13050,14 @@
           "label": "Allowed payload security"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "send-termination",
           "kind": "boolean",
           "label": "Send termination frame"
         },
         {
+          "default": true,
           "hint": "Default true.",
           "key": "packetaddr",
           "kind": "boolean",
@@ -12821,6 +13072,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",
@@ -13128,7 +13380,7 @@
         },
         {
           "choices": ["stream", "datagram"],
-          "hint": "Connection mode only.",
+          "hint": "In connection mode, leave unset to detect stream or datagram from each line.",
           "key": "payload-mode",
           "kind": "choice",
           "label": "User controller payload mode"
@@ -13141,6 +13393,7 @@
           "minimum": 1.0
         },
         {
+          "default": false,
           "hint": "Default false.",
           "key": "verbose",
           "kind": "boolean",

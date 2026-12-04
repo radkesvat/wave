@@ -144,13 +144,6 @@ if(WAVE_ENABLE_AUTH)
     target_compile_definitions(wave-backend PRIVATE WAVE_ENABLE_AUTH)
 endif()
 
-set(waterwall_schematic_source "${CMAKE_CURRENT_SOURCE_DIR}/schematics/waterwall-1.6.0.json")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${waterwall_schematic_source}")
-# Encode the source bytes so JSON text and line endings survive the C++ compiler verbatim.
-file(READ "${waterwall_schematic_source}" schematic_hex HEX)
-string(REGEX REPLACE "(..)" "\\\\x\\1" schematic_bytes "${schematic_hex}")
-configure_file(bundled_waterwall_schematic.h.in
-    "${PROJECT_BINARY_DIR}/generated/bundled_waterwall_schematic.h" @ONLY)
 configure_file("${utf8proc_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/licenses/utf8proc.txt" COPYONLY)
 configure_file("${brotli_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/brotli.txt" COPYONLY)
 configure_file("${miniz_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/licenses/miniz.txt" COPYONLY)
