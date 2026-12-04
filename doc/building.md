@@ -568,6 +568,24 @@ switching away from and back to that version. If the published archive
 metadata changes for a selected or installed release, Wave keeps its
 cached schematic and reports the conflict.
 
+**Upgrading from WaterWall 1.6.0 to 1.6.2.** Select **1.6.2** directly in
+**Panel Controls**. The schematic uses the official Linux x86-64 and ARM64
+archives. **Check for updates** discovers it after it reaches the Wave catalog
+on GitHub. To test it before publication, place the schematic in
+`schematics/` beside `wave-backend` before starting Wave.
+[WaterWall 1.6.2 schematic](../backend/schematics/waterwall-1.6.2.json)
+
+Upgrade both peers together when using `PingClient` or `PingServer`. The
+carrier framing changed in 1.6.1 and adds 10 bytes to the inner IPv4 packet.
+For example, a 1500-byte carrier MTU allows a 1490-byte inner packet before
+any other encapsulation. On Linux, `TcpListener`, `TcpConnector`, and the TCP
+legs of their combined TCP/UDP variants now enable bounded normal-close
+linger by default. Set `linger-on-normal-close` to `false` on a node to retain
+the earlier close behavior. If you tune lwIP, review the new memory-profile
+defaults and the out-of-order receive buffer limit under **Settings → Core**.
+[WaterWall 1.6.1 upgrade notes](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.1)
+[WaterWall 1.6.2 release](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.2)
+
 In Panel Controls, **Start core** shares a row with **Stop core**, and **Backup**
 shares a row with **Restore**. The left button in each pair gets twice the width.
 The desktop grid uses shorter rows, and the stacked layout gives touch controls
@@ -1194,3 +1212,15 @@ node --test tests/backend/users-real-core.test.cjs
 ```
 
 [Users roster validation and measurements](users-roster-validation.md)
+
+`backend.waterwall-upgrade` validates the WaterWall 1.6.2 schematic in regular
+test runs. Provide an official WaterWall 1.6.0 executable and the official
+WaterWall 1.6.2 Linux ZIP for the host architecture to exercise catalog
+discovery, archive verification, installation, and switching in both directions.
+The test uses the release files locally and starts both cores on loopback.
+
+```sh
+WAVE_WATERWALL_V160=/path/to/1.6.0/Waterwall \
+WAVE_WATERWALL_V162_ARCHIVE=/path/to/Waterwall-linux-gcc-x64-old-cpu.zip \
+ctest --preset backend-release -R '^backend.waterwall-upgrade$'
+```

@@ -11,6 +11,7 @@ add_test(NAME backend.backup COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/ba
 add_test(NAME backend.config-drafts COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/config-drafts.test.cjs")
 add_test(NAME backend.core-reboot-resume COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/core-reboot-resume.test.cjs")
 add_test(NAME backend.host-metrics COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/host-metrics.test.cjs")
+add_test(NAME backend.waterwall-upgrade COMMAND node --test "${CMAKE_CURRENT_SOURCE_DIR}/waterwall-upgrade.test.cjs")
 set_tests_properties(backend.smoke backend.console backend.users-transport backend.users-roster-saved backend.user-stats backend.backup backend.config-drafts backend.core-reboot-resume backend.host-metrics PROPERTIES
     ENVIRONMENT "WAVE_BACKEND=$<TARGET_FILE:wave-backend>"
     LABELS backend
@@ -21,6 +22,11 @@ set_tests_properties(backend.console backend.users-transport backend.users-roste
 set_tests_properties(backend.backup PROPERTIES TIMEOUT 60)
 set_tests_properties(backend.core-reboot-resume PROPERTIES TIMEOUT 120)
 set_tests_properties(backend.host-metrics PROPERTIES TIMEOUT 45)
+set_tests_properties(backend.waterwall-upgrade PROPERTIES
+    ENVIRONMENT "WAVE_BACKEND=$<TARGET_FILE:wave-backend>"
+    LABELS backend
+    TIMEOUT 90
+)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(wave-test-listener-faults MODULE listener_faults.c)
