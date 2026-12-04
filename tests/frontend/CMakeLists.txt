@@ -11,6 +11,9 @@ foreach(suite IN ITEMS panel config users users-live user-share)
     )
 endforeach()
 
+# The config editor suite approaches five minutes on hosted runners.
+set_tests_properties(frontend.workspace.config PROPERTIES TIMEOUT 420)
+
 set_property(TEST frontend.workspace.panel APPEND PROPERTY
     ENVIRONMENT "WAVE_EXPECT_PANEL_VERSION=${WAVE_DISPLAY_VERSION}"
 )
