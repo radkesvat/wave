@@ -250,28 +250,33 @@ async function chooseMetricsRange(page, chart, label, touch = false) {
     await activate(header.right - 50, header.bottom + 15 + index * 29 + separators);
 }
 
-async function metricsRangeDialogBounds(page) {
-    const [outline] = await verticalRuns(page, (desktop.width - 510) / 2, 230, 570, [138, 132, 149], 100);
-    assert.ok(outline, 'Expected the date range dialog border.');
+async function metricsRangeDialogBounds(page, dialogWidth) {
+    const { width, height } = page.viewportSize();
+    const left = Math.floor((width - Math.min(dialogWidth, width - 24)) / 2);
+    // Scan the modal's continuous left edge to avoid picking up borders in Logs.
+    const borders = await verticalRuns(page, left, 0, height, [138, 132, 149], 100);
+    const outline = borders.find(([top, bottom]) => top < height / 2 && bottom > height / 2);
+    assert.ok(outline, 'Expected the metrics range dialog border.');
     return outline;
 }
 
 async function metricsRangeInputs(page) {
-    const [top, bottom] = await metricsRangeDialogBounds(page);
+    const [top, bottom] = await metricsRangeDialogBounds(page, 510);
     const rows = await verticalRuns(page, 745, top + 20, bottom - 40, [13, 11, 14], 18);
     assert.equal(rows.length, 2, 'The range dialog has two date fields.');
     return rows.map(([first, last]) => (first + last) / 2);
 }
 
 async function submitMetricsRange(page) {
-    const [, bottom] = await metricsRangeDialogBounds(page);
+    const [, bottom] = await metricsRangeDialogBounds(page, 510);
     await click(page, 840, bottom - 25);
 }
 
 const customMetricsDialog = /Custom metrics range\. From \(days ago\)\. To \(days ago\)\. Use 0 for now\./;
+const customMetricsDialogWidth = 350;
 
 async function customMetricsInputRow(page) {
-    const { top, bottom } = await dialogFrame(page, 300);
+    const [top, bottom] = await metricsRangeDialogBounds(page, customMetricsDialogWidth);
     const x = page.viewportSize().width / 2 - 133;
     const [field] = await verticalRuns(page, x, top + 45, bottom - 50, [13, 11, 14], 15);
     assert.ok(field, 'Expected a days-ago field.');
@@ -279,7 +284,7 @@ async function customMetricsInputRow(page) {
 }
 
 async function submitCustomMetricsRange(page, activate = (x, y) => click(page, x, y)) {
-    const { bottom } = await dialogFrame(page, 300);
+    const [, bottom] = await metricsRangeDialogBounds(page, customMetricsDialogWidth);
     await activate(page.viewportSize().width / 2 + 105, bottom - 25);
 }
 
