@@ -449,7 +449,7 @@ test('uses the phone workspace over HTTP while both sockets are unavailable and 
     assert.equal(reply.request_id, submission.request_id);
     assert.equal(reply.ok, true);
     assert.equal(reply.data.settings.theme, 'light');
-    await waitForTheme(phone, 'f0f2f7');
+    await waitForTheme(phone, 'e4e8f0');
     const refreshed = await workspaceRead();
     assert.equal(refreshed.status(), 200);
     assert.equal((await refreshed.json()).data.settings.theme, 'light');
@@ -467,7 +467,7 @@ test('uses the phone workspace over HTTP while both sockets are unavailable and 
     await recovered;
     assert.equal(savedBeforeDisconnect.status(), 200);
     assert.equal((await savedBeforeDisconnect.json()).ok, true);
-    await waitForTheme(phone, '080c10');
+    await waitForTheme(phone, '080709');
 
     const expired = phone.waitForResponse(reply => reply.status() === 401 &&
         (reply.url() === sessionEndpoint || workspaceRequest(reply.request(), 'GET')), { timeout });
@@ -727,7 +727,7 @@ test('uses the saved panel theme for sign-in in a fresh browser context', async 
         heldOptions.release();
     }
     await waitForStatus(visitor, /^Sign in to Wave\. Pattern sign-in\./);
-    await waitForTheme(visitor, 'f0f2f7');
+    await waitForTheme(visitor, 'e4e8f0');
     const borderColor = [104, 113, 137];
     await activateEntryAction(visitor, { dialogWidth: patternSignInDialogWidth, fromRight: 180, borderColor });
     await waitForStatus(visitor, /^Sign in to Wave\.(?! Pattern sign-in\.)/);
@@ -955,9 +955,10 @@ test('changes the panel base path from Settings and moves signed-in tabs', async
     await page.bringToFront();
     await page.getByRole('link', { name: 'Settings', exact: true }).focus();
     await page.keyboard.press('Enter');
-    await waitForStatus(page, /Panel tab.*Panel base path\. Current path \/settings\/wave\./);
+    await waitForStatus(page, /Panel tab.*Session settings\..*Panel base path\. Current path \/settings\/wave\./);
 
-    const inputs = await visibleInputs(page, 150, viewport.height - 30, 325);
+    // Exclude the Logs pane, where gaps between lines can match the input color.
+    const inputs = await visibleInputs(page, 150, 580, 325);
     const field = inputs.at(-1);
     assert.ok(field, 'Expected the panel base path input below the TLS card.');
     const endpoint = fixture.origin + initial + '/api/auth/base-path';

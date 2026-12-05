@@ -68,7 +68,7 @@ EM_JS(void, set_scrollbar_colors, (ImU32 track, ImU32 thumb, ImU32 hover, ImU32 
 });
 
 EM_JS(void, apply_browser_appearance,
-      (bool light, bool high_contrast, ImU32 canvas, ImU32 primary_text, ImU32 secondary_text,
+      (bool light, bool high_contrast, ImU32 backdrop, ImU32 canvas, ImU32 primary_text, ImU32 secondary_text,
        ImU32 disabled_text, ImU32 terminal, ImU32 toolbar, ImU32 divider, ImU32 control_border, ImU32 focus,
        ImU32 accent, ImU32 button_face, ImU32 button_hover, ImU32 button_pressed, ImU32 button_shadow,
        ImU32 text_selection), {
@@ -76,7 +76,8 @@ EM_JS(void, apply_browser_appearance,
     const hex = color => "#" + [color & 255, (color >> 8) & 255, (color >> 16) & 255]
         .map(hexByte).join("");
     Module['applyAppearance']({
-        light: !!light, highContrast: !!high_contrast, canvas: hex(canvas), primaryText: hex(primary_text),
+        light: !!light, highContrast: !!high_contrast, backdrop: hex(backdrop), canvas: hex(canvas),
+        primaryText: hex(primary_text),
         secondaryText: hex(secondary_text), disabledText: hex(disabled_text), terminal: hex(terminal),
         toolbar: hex(toolbar), divider: hex(divider),
         controlBorder: hex(control_border), focus: hex(focus), accent: hex(accent), buttonFace: hex(button_face),
@@ -178,9 +179,9 @@ void apply_theme(wave::theme::Appearance appearance)
     using wave::theme::packed;
     wave::theme::apply(appearance);
     apply_browser_appearance(
-        appearance.preset == wave::theme::Preset::light, appearance.high_contrast, packed(Color::canvas),
-        packed(Color::primary_text), packed(Color::secondary_text), packed(Color::disabled_text),
-        packed(Color::terminal), packed(Color::toolbar), packed(Color::divider),
+        appearance.preset == wave::theme::Preset::light, appearance.high_contrast, packed(Color::header),
+        packed(Color::canvas), packed(Color::primary_text), packed(Color::secondary_text),
+        packed(Color::disabled_text), packed(Color::terminal), packed(Color::toolbar), packed(Color::divider),
         packed(Color::control_border), packed(Color::focus), packed(Color::accent),
         packed(Color::button_face), packed(Color::button_hover), packed(Color::button_pressed),
         packed(Color::button_shadow), packed(Color::text_selection));
@@ -580,7 +581,7 @@ struct Application {
         ImGui::Render();
 
         glViewport(0, 0, drawable_width, drawable_height);
-        const auto clear = wave::theme::rgba(wave::theme::Color::canvas);
+        const auto clear = wave::theme::rgba(wave::theme::Color::header);
         glClearColor(clear.x, clear.y, clear.z, clear.w);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

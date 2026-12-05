@@ -3,15 +3,17 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#@WAVE_STARTUP_CANVAS@">
+    <meta name="theme-color" content="#@WAVE_STARTUP_HEADER@">
     <title>Wave</title>
     <!-- Embed the Wave mark for setup, sign-in, and custom panel paths. -->
     <link rel="icon" type="image/png" sizes="32x32"
           href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAADHUlEQVR4AexVXUhUQRT+5m6pJKYEYla2d3MzLKiwMmsXKU0pK4OgDMOyl4KIEHrIeogIogLLegmlIBANXwr7JbPsRTHJ8KeishU3a7UtkTQrdNXbnHH/77qBLGuBl3tm5pwz53zfnDO7V4Lbs1Cnz9PK8be0st4i6/RKIIVyUm7CcIOEIKDT6bSyrK/mShljbCdjmOe+KRBrysl4bsIgLMKkvFwHxiBVgCGTDEERjsUxywlLkuVFBxiYgZRgCsc0EjavgJQTTGBPLClHAlNWehqDqHFsCWAxmLKHxXACU4YugKcJ/B8V0DCGk4YkvDq4B+2H9zqlLDsdUaEhopeTHf5aAQIvzjAgf0UiQmdoPHBSFszFufQUD5u3IjHg7Ia1qMnNxurYaG/3+LdAZbUbHOCb9Vq7RT2ly3HYsURWO+yWwvVJ2LVUD21UBE6nJtutrmnCChDzS/zk7uAtX3qRV/VESKu115nllDEZ0bPCnLpjsW2xLCrn0F/2fHUsnbNPAgRenGHEFreTt1q/If/eUzR2W4Ucq6nH8MioSBQROhNFmzw/JwlzInE+zdUey8BPFD1vFvvdBxWBicD3363FL9uIM7ZrYBAXG1uc+jp+H3Ynxgs9kl/M0qyNCNFohP6bxx16+Aw/hl3xwsEHFYGja5arTu4NzuPEe6P1LZq6XWU9YViF1LhYXM40Yv7scLGHhuO1DWjv66elSlQEtupdF4p6PhH4eCaGQp6cTkh6eMhMXN+eBgMnQTrJteY3eNTRRUufoiJw5UWb2Egno567l104vAZqxYUGdW9pW/2nHhQ1uNpENm9REbj/wYyEqxXIrarx6Ll3oLt+83U7ytvewzY6finJZ+r7joLHdVBI8SMqAn72+nWdqWvCstJKQZ4OkFX5AP1Dw35jyBkwApRsMjJN4F+ogGKdTO8CE6NYJSjM/w81MEi+s3Bs3gKlxLc3GFalRDKbO6qgoDoYcB4YinKHsHkFyDxSwMchLkF5+b/joM3GjhCYIGA2m9+ZO01hY8A+RVFuKwq6yRkIceSgnJSbMD52miIsFtNn8v0BAAD//5eld/sAAAAGSURBVAMA8TQYTriloy4AAAAASUVORK5CYII=">
     <style>
       :root {
+        --control-radius: 4px;
+        --outer-radius: 8px;
         color-scheme: dark;
-        background: #@WAVE_STARTUP_CANVAS@;
+        background: #@WAVE_STARTUP_HEADER@;
         color: #@WAVE_STARTUP_TEXT@;
         font: 1rem/1.5 system-ui, sans-serif;
       }
@@ -22,7 +24,8 @@
         :root.classic-scrollbars::-webkit-scrollbar-thumb {
           background: var(--scrollbar-thumb) padding-box;
           border: 2px solid transparent;
-          border-radius: 9px;
+          /* Include the transparent inset so the painted thumb has a 4px radius. */
+          border-radius: calc(var(--control-radius) + 2px);
         }
         :root.classic-scrollbars::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-hover); }
         :root.classic-scrollbars::-webkit-scrollbar-thumb:active { background-color: var(--scrollbar-active); }
@@ -87,19 +90,53 @@
         overflow: visible;
         clip-path: none;
         border: 1px solid var(--control-border);
-        border-radius: .4rem;
+        border-radius: var(--outer-radius);
         background: var(--settings-tab-canvas);
       }
 
+      #settings-tabs:focus-within::before {
+        content: "";
+        position: absolute;
+        inset-inline: 0;
+        inset-block-end: .3rem;
+        border-bottom: 1px solid var(--control-border);
+      }
+
       #settings-tabs button {
+        position: relative;
         font: inherit;
+        color: var(--settings-tab-inactive-text, inherit);
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 7px 7px 0 0;
+      }
+
+      #settings-tabs button[aria-selected="true"] {
         color: inherit;
-        background: var(--button-face);
-        border: 1px solid var(--control-border);
-        border-radius: .3rem;
+        background: var(--settings-tab-canvas);
+        border-color: var(--control-border);
+        border-bottom-color: var(--settings-tab-canvas);
       }
 
       #settings-tabs button:focus-visible { outline: 2px solid var(--settings-tab-focus); }
+
+      @media (forced-colors: active) {
+        #settings-tabs:focus-within::before {
+          forced-color-adjust: none;
+          border-color: ButtonText;
+        }
+        #settings-tabs button {
+          forced-color-adjust: none;
+          color: ButtonText;
+        }
+        #settings-tabs button[aria-selected="true"] {
+          color: CanvasText;
+          background: Canvas;
+          border-color: Highlight;
+          border-bottom-color: Canvas;
+        }
+        #settings-tabs button:focus-visible { outline-color: Highlight; }
+      }
 
       #node-stats-controls {
         position: absolute;
@@ -129,7 +166,7 @@
       #node-stats-controls > input, #node-stats-form input:not([type="checkbox"]) {
         background: var(--settings-tab-canvas);
         border: 1px solid var(--control-border);
-        border-radius: .25rem;
+        border-radius: var(--control-radius);
         padding-inline: .35rem;
       }
       #node-stats-controls :focus-visible { outline: 2px solid var(--settings-tab-focus); }
@@ -164,7 +201,7 @@
         box-sizing: border-box;
         padding: .5rem;
         border: 1px solid var(--control-border);
-        border-radius: .3rem;
+        border-radius: 6px;
         background: var(--settings-tab-canvas);
         color: inherit;
         font: inherit;
@@ -177,7 +214,7 @@
         font: inherit; color: inherit;
       }
       #node-stats-form button {
-        min-height: 1.85rem; border: 1px solid var(--control-border); border-radius: .25rem;
+        min-height: 1.85rem; border: 1px solid var(--control-border); border-radius: var(--control-radius);
         background: var(--button-face); color: inherit; font: inherit;
       }
       #node-stats-form :disabled { opacity: .65; }
@@ -229,7 +266,7 @@
         height: var(--keyboard-row-height);
         padding: 0;
         border: 1px solid var(--keyboard-border);
-        border-radius: 6px;
+        border-radius: var(--control-radius);
         background: var(--keyboard-key);
         color: inherit;
         font: 500 clamp(1rem, 4.8vw, 1.4rem) / 1 system-ui, sans-serif;
@@ -266,7 +303,7 @@
         flex-direction: column;
         overflow: hidden;
         border: 1px solid var(--terminal-border);
-        border-radius: 8px;
+        border-radius: var(--outer-radius);
         background: var(--terminal-background);
       }
 
@@ -283,7 +320,7 @@
 
       #wave-console-toolbar button {
         border: 1px solid var(--control-border);
-        border-radius: 5px;
+        border-radius: var(--control-radius);
         background: var(--button-face);
         box-shadow: 1px 1px var(--button-shadow);
         color: inherit;
@@ -1130,11 +1167,11 @@
         function applyAppearance(palette) {
           appearance = palette;
           Object.assign(document.documentElement.style, {
-            backgroundColor: palette.canvas,
+            backgroundColor: palette.backdrop,
             color: palette.primaryText,
             colorScheme: palette.light ? "light" : "dark"
           });
-          themeColor.content = palette.canvas;
+          themeColor.content = palette.backdrop;
           const controlColors = {
             "--control-border": palette.controlBorder,
             "--button-face": palette.buttonFace,
@@ -1145,6 +1182,7 @@
             "--disabled-border": palette.divider,
             "--disabled-text": palette.disabledText,
             "--settings-tab-canvas": palette.canvas,
+            "--settings-tab-inactive-text": palette.secondaryText,
             "--settings-tab-focus": palette.focus
           };
           for (const [property, color] of Object.entries(controlColors)) {

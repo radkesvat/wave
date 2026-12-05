@@ -160,7 +160,9 @@ function graphCenter({ left, top, right, bottom }) {
 }
 
 function assertNodePosition(position, { x, y }) {
-    assert.ok(Math.abs(position.x - x) <= 1 && Math.abs(position.y - y) <= 1,
+    // The graph uses floats while the browser test computes its expected position with doubles.
+    const tolerance = 1 + 0.0001;
+    assert.ok(Math.abs(position.x - x) <= tolerance && Math.abs(position.y - y) <= tolerance,
         `Expected node coordinates near (${x}, ${y}), got (${position.x}, ${position.y}).`);
 }
 
@@ -378,7 +380,10 @@ test('persists draft edits, reviews and confirms the shared restart, and offers 
             const preview = await mockPreview(recovering, data);
             await recovering.goto(workspace.url);
             await status(recovering, /Configuration recovery available for Main gateway\. Open failed draft\./);
-            await click(recovering, 287, 113);
+            const buttonLeft = 181;
+            const [openDraft] = await verticalRuns(recovering, buttonLeft, 70, 130, [69, 64, 79], 20);
+            assert.ok(openDraft, 'Expected the Open failed draft button.');
+            await click(recovering, buttonLeft, (openDraft[0] + openDraft[1]) / 2);
             const load = await preview.action(0);
             assertRequest(load.request, { action: 'get_core_config', id: row.id });
             load.reply({ result: descriptor(saved(changed, 'edited-draft')) });
@@ -619,17 +624,17 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
         await page.locator('#menu[aria-expanded="true"]').waitFor({ timeout });
         await tap(164, y);
     };
-    const configHeaderY = 279 + donationSlotHeight;
+    const configHeaderY = 269 + donationSlotHeight;
     const toggleConfig = () => tap(282, configHeaderY);
     const deleteConfig = () => tap(340, configHeaderY);
     try {
         await page.goto(workspace.url);
         await waitForServerStatus(page);
         const { width } = await page.locator('#canvas').boundingBox();
-        await tap(Math.floor(width) - 14, 237);
+        await tap(Math.floor(width) - 14, 227);
         await status(page, /^Wave About\./);
 
-        const footerY = 180;
+        const footerY = 170;
         await tap(60, footerY);
         await status(page, /^Wave Console\./);
         await tap(185, footerY);
@@ -637,6 +642,11 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
         const rightEdge = Math.floor(width) - 12;
         await tap(rightEdge, footerY);
         await status(page, /^Wave About\./);
+        const scanX = Math.floor(width) - 40;
+        const [footerDivider] = await verticalRuns(page, scanX, footerY - 20, footerY, [61, 58, 67]);
+        assert.ok(footerDivider, 'Expected the divider above the compact footer.');
+        assert.deepEqual(await verticalRuns(page, scanX, footerDivider[1], footerY, [8, 12, 16]),
+            [[footerDivider[1], footerY]], 'The compact About highlight reaches the footer divider.');
         await menuItem(59);
         await status(page, /Create new config\. Add API and authentication database nodes unchecked\./);
         await tap(80, (await dialogFrame(page)).top + 69);
@@ -653,7 +663,8 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
 
         const labLink = page.getByRole('link', { name: 'Lab', exact: true });
         await labLink.waitFor({ timeout });
-        await tap(80, 180);
+        // The second config row occupies the old footer position.
+        await tap(80, footerY);
         const loaded = await preview.action(nextAction++);
         assertRequest(loaded.request, { action: 'get_core_config', id: 2 });
         loaded.reply({ result: { config: { name: 'Lab', nodes: [] }, revision: 'loaded', editable: true } });
@@ -1034,10 +1045,13 @@ test('renders new node types and settings from the workspace schematic', async (
     // Both names are valid in a schematic, and share ImGui's label-ID delimiter and suffix.
     schematic.nodes['A###custom'] = schematic.nodes.BlackHole;
     const field = { key: 'recipe', label: 'Recipe', kind: 'text', hint: 'Chosen by the active schematic.' };
+    const extraFields = Array.from({ length: 8 }, (_, index) => ({
+        key: `extra-${index}`, label: `Extra field ${index + 1}`, kind: 'text',
+    }));
     schematic.nodes[type] = {
         ...schematic.nodes.BlackHole,
         ports: { previous: true, next: false, dual_ended: false },
-        fields: [field],
+        fields: [field, ...extraFields],
     };
     const preview = await mockPreview(page, data, Promise.resolve(), schematic);
     try {
@@ -1051,6 +1065,17 @@ test('renders new node types and settings from the workspace schematic', async (
 
         await graphMenuItem(page, 'nodes', 0);
         await libraryFrame(page);
+        await page.setViewportSize({ width: 1760, height: 960 });
+        const wideLibrary = await nodeWindowBounds(page);
+        const railX = wideLibrary.left + 25;
+        const scanTop = wideLibrary.bottom - 90;
+        const scanBottom = wideLibrary.bottom - 40;
+        const divider = [61, 58, 67];
+        const [rail] = await verticalRuns(page, railX, scanTop, scanBottom, [26, 23, 28], 10);
+        const [footer] = await verticalRuns(page, railX, scanTop, scanBottom, divider);
+        assert.ok(rail && footer, 'Expected the category rail and footer divider.');
+        assert.equal(footer[0] - rail[1], 7, 'The library reaches the standard footer spacing on a wide screen.');
+        await page.setViewportSize(desktop);
         const library = await nodeWindowBounds(page);
         await replaceText(page, 833, library.top + 48, 'no-such-fixture');
         await status(page, /Node library\. Search results\. 0 types\./);
@@ -1064,6 +1089,21 @@ test('renders new node types and settings from the workspace schematic', async (
         await status(page, /Editing type B###custom\./);
         const form = await nodeWindowBounds(page);
         assert.deepEqual(form, library, 'The library and node settings keep the same desktop frame.');
+        const inset = [13, 11, 14];
+        const scanX = form.right - 95;
+        const [strip] = await verticalRuns(page, scanX, form.top + 60, form.top + 125, inset, 20);
+        assert.ok(strip, 'The settings pane has a tab strip.');
+        assert.deepEqual(await verticalRuns(page, scanX, form.top + 60, strip[0] + 1, divider), [],
+            'The tab strip has an open top edge.');
+        const scrollY = strip[1] + 35;
+        const [paneRight] = await horizontalRuns(page, scrollY, form.right - 30, form.right, divider);
+        const track = (await horizontalRuns(page, scrollY, form.right - 30, form.right, inset)).at(-1);
+        assert.ok(paneRight && track, 'The overflowing fields have a scrollbar and a right border.');
+        assert.deepEqual(await verticalRuns(page, paneRight[0], strip[0] + 7, strip[1], divider), [],
+            'The outer right border begins below the tab strip.');
+        assert.equal(track[1], paneRight[0], 'The scrollbar track meets the pane border.');
+        const [paneBottom] = await verticalRuns(page, scanX, form.bottom - 65, form.bottom - 44, divider);
+        assert.ok(paneBottom, 'The fields retain their bottom border.');
         await nameNode(page, 'alternate');
         const [input] = await verticalRuns(page, 820, form.top + 125, form.bottom - 45, [13, 11, 14], 18);
         assert.ok(input, 'The schematic supplies an editable setting for the new node type.');
@@ -1576,9 +1616,7 @@ test('centers a new node in the visible compact graph after the draft status app
     const config = { name: 'Compact graph', nodes: [] };
     data.server.core.configs = [{ id: 18, name: config.name, enabled: false, active: false }];
     const preview = await mockPreview(page, data);
-    const graphLeft = 11;
-    const graphTop = () => graphCanvasTop(page, viewport.width / 2, 320 + donationSlotHeight,
-        430 + donationSlotHeight);
+    const graphBounds = () => graphCanvasBounds(page, viewport.width / 2, 320, 480);
     try {
         await page.goto(workspace.url);
         await page.locator('#menu').focus();
@@ -1607,14 +1645,14 @@ test('centers a new node in the visible compact graph after the draft status app
         await status(page, /Selected Compact center\. Type SpeedTestServer\. Unsaved changes\./);
         await settleCanvas(page);
 
-        const top = await graphTop();
-        const centerY = (top + viewport.height) / 2;
-        const [toolbarTop, toolbarBottom] = await graphToolbar(page, 300, 285 + donationSlotHeight,
-            375 + donationSlotHeight);
+        const { left: graphLeft, top, right, bottom } = await graphBounds();
+        const center = graphCenter({ left: graphLeft, top, right, bottom });
+        const [toolbarTop, toolbarBottom] = await graphToolbar(page, viewport.width - 20,
+            285 + donationSlotHeight, 375 + donationSlotHeight);
         await click(page, graphLeft + 25, (toolbarTop + toolbarBottom) / 2);
         const saved = await preview.action(1);
         const position = saved.request.config.nodes[0]['panel-settings'];
-        assertNodePosition(position, { x: viewport.width / 2 - graphLeft - 74, y: centerY - top - 29 });
+        assertNodePosition(position, { x: center.x - graphLeft - 74, y: center.y - top - 29 });
         assertRequest(saved.request, { action: 'save_core_config', id: 18, revision: 'loaded', config: {
             ...config, nodes: [{ name: 'Compact center', type: 'SpeedTestServer', settings: {}, 'panel-settings': position }],
         } });
@@ -2060,7 +2098,6 @@ test('wires a packet adapter and prevents a downstream adapter from starting a n
     const config = { name: 'Port fixture', nodes };
     data.server.core.configs = [{ id: 9, name: config.name, enabled: false, active: false }];
     const preview = await mockPreview(page, data);
-    const graphLeft = 189;
     const cardWidth = 148;
     try {
         await page.goto(workspace.url);
@@ -2071,7 +2108,7 @@ test('wires a packet adapter and prevents a downstream adapter from starting a n
         loaded.reply({ result: { config, revision: 'loaded', editable: true } });
         await status(page, /Wave Config Port fixture\..*4 nodes\./);
 
-        const top = await graphCanvasTop(page);
+        const { left: graphLeft, top } = await graphCanvasBounds(page);
         await click(page, graphLeft + 30 + cardWidth, top + 130 + 29);
         await click(page, graphLeft + 270 + cardWidth / 2, top + 130 + 29);
         await status(page, /Selected raw idle\. Type RawSocket\. Next tun idle\..*Unsaved changes\./);

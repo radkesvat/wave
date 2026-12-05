@@ -36,11 +36,11 @@ const buttonFace = [69, 64, 79];
 const disabledButtonFace = [8, 12, 16];
 
 function tlsInputRows(page) {
-    return verticalRuns(page, 220, 170, 374, [13, 11, 14], 20);
+    return verticalRuns(page, 208, 155, 374, [13, 11, 14], 20);
 }
 
 async function tlsApplyRow(page, afterFields) {
-    const [row] = await verticalRuns(page, 220, afterFields, 515, [69, 64, 79], 18);
+    const [row] = await verticalRuns(page, 208, afterFields, 515, buttonFace, 18);
     assert.ok(row, 'Expected the TLS Apply changes button.');
     return Math.floor((row[0] + row[1]) / 2);
 }
@@ -87,12 +87,12 @@ test('changes reboot resume from Panel settings', async () => {
         await openView(page, 'Settings');
         await status(page, /Panel tab\..*WaterWall startup\. Resume WaterWall after reboot off\./);
         await status(page, outcome);
-        const [tlsOutline] = await horizontalRuns(page, 101, 200, 550, [61, 58, 67], 250);
+        const [tlsOutline] = await horizontalRuns(page, 91, 194, 550, [61, 58, 67], 250);
         assert.ok(tlsOutline, 'Expected the TLS card.');
-        const [, startupCard] = await verticalRuns(page, tlsOutline[1] - 2, 100, 400, [31, 27, 34], 20);
+        const [, startupCard] = await verticalRuns(page, tlsOutline[1] - 2, 90, 400, [31, 27, 34], 20);
         assert.ok(startupCard, 'Expected the WaterWall startup card.');
 
-        const switchX = 247;
+        const switchX = 241;
         const [switchRow] = await verticalRuns(page, switchX, startupCard[0], startupCard[1], [43, 39, 48], 14);
         assert.ok(switchRow, 'Expected the WaterWall startup switch.');
         const toggleResume = () => click(page, switchX, (switchRow[0] + switchRow[1]) / 2);
@@ -164,7 +164,7 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         });
         firstSnapshot.resolve();
         await waitForServerStatus(page);
-        assert.equal(await page.evaluate(() => window.firstWorkspaceTheme), '#f0f2f7');
+        assert.equal(await page.evaluate(() => window.firstWorkspaceTheme), '#e4e8f0');
         assert.equal(await page.locator('#startup').isVisible(), false);
 
         await openView(page, 'Server Status');
@@ -172,6 +172,12 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         await status(page, `Panel version ${panelVersion}.`);
         await status(page, /Core version 1\.6\.0\./);
         await status(page, /Server Information\..*Host sent 13\.4 GB\. Host received 59\.9 GB\./);
+        const selectedFill = [240, 242, 247];
+        const sidebarDivider = [164, 171, 189];
+        const [statusDivider] = await verticalRuns(page, 150, 76, 92, sidebarDivider);
+        assert.ok(statusDivider, 'Expected the divider under Server Status.');
+        assert.deepEqual(await verticalRuns(page, 150, 76, statusDivider[0], selectedFill),
+            [[76, statusDivider[0]]], 'The Server Status highlight reaches the divider below it.');
         const expectLinks = names => page.waitForFunction(names => JSON.stringify(
             Array.from(document.querySelectorAll('#navigation a'), link => link.textContent)
         ) === JSON.stringify(names), names, { timeout });
@@ -212,6 +218,10 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         await status(page, /^Wave Settings\./);
         await click(page, 80, shortHeight - 35 - donationSlotHeight);
         await status(page, /^Wave About\./);
+        const [aboutDivider] = await verticalRuns(page, 150, shortHeight - 105, shortHeight - 85, sidebarDivider);
+        assert.ok(aboutDivider, 'Expected the divider above About.');
+        assert.deepEqual(await verticalRuns(page, 150, aboutDivider[1], shortHeight - 85, selectedFill),
+            [[aboutDivider[1], shortHeight - 85]], 'The About highlight reaches the divider above it.');
     } finally {
         firstSnapshot.resolve();
         await page.close();
@@ -221,13 +231,30 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
 async function metricsCardHeader(page, chart) {
     await page.mouse.move(0, 0);
     await settleCanvas(page);
-    const narrow = page.viewportSize().width === portrait.width;
+    const { width } = page.viewportSize();
+    const narrow = width === portrait.width;
     const scanX = narrow ? 92 : chart === 'CPU' ? 260 : 900;
-    const rows = await verticalRuns(page, scanX, narrow ? 270 : 60, narrow ? 500 : 550, [43, 39, 48], 14);
+    const rows = await verticalRuns(page, scanX, narrow ? 245 : 48, narrow ? 500 : 550, [43, 39, 48], 14);
     const row = rows[chart === 'Host Network' ? 1 : 0];
     assert.ok(row, `Expected the ${chart} card header.`);
-    const right = narrow ? 369 : chart === 'CPU' ? 716 : 1246;
-    return { top: row[0], bottom: row[1], right };
+    const [top, bottom] = row;
+    const borders = await horizontalRuns(page, bottom - 5, 0, width, [61, 58, 67]);
+    const left = borders.findLast(([, end]) => end <= scanX)?.[0];
+    const right = borders.find(([start]) => start > scanX)?.[1];
+    assert.ok(left !== undefined && right !== undefined, `Expected the ${chart} card borders.`);
+    return { top, bottom, left, right };
+}
+
+async function cpuPlot(page) {
+    const header = await metricsCardHeader(page, 'CPU');
+    const y = header.bottom + 70;
+    const grid = await horizontalRuns(page, y, header.left, header.right, [61, 58, 67]);
+    assert.equal(grid.length, 7, 'Expected five CPU grid lines and the two card edges.');
+    const left = grid[1][0];
+    const right = grid.at(-2)[1] - 1;
+    const timeX = (time, range) => Math.round(
+        left + (right - left) * (time - range.from_ms) / (range.to_ms - range.from_ms));
+    return { left, right, y, timeX, headerBottom: header.bottom };
 }
 
 async function chooseMetricsRange(page, chart, label, touch = false) {
@@ -315,6 +342,36 @@ async function observeMetricsHistory(page) {
     return { calls, historyCall };
 }
 
+test('shows only the last 30 seconds of live host metrics', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const latest = Date.UTC(2026, 1, 1, 12);
+    await page.clock.setFixedTime(new Date(latest));
+    const data = fixture();
+    // A one-second gap makes a fixed count of 61 samples span more than 30 seconds.
+    const times = Array.from({ length: 63 }, (_, index) => latest - (62 - index) * 500 - (index < 10 ? 1000 : 0));
+    const samples = [90, 91, 92, 93, 12, ...Array(57).fill(25), 32];
+    Object.assign(data.server, {
+        metrics_recording: true,
+        metrics_last_sample_ms: latest,
+        history_times_ms: times,
+        history_breaks: times.map((_, index) => index === 0 || index === 10),
+        cpu_percent: samples.at(-1),
+        cpu_history: samples,
+    });
+    await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\./);
+        const { left, right, y } = await cpuPlot(page);
+        await page.mouse.move(left + 1, y);
+        await status(page, /CPU 12%\./);
+        await page.mouse.move(right - 2, y);
+        await status(page, /CPU 32%\./);
+    } finally {
+        await page.close();
+    }
+});
+
 test('views dated host metrics and inspects a raw range using local date inputs', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, timezoneId: 'America/New_York' });
     const now = Date.UTC(2026, 1, 1, 12);
@@ -343,6 +400,7 @@ test('views dated host metrics and inspects a raw range using local date inputs'
     try {
         await page.goto(workspace.url);
         await status(page, /CPU\. Metrics range: Live\./);
+        const { y, timeX, headerBottom } = await cpuPlot(page);
         assert.equal(calls.length, 0);
         await chooseMetricsRange(page, 'CPU', 'Last 30 days');
         const month = { from_ms: now - 30 * day, to_ms: now, buckets: 720 };
@@ -358,30 +416,25 @@ test('views dated host metrics and inspects a raw range using local date inputs'
                 point(afterGap, afterGap + 500, 2, true), point(last, last + 500, 2, true)],
         } });
         await status(page, /CPU\. Metrics range: 30d\..*Jan 02 07:00 to Feb 01 07:00 \(local time\).*Lines show means, shaded bands show minima and maxima, and breaks show missing data/);
-        await page.mouse.move(253, 180);
+        const selected = first + 1000;
+        const firstX = timeX(selected, month);
+        await page.mouse.move(firstX, y);
         await status(page, /This interval contains gaps in recording\. CPU mean 25\.12%\. Min 10%\. Max 40%\./);
-        await page.mouse.move(400, 165);
+        await page.mouse.move(400, y);
         await status(page, /No samples were recorded here\./);
         assert.deepEqual(await horizontalRuns(page, 182, 300, 655, [243, 129, 74], 12), [],
             'The chart does not draw a line across a recorded gap.');
 
-        const grid = await horizontalRuns(page, 165, 229, 715, [61, 58, 67]);
-        assert.ok(grid.length >= 2, 'Expected visible CPU grid lines to locate the recording gap.');
-        const plotLeft = grid[0][0];
-        const plotRight = grid.at(-1)[0];
-        const timeX = (time, range) => Math.round(
-            plotLeft + (plotRight - plotLeft) * (time - range.from_ms) / (range.to_ms - range.from_ms));
         const gapX = timeX((beforeGap + afterGap) / 2, month);
-        await page.mouse.move(gapX, 165);
+        await page.mouse.move(gapX, y);
         await status(page, /Jan 17, \d{2}:\d{2}:\d{2} No samples were recorded here\./);
 
-        await page.mouse.move(253, 180);
+        await page.mouse.move(firstX, y);
         await settleCanvas(page);
-        await click(page, 253, 180);
+        await click(page, firstX, y);
         await chooseMetricsRange(page, 'CPU', 'Inspect samples');
         await status(page, /Inspect samples\. From \(local time\)\. To \(local time\)/);
         await submitMetricsRange(page);
-        const selected = first + 1000;
         const inspect = { from_ms: selected - 5 * 60 * 1000, to_ms: selected + 5 * 60 * 1000, buckets: 1200, raw: 1 };
         const raw = await historyCall(1, inspect);
         const halfSecond = selected + 500;
@@ -404,14 +457,14 @@ test('views dated host metrics and inspects a raw range using local date inputs'
         } });
         await status(page, /CPU\. Metrics range: Raw samples\..*Points show recorded samples\. Breaks show missing data/);
         const rawGapX = timeX(halfSecond + 10_000, inspect);
-        await page.mouse.move(rawGapX, 165);
+        await page.mouse.move(rawGapX, y);
         await status(page, /No samples were recorded here\./);
-        await page.mouse.move(timeX(halfSecond, inspect), 165);
+        await page.mouse.move(timeX(halfSecond, inspect), y);
         await status(page, /Jan 03, 07:00:01\.5(?!\d).*CPU 25%\./);
 
         await page.mouse.move(0, 0);
         await settleCanvas(page);
-        const traceAt = x => verticalRuns(page, x, 115, 430, [243, 129, 74]);
+        const traceAt = x => verticalRuns(page, x, headerBottom, 430, [243, 129, 74]);
         const spikeX = timeX(inspect.from_ms + spikeIndex * 500, inspect);
         const [baseline] = await traceAt(spikeX - 10);
         assert.ok(baseline, 'Expected a visible baseline in the dense raw trace.');
@@ -581,13 +634,8 @@ test('keeps detailed readings visible while loading a wider zoomed range', async
     try {
         await page.goto(workspace.url);
         await status(page, /CPU\. Metrics range: Live\./);
-        const y = 165;
-        const grid = await horizontalRuns(page, y, 229, 715, [61, 58, 67]);
-        assert.ok(grid.length >= 2, 'Expected visible CPU grid lines.');
-        const left = grid[0][0];
-        const right = grid.at(-1)[0];
-        const plotX = interval => Math.round(
-            left + (right - left) * (time - interval.from_ms) / (interval.to_ms - interval.from_ms));
+        const { right, y, timeX } = await cpuPlot(page);
+        const plotX = interval => timeX(time, interval);
         await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
         await respond(await historyCall(0, range), range, 2 * minute, [mixed]);
         await status(page, /CPU\. Metrics range: 24h\..*Lines show means/);
@@ -691,11 +739,7 @@ test('redraws archive zoom while finer readings load and reuses loaded raw sampl
     try {
         await page.goto(workspace.url);
         await status(page, /CPU\. Metrics range: Live\./);
-        const y = 165;
-        const grid = await horizontalRuns(page, y, 229, 715, [61, 58, 67]);
-        assert.ok(grid.length >= 2, 'Expected visible CPU grid lines.');
-        const left = grid[0][0];
-        const right = grid.at(-1)[0];
+        const { left, right, y } = await cpuPlot(page);
         const x = Math.round((left + right) / 2);
         const select = async width => {
             await page.mouse.move(x - width / 2, y);
@@ -745,7 +789,7 @@ test('redraws archive zoom while finer readings load and reuses loaded raw sampl
         await page.mouse.move(x + 100, y);
         await settleCanvas(page);
         await page.mouse.wheel(0, -75);
-        await waitForNewRange(visible);
+        await settleCanvas(page);
         await page.mouse.move(x - 10, y);
         await status(page, /CPU 61%\./);
         await expectNoHistoryRequest();
@@ -780,7 +824,8 @@ test('zooms frozen Live samples locally when the archive is unavailable', async 
     try {
         await page.goto(workspace.url);
         await status(page, /CPU\. Metrics range: Live\..*Metrics history recording is paused/);
-        await page.mouse.move(469, 165);
+        const { left, right, y } = await cpuPlot(page);
+        await page.mouse.move(Math.floor((left + right) / 2), y);
         await settleCanvas(page);
         await page.mouse.wheel(0, -75);
         await status(page, /CPU\. Metrics range: Live\. Zoomed range\..*Points show recorded samples/);
@@ -798,7 +843,7 @@ test('zooms frozen Live samples locally when the archive is unavailable', async 
             { timeout: 500 }), { name: 'TimeoutError' });
         await chooseMetricsRange(page, 'CPU', 'Reset zoom');
         await status(page, /CPU\. Metrics range: Live\. Metrics history recording is paused/);
-        await page.mouse.move(700, 165);
+        await page.mouse.move(right - 2, y);
         await status(page, /CPU 86%\./);
         assert.equal(requests, 0, 'Live zoom and reset use local samples.');
     } finally {
@@ -818,7 +863,7 @@ test('zooming with the wheel keeps the panel in place on a short desktop', async
         history_breaks: [true, false, false, false, false],
     });
     await mockPreview(page, data);
-    const headerRows = () => verticalRuns(page, 260, 60, 140, [43, 39, 48], 14);
+    const headerRows = () => verticalRuns(page, 260, 48, 140, [43, 39, 48], 14);
     try {
         await page.goto(workspace.url);
         await status(page, /CPU\. Metrics range: Live/);
@@ -1139,12 +1184,13 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await status(page, choices);
         assert.equal(preview.actions.length, 0, 'Opening About leaves the question unanswered.');
 
-        const inline = await choiceGrid({ left: 198, right: 1256, top: 113, bottom: 415 });
+        const contentLeft = 188;
+        const inline = await choiceGrid({ left: contentLeft, right: 1255, top: 113, bottom: 415 });
         const lastRow = inline.rows.at(-1)[1];
-        await activateDonateLink(198, lastRow, lastRow + 30);
+        await activateDonateLink(contentLeft, lastRow, lastRow + 30);
         await respond({ key: '1', label: '1 USD', position: inline.cells[1], answeredAt: '2026-12-31T23:30:00Z',
             remindAt: '2027-01-30T23:30:00Z', date: '27/01/30' });
-        await openChangeAnswer(clickAt, 203, 113);
+        await openChangeAnswer(clickAt, contentLeft + 5, 113);
         const desktopPicker = await modalChoices();
         await confirmDialog(page, clickAt, pickerWidth, 30);
         await picker.waitFor({ state: 'hidden', timeout });
@@ -1158,12 +1204,12 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await expectSummary('1 USD', '27/01/30');
         assert.equal(preview.actions.length, 1, 'Reloading restores the saved answer.');
 
-        await openChangeAnswer(clickAt, 203, 113);
+        await openChangeAnswer(clickAt, contentLeft + 5, 113);
         await respond({ key: 'no', label: 'No donation', position: desktopPicker.cells[0] });
 
         await page.setViewportSize(portrait);
         await settleCanvas(page);
-        await openChangeAnswer(tapAt, 25, 245 + donationSlotHeight);
+        await openChangeAnswer(tapAt, 19, 235 + donationSlotHeight);
         const touchPicker = await modalChoices(true);
         await respond({ key: '50_plus', label: '50+ USD', position: touchPicker.cells[7], activate: tapAt });
 
@@ -1175,6 +1221,41 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await status(page, 'Last answer was 50+ USD.');
         assert.equal(await nextReminder.count(), 0);
         assert.equal(preview.actions.length, 3, 'The reminder does not submit an answer.');
+    } finally {
+        await page.close();
+    }
+});
+
+test('opens and cancels Change answer at a fractional display scale', async () => {
+    const viewport = { width: 1164, height: 727 };
+    const page = await workspace.browser.newPage({ viewport, deviceScaleFactor: 1.1 });
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    const data = fixture();
+    data.settings.donation = {
+        answer: '1', answered_at: '2027-01-15T13:00:00Z', reminder_due: false,
+        next_reminder_at: '2027-02-14T13:00:00Z',
+    };
+    const preview = await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await openView(page, 'About');
+        await status(page, /Saved answer is 1 USD\./);
+        const changeX = 194;
+        const [change] = await verticalRuns(page, changeX, 160, 250, buttonFace, 24);
+        assert.ok(change, 'Expected the Change answer button.');
+        await click(page, changeX, (change[0] + change[1]) / 2);
+        assert.deepEqual(pageErrors, [], 'Drawing the picker must not abort the app at a fractional scale.');
+        const picker = page.getByRole('img', { name: /Change answer.*Cancel\./ });
+        await picker.waitFor({ timeout });
+        const cancelX = Math.floor((viewport.width + 737) / 2) - 23;
+        const cancel = (await verticalRuns(page, cancelX, 363, 620, buttonFace, 18)).at(-1);
+        assert.ok(cancel, 'Expected the Cancel button at the bottom of the picker.');
+        await click(page, cancelX, (cancel[0] + cancel[1]) / 2);
+        await picker.waitFor({ state: 'hidden', timeout });
+        await openView(page, 'Server Status');
+        assert.deepEqual(pageErrors, []);
+        assert.equal(preview.actions.length, 0, 'Cancelling does not change the saved answer.');
     } finally {
         await page.close();
     }
@@ -1242,13 +1323,16 @@ test('restores the saved theme on workspace reload', async () => {
     try {
         await page.goto(workspace.url);
         await waitForServerStatus(page);
-        await waitForTheme(page, '080c10');
+        await waitForTheme(page, '080709');
         await selectPanelTheme(page, 'Light');
         await acknowledgeThemeSave(preview, data, 0, 'light');
-        await waitForTheme(page, 'f0f2f7');
+        await waitForTheme(page, 'e4e8f0');
+        await settleCanvas(page);
+        assert.deepEqual(await verticalRuns(page, 1, 45, 80, [228, 232, 240]), [[45, 80]],
+            'The Light header and outer gutter share a continuous background.');
         await page.reload();
         await waitForServerStatus(page);
-        await waitForTheme(page, 'f0f2f7');
+        await waitForTheme(page, 'e4e8f0');
         assert.equal(preview.actions.length, 1, 'Reload restores the saved theme without sending another save.');
     } finally {
         await page.close();
@@ -1264,20 +1348,20 @@ test('keeps the latest theme visible and saves it after a delayed acknowledgemen
         await page.goto(workspace.url);
         await waitForServerStatus(page);
         await selectPanelTheme(page, 'Light');
-        await waitForTheme(page, 'f0f2f7');
+        await waitForTheme(page, 'e4e8f0');
         const firstSave = await preview.action(0);
         const firstId = assertRequest(firstSave.request, { action: 'apply_theme', theme: 'light' });
 
         await selectPanelTheme(page, 'Darker');
-        await waitForTheme(page, '08090b');
+        await waitForTheme(page, '0d0e10');
         data.server.cpu_percent = 41;
         await preview.broadcast();
         await status(page, /CPU 41\.0%/);
-        assert.equal((await page.locator('meta[name="theme-color"]').getAttribute('content')).toLowerCase(), '#08090b',
+        assert.equal((await page.locator('meta[name="theme-color"]').getAttribute('content')).toLowerCase(), '#0d0e10',
             'A snapshot with the previous saved theme leaves the latest selection visible.');
 
         await selectPanelTheme(page, 'Default');
-        await waitForTheme(page, '080c10');
+        await waitForTheme(page, '080709');
         await settleCanvas(page);
         assert.equal(preview.actions.length, 1, 'Only one theme save is sent while its reply is pending.');
         await page.evaluate(() => {
@@ -1298,7 +1382,7 @@ test('keeps the latest theme visible and saves it after a delayed acknowledgemen
         latestSave.reply();
         await settleCanvas(page);
         const visibleColors = await page.evaluate(() => [...new Set(window.themeColors.map(color => color.toLowerCase()))]);
-        assert.deepEqual(visibleColors, ['#080c10'], 'The old Light acknowledgement never replaces Default on screen.');
+        assert.deepEqual(visibleColors, ['#080709'], 'The old Light acknowledgement never replaces Default on screen.');
         assert.equal(preview.actions.length, 2, 'Only the first and newest selections are saved.');
     } finally {
         await page.close();
@@ -1322,12 +1406,38 @@ test('scrolls stacked Server Status inside the desktop workspace and uses page s
             await page.waitForFunction(({ width, height }) => document.documentElement.scrollHeight === height &&
                 document.querySelector('#canvas').getBoundingClientRect().width === width, { width, height }, { timeout });
         };
+        const divider = [61, 58, 67];
+        const backdrop = [8, 7, 9];
+        const cpu = await metricsCardHeader(page, 'CPU');
+        const memory = await metricsCardHeader(page, 'Memory');
+        const network = await metricsCardHeader(page, 'Host Network');
+        const [sidebarRight] = await horizontalRuns(page, cpu.bottom - 5, 160, cpu.left, divider);
+        assert.equal(cpu.left - sidebarRight[1], 5, 'CPU starts beside the sidebar with a five-pixel gap.');
+        const sidebarBottom = coreDesktop.height - donationSlotHeight;
+        const donationEdge = sidebarRight[0] - 9;
+        await page.mouse.move(donationEdge, sidebarBottom + Math.floor(donationSlotHeight / 2));
+        await settleCanvas(page);
+        assert.deepEqual(await verticalRuns(page, donationEdge, sidebarBottom - 1, coreDesktop.height, backdrop),
+            [[sidebarBottom, coreDesktop.height]], 'The backdrop shows through the hovered donation box.');
+        await page.mouse.move(0, 0);
+        assert.equal(memory.left - cpu.right, 5, 'CPU and Memory have a five-pixel gap.');
+        assert.equal(coreDesktop.width - memory.right, 5, 'Memory uses the workspace’s outer gutter.');
+        const [, infoRight, controlsLeft] = await horizontalRuns(page, network.bottom - 5, cpu.left, memory.left,
+            divider);
+        assert.equal(controlsLeft[0] - infoRight[1], 5, 'Server Information and Panel Controls have a five-pixel gap.');
+        assert.deepEqual(await verticalRuns(page, 220, 45, cpu.top, divider), [[48, 49]],
+            'The first row of cards begins immediately under the header.');
+        const [betweenRows] = await verticalRuns(page, 220, cpu.bottom, network.top, backdrop, 2);
+        assert.equal(betweenRows[1] - betweenRows[0], 5, 'The two card rows have a five-pixel gap.');
+        const [beforeLogs] = await verticalRuns(page, 220, network.bottom, coreDesktop.height - 220, backdrop, 2);
+        assert.equal(beforeLogs[1] - beforeLogs[0], 5, 'The cards and Logs have a five-pixel gap.');
+
         const columns = { width: 890, height: 800 };
-        const stacked = { ...columns, width: 860 };
+        const stacked = { ...columns, width: 810 };
         await page.setViewportSize(stacked);
         await expectFullWidth(stacked);
         await settleCanvas(page);
-        const chartBands = () => verticalRuns(page, 215, 60, 550, [43, 39, 48], 14);
+        const chartBands = () => verticalRuns(page, 215, 48, 550, [43, 39, 48], 14);
         const initialBands = await chartBands();
         assert.ok(initialBands.length, 'Expected the stacked card title bands.');
         await page.mouse.move(420, 350);
@@ -1336,7 +1446,7 @@ test('scrolls stacked Server Status inside the desktop workspace and uses page s
         assert.notDeepEqual(await chartBands(), initialBands, 'Wheel scrolling moves the stacked cards.');
         assert.equal(await page.evaluate(() => scrollY), 0, 'The desktop document stays in place.');
 
-        await page.setViewportSize({ ...columns, width: 700 });
+        await page.setViewportSize({ ...columns, width: portrait.width });
         await page.waitForFunction(() => document.documentElement.scrollHeight > innerHeight &&
             document.documentElement.clientWidth < innerWidth, undefined, { timeout });
         await settleCanvas(page);
@@ -1346,7 +1456,17 @@ test('scrolls stacked Server Status inside the desktop workspace and uses page s
         }));
         assert.equal((await canvas.boundingBox()).width, width);
         assert.equal(scrollWidth, width);
-        await page.mouse.move(420, 350);
+        const [phoneCpu, phoneMemory] = await verticalRuns(page, 92, 245, 600, [43, 39, 48], 14);
+        assert.ok(phoneCpu && phoneMemory, 'Expected both top cards in the compact layout.');
+        const [[compactLeft], [, compactRight]] = await horizontalRuns(page, phoneCpu[1] - 5, 0, width, divider);
+        assert.equal(compactLeft, 5, 'Compact cards use the left workspace gutter.');
+        assert.equal(width - compactRight, 5, 'Compact cards use the right workspace gutter.');
+        const firstCardBorder = phoneCpu[0] - 1;
+        assert.deepEqual(await verticalRuns(page, compactRight - 10, 130, phoneCpu[0], backdrop),
+            [[firstCardBorder - donationSlotHeight, firstCardBorder]], 'The compact donation box is transparent.');
+        const [betweenCards] = await verticalRuns(page, 92, phoneCpu[1], phoneMemory[0], backdrop, 2);
+        assert.equal(betweenCards[1] - betweenCards[0], 5, 'Compact cards have the same five-pixel gap.');
+        await page.mouse.move(Math.floor(width / 2), 350);
         await page.mouse.wheel(0, 450);
         await page.waitForFunction(() => scrollY > 0, undefined, { timeout });
 
@@ -1361,10 +1481,10 @@ test('scrolls stacked Server Status inside the desktop workspace and uses page s
 
 test('filters Logs by source for display, search, and clipboard copy', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
-    const toolbarY = 613;
+    const toolbarY = 619;
     const filters = [
-        ['panel', 'Panel', 307], ['core', 'Core', 386], ['dns', 'DNS', 460],
-        ['network', 'Network', 560], ['internal', 'Internal', 657],
+        ['panel', 'Panel', 295], ['core', 'Core', 374], ['dns', 'DNS', 448],
+        ['network', 'Network', 548], ['internal', 'Internal', 645],
     ];
     const data = fixture();
     data.logs = filters.map(([source], index) => ({
@@ -1373,7 +1493,7 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
     const lines = data.logs.map(({ ts, level, message }, index) => `${ts} [${filters[index][1]}] [${level}] ${message}`);
     const copy = async () => {
         await page.evaluate(() => navigator.clipboard.writeText(''));
-        await click(page, 845, toolbarY);
+        await click(page, 833, toolbarY);
         await page.waitForFunction(async () => (await navigator.clipboard.readText()).length > 0, null, { timeout });
         return (await page.evaluate(() => navigator.clipboard.readText())).trimEnd().split('\n');
     };
@@ -1382,11 +1502,15 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
         await page.goto(workspace.url);
         await openView(page, 'About');
         await status(page, /5 log entries\./);
-        await page.mouse.move(1116, toolbarY + 6);
+        const [leftFrame] = await horizontalRuns(page, 655, 181, 189, [61, 58, 67]);
+        const [timestamp] = await horizontalRuns(page, 655, 189, 226, [181, 180, 197]);
+        assert.ok(leftFrame && timestamp, 'The entry frame and first timestamp are visible.');
+        assert.equal(timestamp[0] - leftFrame[1], 7, 'Log entries use a compact left inset.');
+        await page.mouse.move(1104, toolbarY + 6);
         await status(page, /Use spaces to require all terms, commas to match alternatives/);
         await page.mouse.move(0, 0);
-        await click(page, 695, toolbarY);
-        await page.mouse.move(826, toolbarY + 23);
+        await click(page, 683, toolbarY);
+        await page.mouse.move(814, toolbarY + 23);
         await status(page, /Follow new entries while you are at the bottom of Logs/);
         await page.keyboard.press('Escape');
         assert.deepEqual(await copy(), lines);
@@ -1396,10 +1520,10 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
             assert.deepEqual(await copy(), lines.filter((_, row) => row !== index));
             await click(page, x, toolbarY);
         }
-        await replaceText(page, 953, toolbarY, 'dns');
+        await replaceText(page, 941, toolbarY, 'dns');
         await status(page, /1 log entr(?:y|ies)\. Latest log: Fixture log 3/);
         assert.deepEqual(await copy(), [lines[2]]);
-        await click(page, 427, toolbarY); // The DNS label also toggles its checkbox.
+        await click(page, 415, toolbarY); // The DNS label also toggles its checkbox.
         await status(page, /0 log entries\./);
     } finally {
         await page.close();
@@ -1788,6 +1912,34 @@ test('checks both versions from Panel Controls and opens the panel update guide'
     const buttonX = 525;
     const busy = page.getByRole('img', { name: /Checking for updates\./ });
     const modal = page.getByRole('img', { name: /Panel update available\. Wave .* is available\./ });
+    const expectUpdateDot = async row => {
+        const { bottom } = await metricsCardHeader(page, 'Host Network');
+        const dividers = await verticalRuns(page, 418, bottom + 8, bottom + 180, [61, 58, 67]);
+        assert.ok(dividers[row - 1], 'Expected the latest-version row divider.');
+        const y = dividers[row - 1][0] + 12;
+        const screenshot = await page.screenshot({ clip: { x: 260, y: y - 7, width: 180, height: 15 } });
+        const { textRight, dotLeft } = await page.evaluate(async encoded => {
+            const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+            let textRight = -1;
+            let dotLeft = bitmap.width;
+            for (let i = 0; i < data.length; i += 4) {
+                const x = (i / 4) % bitmap.width;
+                const r = data[i], g = data[i + 1], b = data[i + 2];
+                // Include antialiased text pixels near the edge of each glyph.
+                if (r >= 150 && g >= 150 && b >= r) textRight = Math.max(textRight, x);
+                if (r === 255 && g === 195 && b === 106) dotLeft = Math.min(dotLeft, x);
+            }
+            return { textRight, dotLeft };
+        }, screenshot.toString('base64'));
+        assert.ok(textRight >= 0 && dotLeft < 180, 'The version and its update dot are visible.');
+        const gap = dotLeft - textRight - 1;
+        assert.ok(gap > 0 && gap <= 12, `The update dot is beside the version (gap ${gap}px).`);
+    };
     const startCheck = async (index, checkY) => {
         await click(page, buttonX, checkY);
         const check = await preview.action(index);
@@ -1821,6 +1973,7 @@ test('checks both versions from Panel Controls and opens the panel update guide'
         await page.goto(workspace.url);
         await openView(page, 'Server Status');
         await status(page, /Server Information\. Panel version 9\.4\.2\. Latest panel 9\.4\.3\. Panel update available\. Core version 1\.6\.0\. Latest core 1\.6\.0\./);
+        await expectUpdateDot(3);
         await status(page, /Check for updates\. Change core version\./);
         assert.equal(await modal.count(), 0, 'A check from an earlier session does not open a dialog.');
         const { checkY } = await versionControls(page);
@@ -1851,6 +2004,7 @@ test('checks both versions from Panel Controls and opens the panel update guide'
         Object.assign(core, { latest_version: '1.6.1', update_available: true, available_versions: ['1.6.1', '1.6.0'] });
         await finishCoreCheck();
         await status(page, /Latest core 1\.6\.1\. Core update available\./);
+        await expectUpdateDot(5);
         assert.equal(await modal.count(), 0, 'A newer core alone does not open the panel update dialog.');
 
         await startCheck(1, checkY);
@@ -1907,7 +2061,7 @@ test('opens and dismisses settings field help by mouse, keyboard, and touch', as
         const [domain] = await tlsInputRows(page);
         assert.ok(domain, 'Expected the TLS Domain input.');
         const [domainTop, domainBottom] = domain;
-        const marker = { x: 280, y: domainTop - 12 };
+        const marker = { x: 268, y: domainTop - 12 };
 
         await page.mouse.move(marker.x, marker.y);
         await help.waitFor({ timeout });
@@ -1936,7 +2090,7 @@ test('opens and dismisses settings field help by mouse, keyboard, and touch', as
     }
 });
 
-test('keeps global Settings tabs for the panel and core', async () => {
+test('joins the Settings tab strip to the pane edges and opens the divider under the selected tab', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     await mockPreview(page, fixture());
     try {
@@ -1944,10 +2098,89 @@ test('keeps global Settings tabs for the panel and core', async () => {
         await openView(page, 'Settings');
         const tabs = page.getByRole('tablist', { name: 'Settings tabs' });
         assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['Panel', 'Core']);
+        await settleCanvas(page);
+        const [strip] = await verticalRuns(page, 400, 48, 106, [26, 23, 28], 20);
+        assert.ok(strip, 'Expected the tab strip above the Settings content.');
+        const dividerColor = [61, 58, 67];
+        const readBorder = y => horizontalRuns(page, y, 0, desktop.width, dividerColor);
+        const crosses = (runs, x) => runs.some(([left, right]) => left <= x && x < right);
+        const tabMiddle = strip[0] + 14;
+        const frame = await readBorder(tabMiddle);
+        const [sidebarLeft, sidebarRight, leftFrame, leftTab] = frame;
+        const rightFrame = frame.at(-1);
+        assert.equal(sidebarLeft[0], 5, 'The sidebar sits five pixels from the left edge.');
+        assert.equal(desktop.width - rightFrame[1], 5, 'The workspace sits five pixels from the right edge.');
+        assert.deepEqual(await verticalRuns(page, 400, 45, strip[0], dividerColor), [[48, 49]],
+            'The workspace top border is the only stroke below the header.');
+        assert.equal(leftFrame[0] - sidebarRight[1], 5, 'The sidebar and workspace have a five-pixel gap.');
+        const backdrop = [8, 7, 9];
+        const gapX = Math.floor((sidebarRight[1] + leftFrame[0]) / 2);
+        assert.deepEqual(await verticalRuns(page, gapX, 45, tabMiddle, backdrop), [[45, tabMiddle]],
+            'The header color continues into the space between the sidebar and workspace.');
+        assert.deepEqual(await horizontalRuns(page, tabMiddle, sidebarRight[1], leftFrame[0], backdrop),
+            [[sidebarRight[1], leftFrame[0]]], 'The header color fills the entire gap.');
+        const scanX = rightFrame[0] - 9;
+        const [workspaceBottom, logsTop] = await verticalRuns(page, scanX, 550, 630, dividerColor);
+        assert.equal(logsTop[0] - workspaceBottom[1], 5, 'The workspace and Logs have a five-pixel gap.');
+        assert.deepEqual(await verticalRuns(page, scanX, workspaceBottom[1], logsTop[0], backdrop),
+            [[workspaceBottom[1], logsTop[0]]], 'The header color continues between the workspace and Logs.');
+        const logsBottom = (await verticalRuns(page, scanX, desktop.height - 8, desktop.height,
+            dividerColor)).at(-1);
+        assert.equal(desktop.height - logsBottom[1], 5, 'Logs sit five pixels from the bottom edge.');
+        const assertUnframedSettings = async () => {
+            const bottom = workspaceBottom[0];
+            assert.deepEqual(await horizontalRuns(page, bottom - 16, leftFrame[0], leftFrame[1] + 13, dividerColor),
+                [leftFrame], 'Only the workspace left border is visible beside the settings.');
+            assert.deepEqual(await horizontalRuns(page, bottom - 16, rightFrame[0] - 13, rightFrame[1], dividerColor),
+                [rightFrame], 'Only the workspace right border is visible beside the settings.');
+            assert.deepEqual(await verticalRuns(page, 900, bottom - 16, bottom + 1, dividerColor),
+                [workspaceBottom], 'Only the workspace bottom border is visible below the settings.');
+        };
+        await assertUnframedSettings();
+        const insideLeft = leftFrame[1];
+        const insideRight = rightFrame[0] - 1;
+        const firstTabLeft = leftTab[0];
+        assert.equal(firstTabLeft - insideLeft, 10, 'The first tab stays inset from the pane border.');
+        const panelLabel = [firstTabLeft + 6, firstTabLeft + 58];
+        const coreLabel = [firstTabLeft + 58, firstTabLeft + 101];
+        const panelCenter = firstTabLeft + 26;
+        const coreCenter = firstTabLeft + 82;
+        const primaryText = [234, 235, 255];
+        const secondaryText = [181, 180, 197];
+        const labelRuns = ([left, right], color) => horizontalRuns(page, tabMiddle + 1, left, right, color);
+        const assertLabelColors = async (active, inactive) => {
+            assert.ok((await labelRuns(active, primaryText)).length, 'The active tab uses the primary text color.');
+            assert.ok((await labelRuns(inactive, secondaryText)).length, 'The inactive tab uses the secondary text color.');
+            assert.equal((await labelRuns(inactive, primaryText)).length, 0, 'The inactive label has no primary text.');
+        };
+        const fill = await horizontalRuns(page, tabMiddle, insideLeft, insideRight + 1, [26, 23, 28]);
+        assert.equal(crosses(fill, insideLeft), true, 'The strip background reaches the left border.');
+        assert.equal(crosses(fill, insideRight), true, 'The strip background reaches the right border.');
+
+        const seam = strip[1];
+        const panel = await readBorder(seam);
+        assert.equal(crosses(panel, insideLeft), true, 'The divider joins the left pane border.');
+        assert.equal(crosses(panel, insideRight), true, 'The divider joins the right pane border.');
+        assert.equal(crosses(panel, firstTabLeft - 2), false, 'The selected outline curves into the left padding.');
+        assert.equal(crosses(panel, panelCenter), false, 'The divider opens beneath Panel.');
+        assert.equal(crosses(panel, coreCenter), true, 'The divider continues beneath inactive Core.');
+        assert.equal(crosses(await readBorder(seam - 1), 400), false);
+        assert.equal(crosses(await readBorder(seam + 1), 400), false, 'The divider is one pixel thick.');
+        await assertLabelColors(panelLabel, coreLabel);
+
         await tabs.getByRole('tab', { name: 'Panel' }).focus();
         await page.keyboard.press('End');
         await status(page, /Core tab\./);
         assert.equal(await tabs.getByRole('tab', { name: 'Core', selected: true }).count(), 1);
+        await settleCanvas(page);
+        await assertUnframedSettings();
+        assert.deepEqual(await horizontalRuns(page, 500, insideLeft, insideRight, [138, 132, 149]), [],
+            'The Core options have no extra outline inside the Settings pane.');
+        const core = await readBorder(seam);
+        assert.equal(crosses(core, firstTabLeft - 2), true, 'The divider returns to the left of inactive Panel.');
+        assert.equal(crosses(core, panelCenter), true, 'The divider returns beneath inactive Panel.');
+        assert.equal(crosses(core, coreCenter), false, 'The opening moves beneath Core.');
+        await assertLabelColors(coreLabel, panelLabel);
     } finally {
         await page.close();
     }

@@ -4,6 +4,7 @@
 
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 
@@ -26,7 +27,7 @@ using Palette = std::array<ImU32, index(Color::count)>;
 constexpr auto standard = [] {
     Palette colors{};
     colors[index(Color::canvas)] = rgb(startup_canvas);
-    colors[index(Color::header)] = rgb(0x080709);
+    colors[index(Color::header)] = rgb(startup_header);
     colors[index(Color::inset)] = rgb(0x0D0B0E);
     colors[index(Color::pane)] = rgb(0x1F1B22);
     colors[index(Color::toolbar)] = rgb(0x1A171C);
@@ -296,6 +297,120 @@ void draw_inset_frame(ImDrawList& draw, ImVec2 min, ImVec2 max)
     draw.AddRect(min, max, packed(Color::divider), pane_radius, border_width, ImDrawFlags_RoundCornersBottom);
 }
 
+void draw_tab_strip(ImVec2 min, ImVec2 max, Color background, float top_rounding)
+{
+    if (max.x <= min.x) {
+        return;
+    }
+    auto& draw = *ImGui::GetWindowDrawList();
+    draw.AddRectFilled(min, max, ImGui::GetColorU32(packed(background)), top_rounding,
+                       ImDrawFlags_RoundCornersTop);
+    draw.AddRectFilled({min.x, max.y - border_width}, max, ImGui::GetColorU32(packed(Color::divider)));
+}
+
+void draw_tab(ImDrawList& draw, ImVec2 min, ImVec2 max, bool selected, bool hovered, Color surface)
+{
+    if (!selected) {
+        constexpr float inset = 2;
+        if (hovered && max.x - min.x > 2 * inset) {
+            draw.AddRectFilled({min.x + inset, min.y + inset}, {max.x - inset, max.y - inset},
+                               ImGui::GetColorU32(packed(Color::hover)), control_radius);
+        }
+        return;
+    }
+
+    constexpr float half_stroke = border_width / 2;
+    const float left = min.x + half_stroke;
+    const float right = max.x - half_stroke;
+    const float top = min.y + half_stroke;
+    const float seam = max.y - half_stroke;
+    // pane tabs use 6px plus the stroke width for both cap and shoulders.
+    const float radius = std::min({pane_radius + half_stroke, (right - left) / 2, (seam - top) / 2});
+    if (radius <= 0) {
+        return;
+    }
+    const auto trace_outline = [&] {
+        draw.PathArcToFast({left - radius, seam - radius}, radius, 3, 0);
+        draw.PathArcToFast({left + radius, top + radius}, radius, 6, 9);
+        draw.PathArcToFast({right - radius, top + radius}, radius, 9, 12);
+        draw.PathArcToFast({right + radius, seam - radius}, radius, 6, 3);
+    };
+
+    // Extend the fill through the separator before drawing the open outline.
+    draw.PathLineTo({left - radius, max.y});
+    trace_outline();
+    draw.PathLineTo({right + radius, max.y});
+    draw.PathFillConcave(ImGui::GetColorU32(packed(surface)));
+    trace_outline();
+    draw.PathStroke(ImGui::GetColorU32(packed(Color::divider)), border_width);
+}
+
+void dim_tab_label(ImDrawList& draw, int first_vertex, int last_vertex)
+{
+    const auto text = ImGui::GetColorU32(ImGuiCol_Text);
+    const auto muted = ImGui::GetColorU32(packed(Color::secondary_text));
+    // The label, focus ring, and any overflow arrows are emitted together.
+    for (int i = first_vertex; i < last_vertex; ++i) {
+        if (draw.VtxBuffer[i].col == text) {
+            draw.VtxBuffer[i].col = muted;
+        }
+    }
+}
+
+bool begin_tab_bar(const char* id, ImGuiTabBarFlags flags)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_TabBarBorderSize, 0);
+    const bool visible = ImGui::BeginTabBar(id, flags);
+    ImGui::PopStyleVar();
+    if (visible) {
+        const auto& pane = *ImGui::GetCurrentWindowRead();
+        const auto& bounds = ImGui::GetCurrentContext()->CurrentTabBar->BarRect;
+        draw_tab_strip({pane.InnerRect.Min.x + pane.WindowBorderSize, bounds.Min.y},
+                       {pane.InnerRect.Max.x - pane.WindowBorderSize, bounds.Max.y});
+    }
+    return visible;
+}
+
+bool begin_tab_item(const char* label, ImGuiTabItemFlags flags)
+{
+    auto* draw = ImGui::GetWindowDrawList();
+    // Keep ImGui's labels, focus ring, and scroll buttons above the custom fill.
+    ImDrawListSplitter layers;
+    layers.Split(draw, 2);
+    layers.SetCurrentChannel(draw, 1);
+    constexpr std::array fills{ImGuiCol_Tab, ImGuiCol_TabHovered, ImGuiCol_TabSelected, ImGuiCol_TabDimmed,
+                               ImGuiCol_TabDimmedSelected};
+    for (const auto fill : fills) {
+        ImGui::PushStyleColor(fill, packed(Color::transparent));
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_TabBorderSize, 0);
+    const int first_vertex = draw->VtxBuffer.Size;
+    const bool selected = ImGui::BeginTabItem(label, nullptr, flags);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(static_cast<int>(fills.size()));
+    if (!selected) {
+        dim_tab_label(*draw, first_vertex, draw->VtxBuffer.Size);
+    }
+    if (ImGui::IsItemVisible()) {
+        layers.SetCurrentChannel(draw, 0);
+        const auto* bar = ImGui::GetCurrentContext()->CurrentTabBar;
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        // Let the shoulders reach into the padding at the ends of the strip.
+        // While scrolling, keep them inside the tab viewport and clear of its buttons.
+        const bool at_left_end = bar->ScrollingAnim == 0 && bar->ScrollingRectMinX == bar->BarRect.Min.x &&
+                                 !(bar->Flags & ImGuiTabBarFlags_TabListPopupButton);
+        const bool at_right_end = !bar->ScrollButtonEnabled && bar->ScrollingRectMaxX == bar->BarRect.Max.x;
+        const float left = at_left_end ? draw->GetClipRectMin().x : bar->ScrollingRectMinX;
+        const float right = at_right_end ? draw->GetClipRectMax().x : bar->ScrollingRectMaxX;
+        draw->PushClipRect({left, min.y}, {right, max.y}, true);
+        draw_tab(*draw, min, max, selected, ImGui::IsItemHovered());
+        draw->PopClipRect();
+    }
+    layers.Merge(draw);
+    return selected;
+}
+
 void apply(Appearance appearance)
 {
     const auto& palettes = appearance.high_contrast ? high_contrast_presets : presets;
@@ -309,11 +424,11 @@ void apply(Appearance appearance)
     style.ChildRounding = square_radius;
     style.FrameRounding = control_radius;
     style.GrabRounding = control_radius;
-    style.ScrollbarRounding = scrollbar_radius;
+    style.ScrollbarRounding = control_radius;
     style.MenuItemRounding = control_radius;
     style.SelectableRounding = square_radius;
-    style.PopupRounding = popup_radius;
-    style.TabRounding = tab_radius;
+    style.PopupRounding = outer_radius;
+    style.TabRounding = control_radius;
     style.WindowBorderSize = border_width;
     style.ChildBorderSize = border_width;
     style.PopupBorderSize = border_width;
@@ -324,6 +439,8 @@ void apply(Appearance appearance)
     style.SeparatorSize = border_width;
     style.SeparatorTextBorderSize = border_width;
     style.ScrollbarSize = scrollbar_size;
+    style.SymbolArrowSizeFactor = {0.60f, 0.70f};
+    style.SymbolArrowThicknessFactor = 0;
     style.DisabledAlpha = appearance.high_contrast ? 0.70f : 0.55f;
 
     const auto set = [&style](ImGuiCol slot, Color color) { style.Colors[slot] = rgba(color); };

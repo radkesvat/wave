@@ -210,7 +210,6 @@ std::optional<std::string> family_card(const NodeLibraryFamily& family, std::str
         float x = start_x;
         float y = stacked ? text_y + text_h + gap : pos.y + (height - button_h) / 2;
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.87f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6 * scale);
         for (const auto& choice : family.choices) {
             ImGui::SetCursorScreenPos({x, y});
             ImGui::PushID(&choice);
@@ -229,7 +228,6 @@ std::optional<std::string> family_card(const NodeLibraryFamily& family, std::str
                 x += button_w + gap;
             }
         }
-        ImGui::PopStyleVar();
         ImGui::PopFont();
         ImGui::SetCursorScreenPos(pos);
         ImGui::Dummy({width, height});
@@ -253,13 +251,11 @@ NodeTypePicker::NodeTypePicker(std::string_view selected)
     }
 }
 
-std::optional<std::string> draw_node_type_picker(NodeTypePicker& picker, std::string_view selected,
-                                                 float height_limit)
+std::optional<std::string> draw_node_type_picker(NodeTypePicker& picker, std::string_view selected)
 {
     const float scale = ImGui::GetFontSize() / theme::secondary_font_size;
     const float width = ImGui::GetContentRegionAvail().x;
     const bool compact = width < 670 * scale;
-    const auto top = ImGui::GetCursorScreenPos();
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.48f);
     ImGui::TextUnformatted("Node library");
     ImGui::PopFont();
@@ -297,8 +293,8 @@ std::optional<std::string> draw_node_type_picker(NodeTypePicker& picker, std::st
         }
         ImGui::PopStyleVar();
     }
-    const float height =
-        std::clamp(height_limit - (ImGui::GetCursorScreenPos().y - top.y) - 2, 90 * scale, 425 * scale);
+    const float height = std::max(90 * scale, ImGui::GetContentRegionAvail().y);
+    const float bottom = ImGui::GetCursorScreenPos().y + height;
     if (!compact) {
         category_rail(picker, 186 * scale, height, scale);
         ImGui::SameLine(0, 14 * scale);
@@ -322,7 +318,7 @@ std::optional<std::string> draw_node_type_picker(NodeTypePicker& picker, std::st
         ImGui::SameLine();
         ImGui::TextDisabled("%s", total.c_str());
     }
-    const float list_height = height - (show_heading ? ImGui::GetTextLineHeightWithSpacing() : 0);
+    const float list_height = bottom - ImGui::GetCursorScreenPos().y;
     if (picker.reset_scroll) {
         ImGui::SetNextWindowScroll({0, 0});
         picker.reset_scroll = false;

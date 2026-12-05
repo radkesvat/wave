@@ -34,8 +34,8 @@ async function fillDrawerInput(page, index, value) {
 }
 
 async function drawerTabY(page) {
-    const borders = await verticalRuns(page, 922, 20, 365, [138, 132, 149], 15);
-    const tabs = borders.find(([top, bottom]) => bottom - top < 32);
+    // Sample the uninterrupted strip to the right of the tabs.
+    const [tabs] = await verticalRuns(page, 1170, 20, 365, [26, 23, 28], 18);
     assert.ok(tabs, 'Expected the user editor tabs.');
     return (tabs[0] + tabs[1]) / 2;
 }
@@ -54,7 +54,7 @@ async function submitCreate(page) {
 
 async function reviewDrawerDraft(page) {
     // Retry, when shown, precedes the review button above the editor tabs.
-    const buttons = await verticalRuns(page, 851, 30, 365, [69, 64, 79], 12);
+    const buttons = await verticalRuns(page, 862, 30, 365, [69, 64, 79], 12);
     const review = buttons.at(-1);
     assert.ok(review, 'Expected the draft review action.');
     await click(page, 930, (review[0] + review[1]) / 2);

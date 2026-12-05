@@ -84,7 +84,7 @@ inline float button_width(const char* label)
 inline bool begin_settings_card(const char* title, float width)
 {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 8});
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::control_radius);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(theme::Color::pane));
     ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(theme::Color::divider));
     const bool visible = ImGui::BeginChild(title, {width, 0},

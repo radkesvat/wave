@@ -1,10 +1,10 @@
 include(FetchContent)
 option(WAVE_ENABLE_UI_DEMOS "Include the Dear ImGui and ImPlot demos in the Tools menu" OFF)
 
-# Dear ImGui v1.93.0. Pin the archive to both its commit and content hash.
+# Dear ImGui v1.93.1. Pin the archive to both its commit and content hash.
 FetchContent_Declare(imgui
-    URL https://codeload.github.com/ocornut/imgui/tar.gz/c1aaac65e896a45f81f47a4d68f9959e0f86c859
-    URL_HASH SHA256=b3d8f99838bb3ff05e14185562345f85e00c032da4d8fc277608d7898d847114
+    URL https://codeload.github.com/ocornut/imgui/tar.gz/1ddd7ee13d12cf2663ca175141e38398fab39711
+    URL_HASH SHA256=746b8d9c2e5c636cb539b5495db4085b58bf724ec6d3f91d4a2dd2e02780196f
 )
 FetchContent_MakeAvailable(imgui)
 
@@ -70,6 +70,7 @@ configure_file("${lossless_json_SOURCE_DIR}/LICENSE.md"
     "${CMAKE_BINARY_DIR}/site/licenses/lossless-json.txt" COPYONLY)
 
 set(WAVE_STARTUP_CANVAS 080C10)
+set(WAVE_STARTUP_HEADER 080709)
 set(WAVE_STARTUP_TEXT EAEBFF)
 set(wave_shell "${CMAKE_CURRENT_BINARY_DIR}/shell.html")
 set(node_stats_controls "${CMAKE_CURRENT_SOURCE_DIR}/node-stats-controls.js")

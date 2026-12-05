@@ -2169,14 +2169,14 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
     if (password_only) {
         view::wrapped(std::format("Account {}", state.user_id));
         edit_password(state, "New password", "Required", {}, writable);
-    } else if (ImGui::BeginTabBar("User editor sections")) {
+    } else if (theme::begin_tab_bar("User editor sections")) {
         for (const auto section : {Section::account, Section::others, Section::stats}) {
             if (creating && section == Section::stats) {
                 continue;
             }
             const bool reset_account = state.open_account && section == Section::account;
             const auto flags = reset_account ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-            if (!ImGui::BeginTabItem(section_name(section), nullptr, flags)) {
+            if (!theme::begin_tab_item(section_name(section), flags)) {
                 continue;
             }
             state.section = section;
@@ -3568,20 +3568,16 @@ void render_config_users_confirmation(ConfigUsersState* state, PreviewSession& s
     select_user(*state, Editor::none);
 }
 
-void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session, float left,
-                                float content_width, bool narrow)
+void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session, float right, float width)
 {
     if (!editor_uses_drawer(state.editor)) {
         return;
     }
     state.scroll_bounds = {};
     const auto visible = visible_canvas(false);
-    if (visible.height <= 0 || content_width <= 0) {
+    if (visible.height <= 0 || width <= 0) {
         return;
     }
-    const float desktop_width = std::floor(content_width * 0.4f);
-    const float width = narrow || desktop_width < 320 ? content_width : desktop_width;
-    const float right = left + content_width;
     const auto now = ImGui::GetTime();
     const bool opening = !state.drawer_started;
     // Let browser caret reveal scroll the document while a phone keyboard overlays the drawer.

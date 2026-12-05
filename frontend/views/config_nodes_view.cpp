@@ -1776,45 +1776,86 @@ void draw_node_error_box(std::string_view errors, bool compact, float scale)
     ImGui::EndChild();
 }
 
-bool settings_view_tab(const char* label, bool active, bool compact)
+void draw_node_settings_tabs(State& state, bool compact, float inset)
 {
-    ImGui::PushStyleColor(ImGuiCol_Button, theme::rgba(active ? Color::selected : Color::toolbar));
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(active ? Color::primary_text : Color::secondary_text));
+    constexpr std::array labels{"Fields", "Settings JSON"};
+    const float height = compact ? 40.f : ImGui::GetFrameHeight();
+    const auto origin = ImGui::GetCursorScreenPos();
+    const float top = origin.y;
+    const float bottom = top + height;
+    const auto& pane = *ImGui::GetCurrentWindowRead();
+    const auto frame = pane.Rect();
+    auto* draw = ImGui::GetWindowDrawList();
+    // Frame the form from the tab divider down so the strip has an open top edge.
+    draw->PushClipRect(pane.OuterRectClipped.Min, pane.OuterRectClipped.Max);
+    draw->AddRect({frame.Min.x, bottom - theme::border_width}, frame.Max,
+                  ImGui::GetColorU32(packed(Color::divider)), theme::pane_radius, theme::border_width,
+                  ImDrawFlags_RoundCornersBottom);
+    theme::draw_tab_strip(frame.Min, {frame.Max.x, bottom}, Color::inset, theme::pane_radius);
+    draw->PopClipRect();
+    ImGui::SetCursorScreenPos({origin.x + inset, top});
+
+    ImDrawListSplitter layers;
+    layers.Split(draw, 2);
+    layers.SetCurrentChannel(draw, 1);
+    const auto transparent = theme::rgba(Color::transparent);
+    ImGui::PushStyleColor(ImGuiCol_Button, transparent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, transparent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, transparent);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-    const bool pressed =
-        ImGui::Button(label, {button_width(label) + 10, compact ? 40.f : ImGui::GetFrameHeight()});
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
-    if (active) {
-        const auto min = ImGui::GetItemRectMin();
-        const auto max = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddLine({min.x + 5, max.y - 1}, {max.x - 5, max.y - 1},
-                                            packed(Color::accent), theme::selection_width);
+    std::array<ImRect, labels.size()> bounds;
+    std::array<bool, labels.size()> hovered;
+    std::array<int, labels.size() + 1> label_vertices;
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        if (i != 0) {
+            ImGui::SameLine();
+        }
+        const auto* label = labels[i];
+        label_vertices[i] = draw->VtxBuffer.Size;
+        if (ImGui::Button(label, {button_width(label) + 10, height})) {
+            state.settings_json_view = i != 0;
+        }
+        bounds[i] = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        hovered[i] = ImGui::IsItemHovered();
     }
-    return pressed;
+    label_vertices.back() = draw->VtxBuffer.Size;
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+
+    const std::size_t inactive = state.settings_json_view ? 0 : 1;
+    theme::dim_tab_label(*draw, label_vertices[inactive], label_vertices[inactive + 1]);
+    layers.SetCurrentChannel(draw, 0);
+    draw->PushClipRect({draw->GetClipRectMin().x, top}, {draw->GetClipRectMax().x, bottom}, true);
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        theme::draw_tab(*draw, bounds[i].Min, bounds[i].Max, (i != 0) == state.settings_json_view, hovered[i],
+                        Color::toolbar);
+    }
+    draw->PopClipRect();
+    layers.Merge(draw);
+    ImGui::SetCursorScreenPos({origin.x, bottom});
 }
 
 void node_settings_controls(State& state, bool adding, Json& settings, const std::string& settings_error,
-                            bool compact)
+                            bool compact, ImVec2 padding)
 {
-    if (settings_view_tab("Fields", !state.settings_json_view, compact)) {
-        state.settings_json_view = false;
-    }
-    ImGui::SameLine();
-    if (settings_view_tab("Settings JSON", state.settings_json_view, compact)) {
-        state.settings_json_view = true;
-    }
-    ImGui::Separator();
-    ImGui::Spacing();
+    draw_node_settings_tabs(state, compact, padding.x);
 
-    // On phones the details and fields share one scroll area. On desktop keep the tabs above the scrolling
-    // fields.
+    // Pad the fields inside their child so the desktop scrollbar sits against the frame.
+    // On phones the fields grow with the form and scroll together with Node details.
+    auto child_flags = ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding;
+    ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoBackground;
+    if (compact) {
+        child_flags |= ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize;
+        window_flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    }
     if (!compact && ImGui::IsWindowAppearing()) {
         ImGui::SetNextWindowScroll({0, 0});
     }
-    const bool show_contents =
-        compact || ImGui::BeginChild(state.settings_json_view ? "JSON editor" : "Guided fields", {},
-                                     ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius - theme::border_width);
+    const bool show_contents = ImGui::BeginChild(state.settings_json_view ? "JSON editor" : "Guided fields",
+                                                 {}, child_flags, window_flags);
+    ImGui::PopStyleVar(2);
     if (show_contents) {
         if (state.settings_json_view || state.custom_json) {
             if (ImGui::Checkbox("Custom JSON", &state.custom_json)) {
@@ -1850,17 +1891,7 @@ void node_settings_controls(State& state, bool adding, Json& settings, const std
                     wrapped("Clear Custom JSON to edit these fields.", Color::secondary_text);
                 }
                 ImGui::BeginDisabled(state.custom_json || !settings_error.empty());
-                auto& window = *ImGui::GetCurrentWindow();
-                // Compact layouts scroll outside the padded panels. The desktop fields scroll flush with
-                // their own scrollbar, so inset both the framed headings and the full-width inputs.
-                const float gutter = !compact && window.ScrollbarY ? ImGui::GetStyle().FramePadding.x : 0.f;
-                const float work_right = window.WorkRect.Max.x;
-                const float content_right = window.ContentRegionRect.Max.x;
-                window.WorkRect.Max.x -= gutter;
-                window.ContentRegionRect.Max.x -= gutter;
                 const bool changed = edit_setting_fields(state, settings, adding, fields);
-                window.WorkRect.Max.x = work_right;
-                window.ContentRegionRect.Max.x = content_right;
                 ImGui::EndDisabled();
                 if (changed && !state.custom_json && settings_error.empty()) {
                     state.settings_text = settings.dump(2);
@@ -1869,24 +1900,23 @@ void node_settings_controls(State& state, bool adding, Json& settings, const std
             }
         }
     }
-    if (!compact) {
-        ImGui::EndChild();
-    }
+    ImGui::EndChild();
 }
 
 constexpr float node_panel_padding_x = 12;
 
-bool begin_node_panel(const char* id, float width, bool compact, float scale)
+bool begin_node_panel(const char* id, float width, bool compact, ImVec2 padding,
+                      ImGuiWindowFlags window_flags = 0, Color border = Color::divider)
 {
     auto flags = ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened;
     if (compact) {
         flags |= ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize;
     }
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(Color::toolbar));
-    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
+    ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(border));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {node_panel_padding_x * scale, 10 * scale});
-    const bool visible = ImGui::BeginChild(id, {width, 0}, flags);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
+    const bool visible = ImGui::BeginChild(id, {width, 0}, flags, window_flags);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
     return visible;
@@ -1984,7 +2014,8 @@ void draw_node_settings(State& state, bool adding)
         settings = Json::object();
     }
 
-    if (begin_node_panel("Node details", compact ? 0.f : 218.f * scale, compact, scale)) {
+    const ImVec2 field_padding{panel_inset, 10 * scale};
+    if (begin_node_panel("Node details", compact ? 0.f : 218.f * scale, compact, field_padding)) {
         node_details(state, adding, settings);
         draw_node_error_box(node_editor_errors(state), compact, scale);
     }
@@ -1994,8 +2025,12 @@ void draw_node_settings(State& state, bool adding)
     }
     // Keep the previous fields pass's diagnostics available until Node details has rendered.
     state.setting_structure_errors.clear();
-    if (begin_node_panel("Node options", 0, compact, scale)) {
-        node_settings_controls(state, adding, settings, state.settings_error, compact);
+    constexpr float border = theme::border_width;
+    if (begin_node_panel("Node options", 0, compact, {border, border},
+                         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse,
+                         Color::transparent)) {
+        node_settings_controls(state, adding, settings, state.settings_error, compact,
+                               {field_padding.x - border, field_padding.y});
     }
     ImGui::EndChild();
 }
@@ -2024,7 +2059,7 @@ void edit_node(State& state, bool adding)
             ImGui::SetScrollY(0);
         }
         if (library) {
-            choice = draw_node_type_picker(*state.type_picker, state.node_type, height);
+            choice = draw_node_type_picker(*state.type_picker, state.node_type);
         } else {
             settings_page = ImGui::GetCurrentWindow();
             draw_node_settings(state, adding);

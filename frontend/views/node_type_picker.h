@@ -20,7 +20,6 @@ struct NodeTypePicker {
     bool reset_scroll = true;
 };
 
-std::optional<std::string> draw_node_type_picker(NodeTypePicker& picker, std::string_view selected,
-                                                 float height_limit);
+std::optional<std::string> draw_node_type_picker(NodeTypePicker& picker, std::string_view selected);
 
 } // namespace wave

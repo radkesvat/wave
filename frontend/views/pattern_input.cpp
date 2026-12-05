@@ -77,10 +77,9 @@ void draw_board(const PatternBoard& board, std::string_view trace, ImVec2 pointe
     const auto [origin, size, clip] = board;
     const auto bottom = origin + ImVec2{size, size};
     const float scale = size / pattern_board_size;
-    const float rounding = 16 * scale;
     draw.PushClipRect(clip.Min, clip.Max, true);
-    draw.AddRectFilled(origin, bottom, ink(Color::inset), rounding);
-    draw.AddRect(origin, bottom, ink(Color::divider), rounding);
+    draw.AddRectFilled(origin, bottom, ink(Color::inset), theme::pane_radius);
+    draw.AddRect(origin, bottom, ink(Color::divider), theme::pane_radius);
 
     // The corner guides and dotted lattice sit behind the interactive nodes.
     for (int y : {-1, 1}) {

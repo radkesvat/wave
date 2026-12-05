@@ -12,7 +12,7 @@ For a prebuilt Linux package, see [Install and manage a Wave release](installing
 - CMake 3.24 or newer and Ninja on your `PATH`
 - Git and Python 3 for the Emscripten SDK setup
 - Emscripten SDK 7.0.1
-- Network access on the first build to fetch Dear ImGui v1.93.0, RKS_implot
+- Network access on the first build to fetch Dear ImGui v1.93.1, RKS_implot
   commit `1cacbfd`, nlohmann/json v3.12.0, utf8proc v2.12.0, Brotli v1.2.1,
   xterm.js 6.0.0, its Fit Addon 0.11.0, vanilla-jsoneditor 3.13.1,
   lossless-json 4.3.4, and the SDK's SDL2 port.
@@ -74,10 +74,24 @@ Wave starts with a near-black canvas, charcoal panes, and lavender text.
 The active navigation row has a near-black fill and an orange right edge.
 Orange also marks keyboard focus and highlighted values. Green indicates
 success or an enabled state. Blue indicates links and information, amber
-indicates warnings, and coral indicates errors. Panes and controls use
-rounded corners. Tab corners have a radius of 2 logical pixels, matching
-the old panel's Default theme. Table rows, plot grids, and progress fills
-keep straight edges. Borders use logical pixels so they scale with the canvas.
+indicates warnings, and coral indicates errors. Controls and scrollbar thumbs
+use a 4-pixel corner radius. Inset panes and cards use 6 pixels. Outer panes
+and popups use 8 pixels. Table rows, plot grids, and progress fills have
+straight edges. Corner radii and borders use logical pixels so they scale
+with the canvas. [VS Code Modern UI corner radii](https://github.com/microsoft/vscode/blob/1.149.0/src/vs/workbench/contrib/modernUI/browser/media/roundedCorners.css)
+[VS Code floating panes](https://github.com/microsoft/vscode/blob/1.149.0/src/vs/workbench/browser/media/floatingPanels.css)
+
+The workspace starts directly below the header and leaves 5 pixels at the
+left, right, and bottom edges. A 5-pixel gap separates the sidebar from the
+main pane on desktop and the donation box from the main pane on narrow screens.
+The same gap separates the sidebar from the donation box and the main pane from
+Logs. The header background continues through these gaps and around the panes.
+
+The tab strip and divider span the pane's inner width. The divider opens
+beneath the selected tab, whose 1-pixel outline follows its 7-pixel corners
+and curves into the divider on either side. Inactive tab labels use the
+theme's secondary text color. Keyboard focus has its own outline.
+[VS Code connected pane tabs](https://github.com/microsoft/vscode/blob/1.149.0/src/vs/workbench/contrib/modernUI/browser/media/connectedPaneTabs.css)
 
 Action buttons across the workspace and dialogs use a lighter fill, a subtle
 shadow, and distinct colors for hover and press. Disabled buttons have a flat,
@@ -92,10 +106,9 @@ The tall, scrollable phone workspace keeps its layout and touch coordinates
 when Wave reduces the canvas pixel density to fit WebGL framebuffer limits.
 
 The frontend theme defines the shared colors and geometry for ImGui widgets
-and custom drawing. `WAVE_STARTUP_CANVAS` and `WAVE_STARTUP_TEXT` in the
-frontend CMake file also generate the browser shell and a C++ swatch header.
-Rebuilding after a swatch change updates both the loading screen and the
-canvas with no additional asset requests.
+and custom drawing. The frontend CMake file generates the browser shell and
+C++ swatches. `WAVE_STARTUP_HEADER` and `WAVE_STARTUP_TEXT` supply the loading
+screen colors, and `WAVE_STARTUP_CANVAS` supplies the default work pane fill.
 
 Choose **Menu → Theme** to switch between **Default**, **Light**, **Classic**,
 **Dark**, and **Darker**. The choice applies to the workspace, charts, node
@@ -281,9 +294,9 @@ disabling TLS take effect after a manual restart. [TLS configuration](authentica
 
 The sidebar starts with **Server Status**, followed by the WaterWall configs.
 **Console**, **Settings**, and **About** are pinned to the bottom of the desktop
-sidebar and share the last row on narrow screens. The dashed donation box sits
-below the sidebar and matches its width and corner rounding. Select the box to
-open **About**. The box shows a cat for **no donation** and for donations of
+sidebar and share the last row on narrow screens. The transparent donation box
+sits below the sidebar and matches its width. Select the box to open **About**.
+The box shows a cat for **no donation** and for donations of
 **1 USD**, **3 USD**, **5 USD**, **10 USD**, **15 USD**, and **30 USD**. The
 **50+ USD** choice uses the Gigachad sticker. Before the first answer, the box
 shows **no donation**. When a reminder is due, it shows **donation?** with the
@@ -309,14 +322,14 @@ same track, hover, and drag colors in each contrast mode. Classic page
 scrollbars use those colors and rounded ends where browser styling is
 supported. Overlay scrollbars use the browser's native appearance.
 
-Server Status shows CPU and Memory in the top row when the work pane is
-wide enough. Server Information and Panel Controls each have their own card
-under CPU, beside Host Network. When space is tight, the five cards stack in order
-from CPU and Memory through Server Information, Panel Controls, and Host Network.
+Server Status cards fill the workspace beside the sidebar and use the same
+5-pixel gap as the other panes. CPU and Memory share the top row when there
+is enough room. Server Information and Panel Controls sit below CPU, beside
+Host Network. On narrower screens the five cards stack in the same order.
 Each plot shows current readings in a legend inside its upper-left corner.
 On a phone, swipe through the cards to reach Logs.
-On desktop, scroll inside the work pane when the cards stack or the window
-is short. Logs stays in place, and the header uses the full canvas width.
+On desktop, scroll the cards when they stack or the window is short. Logs
+stays in place, and the header uses the full canvas width.
 The column count follows the browser viewport width.
 
 `--site-dir` selects a frontend build directory relative to the current
@@ -385,8 +398,8 @@ decimal GB. Stacked virtual interfaces can count traffic on more than one link.
 [Linux procfs](https://docs.kernel.org/filesystems/proc.html), [Linux interface statistics](https://docs.kernel.org/networking/statistics.html)
 
 CPU and network rates become available after the first sampling interval.
-The **Live** charts show up to 19 recent samples. Use the range menu in a
-chart's header to change that chart to **Last 24 hours**, **Last 7 days**,
+The **Live** charts show up to 30 seconds of recent half-second samples.
+Use the range menu in a chart's header to select **Last 24 hours**, **Last 7 days**,
 **Last 30 days**, or a **Custom range**. Wave stores UTC timestamps and
 displays them in the browser's local time zone. Long ranges show averages
 and min/max bands. A slim marker along the bottom of the chart marks gaps
@@ -493,8 +506,8 @@ that omits `input_window`, the browser limits the WebSocket's outgoing buffer.
 
 Wave and WaterWall have independent versions. **Server Information** shows
 the running Wave version, the selected WaterWall version, and the latest known
-version of each. A warning-colored dot marks a newer version. The selected
-WaterWall version also appears in **Settings → Core** and **Version
+version of each. A warning-colored dot appears beside a newer version. The
+selected WaterWall version also appears in **Settings → Core** and **Version
 information**. The backend uses one active WaterWall schematic.
 When `wave-db.json` lacks `waterwall_version`, startup selects 1.6.0 and
 saves it after validating its schematic. Wave reuses the saved selection on
@@ -731,7 +744,8 @@ Select a config in the sidebar and open the **Nodes** tab. Use the graph's
 **Connector** to configure a `TcpConnector`. Browse other categories by
 purpose, or search across all categories by family or type name. **Other**
 lists any types from the selected schematic that have no assigned category.
-Choosing a type slides its settings into the same window. **Back**, beside
+Choosing a type slides its settings into the same window. The library and
+settings fill the same space above the footer. **Back**, beside
 **Add node** or **Apply changes**, returns to the library. Reselecting the
 current type keeps your edits. In **Edit node**, **Back to settings** also
 returns to the current type. Choosing a different type keeps the node name
@@ -751,11 +765,13 @@ a node card to open its editor. The graph labels links
 defined in WaterWall settings, including split paths, pairs, fallbacks,
 authentication dependencies, and route targets.
 In **Node details**, enter a unique name and choose the next node when the type
-supports one. On wider screens these details sit beside the settings. On a
-phone they appear above the settings. The box at the bottom of **Node details**
-appears only when there’s a node editor error. Use **Fields** for the selected
-type’s controls and value checks. The bundled 1.6.0 schematic includes named
-targets, Router rules, and SniffRouter routes. Expand a list to edit its entries.
+supports one. On wider screens these details sit beside the settings. The
+settings tabs stay above the scrolling fields, and the scrollbar runs along
+the frame. On a phone the details appear above the settings, and both scroll
+together. The box at the bottom of **Node details** appears only when there’s a
+node editor error. Use **Fields** for the selected type’s controls and value
+checks. The bundled 1.6.0 schematic includes named targets, Router rules, and
+SniffRouter routes. Expand a list to edit its entries.
 The trash button removes its row, and **+ Add entry** appends a row at the end.
 Object entries show a name, address, or target when available. Expand an entry
 to edit its fields.
@@ -899,10 +915,11 @@ Scroll horizontally when the columns exceed the available width.
 Measured network speeds require additional WaterWall
 telemetry. [Per-user rate proposal](waterwall-user-rates.md)
 
-**Add user** and **Edit user** slide in from the right and leave small gaps
-at the top and bottom of the viewport. The scrollable tab content fills the space
-above the action buttons and validation messages. The drawers use 40% of the
-Users tab's content width on desktop and the full width on narrow screens.
+**Add user** and **Edit user** slide in from the right and stop 5 pixels from
+the viewport's right edge. They leave small gaps at the top and bottom. The
+scrollable tab content fills the space above the action buttons and validation
+messages. The drawers use 40% of the Users tab's content width on desktop and
+match the workspace pane's width on narrow screens.
 Click outside the drawer or choose **Cancel** to dismiss it. The drawer
 slides out to the right when it closes. Wave honors reduced motion for
 both transitions.

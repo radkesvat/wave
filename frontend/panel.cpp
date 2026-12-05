@@ -21,13 +21,13 @@
 #include <cmath>
 #include <format>
 #include <limits>
-#include <numbers>
 
 namespace wave {
 namespace {
 
 using theme::Color;
 using theme::packed;
+using theme::pane_gap;
 
 constexpr std::array navigation{
     PanelNavigationItem{"Server Status", PanelPage::server},
@@ -37,9 +37,9 @@ constexpr std::array navigation{
 };
 constexpr auto footer_item_count = navigation.size() - 1;
 
-constexpr float margin = 10;
-constexpr float sidebar_width = 178;
-constexpr float wide_sidebar_width = 224;
+constexpr float outer_gutter = pane_gap;
+constexpr float sidebar_width = 168;
+constexpr float wide_sidebar_width = 214;
 constexpr float desktop_header = 48;
 constexpr float secondary_header = 30;
 constexpr float breakpoint = 760;
@@ -47,8 +47,6 @@ constexpr float nav_row = 34;
 constexpr float wide_nav_row = 38;
 constexpr float donation_box_height = 51;
 constexpr float wide_donation_box_height = 58;
-constexpr float donation_gap_above = 8;
-constexpr float donation_gap_below = 4;
 constexpr ImVec2 nav_inset{7, 5};
 constexpr float nav_status_gap = 4;
 constexpr float header_button_height = 34;
@@ -73,7 +71,7 @@ struct PanelLayout {
     bool wide;
     float navigation_width;
     float narrow_navigation_height;
-    float donation_slot_height;
+    float donation_height;
     const char* entry_title;
     float header_height;
     ImVec2 workspace;
@@ -84,28 +82,26 @@ struct PanelLayout {
           wide(width >= theme::workspace_font_breakpoint),
           navigation_width(wide ? wide_sidebar_width : sidebar_width),
           narrow_navigation_height((2 + std::min(state.config_items.size(), narrow_config_rows)) * nav_row +
-                                   margin + nav_status_gap),
-          donation_slot_height((wide ? wide_donation_box_height : donation_box_height) + donation_gap_above +
-                               donation_gap_below),
+                                   2 * nav_inset.y + nav_status_gap),
+          donation_height(wide ? wide_donation_box_height : donation_box_height),
           entry_title(entry_caption(state.entry.page)),
           header_height(desktop_header + (narrow || entry_title ? secondary_header : 0)),
-          workspace{margin + (sidebar && !narrow ? navigation_width : 0),
-                    header_height + margin +
-                        (sidebar && narrow ? narrow_navigation_height + donation_slot_height + margin : 0)}
+          workspace{outer_gutter + (sidebar && !narrow ? navigation_width + pane_gap : 0),
+                    header_height +
+                        (sidebar && narrow ? narrow_navigation_height + donation_height + 2 * pane_gap : 0)}
     {
     }
 
     float work_width(float canvas_width) const
     {
-        return std::max(1.0f, canvas_width - workspace.x - margin);
+        return std::max(1.0f, canvas_width - workspace.x - outer_gutter);
     }
 
     bool stack_server_status(const PanelState& state, float viewport_width) const
     {
         const float font = wide ? theme::workspace_font_size : theme::secondary_font_size;
         // Choose columns independently of document scrolling. Allow for the pane's own scrollbar.
-        const float content_width =
-            work_width(viewport_width) - 2 * theme::window_padding.x - theme::scrollbar_size;
+        const float content_width = work_width(viewport_width) - theme::scrollbar_size;
         return state.page == PanelPage::server && !server_status_has_columns(content_width, font);
     }
 };
@@ -121,7 +117,7 @@ bool begin_pane(const char* name, ImVec2 size, Color surface, Color border, ImGu
 {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgba(surface));
     ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(border));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::pane_radius);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::outer_radius);
     const bool visible = ImGui::BeginChild(name, size, ImGuiChildFlags_Borders | child_flags, flags);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
@@ -137,10 +133,7 @@ float draw_header(const PanelLayout& layout, ImVec2 viewport, bool in_workspace,
                   const PreviewSession& session)
 {
     auto& draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled({0, 0}, {viewport.x, layout.header_height}, packed(Color::header));
     draw.AddRectFilled({0, 0}, {viewport.x, theme::selection_width}, packed(Color::accent));
-    draw.AddRectFilled({0, layout.header_height - theme::border_width}, {viewport.x, layout.header_height},
-                       packed(Color::divider));
     draw.AddRectFilled({12, 10}, {40, 38}, packed(Color::raised), theme::control_radius);
     constexpr ImVec2 wave[] = {{17, 26}, {22, 21}, {25, 21}, {29, 27}, {31, 27}, {35, 22}};
     draw.AddPolyline(wave, IM_ARRAYSIZE(wave), packed(Color::accent), 2);
@@ -154,7 +147,7 @@ float draw_header(const PanelLayout& layout, ImVec2 viewport, bool in_workspace,
 
     if (!in_workspace) {
         if (layout.entry_title) {
-            draw.AddRectFilled({0, desktop_header}, {viewport.x, layout.header_height - theme::border_width},
+            draw.AddRectFilled({0, desktop_header}, {viewport.x, layout.header_height},
                                packed(Color::toolbar));
             const float font = theme::secondary_font_size;
             const float text_y = std::floor((desktop_header + layout.header_height - font) / 2);
@@ -437,7 +430,8 @@ void select_page(PanelState& state, int control)
 }
 
 void navigation_link(PanelState& state, int control, std::string_view label, float left, float top,
-                     float width, float item_height, bool narrow)
+                     float width, float item_height, bool narrow, float highlight_above = 0,
+                     float highlight_below = 0)
 {
     const float item_width = width - 2 * nav_inset.x;
     ImGui::SetCursorPos({left + nav_inset.x, top});
@@ -446,7 +440,7 @@ void navigation_link(PanelState& state, int control, std::string_view label, flo
     const auto flags = ImGuiSelectableFlags_NoAutoClosePopups;
     ImGui::PushID(control);
     if (selected) {
-        const auto background = theme::rgba(Color::canvas);
+        const auto background = theme::rgba(Color::transparent);
         ImGui::PushStyleColor(ImGuiCol_Header, background);
         ImGui::PushStyleColor(ImGuiCol_HeaderHovered, background);
         ImGui::PushStyleColor(ImGuiCol_HeaderActive, background);
@@ -458,24 +452,26 @@ void navigation_link(PanelState& state, int control, std::string_view label, flo
     if (pressed) {
         select_page(state, control);
     }
+    auto& draw = *ImGui::GetWindowDrawList();
+    if (selected) {
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        draw.AddRectFilled({min.x, min.y - highlight_above}, {max.x, max.y + highlight_below},
+                           ImGui::GetColorU32(packed(Color::canvas)));
+        const float edge = std::min(max.x, draw.GetClipRectMax().x);
+        draw.AddRectFilled({edge - theme::selection_width, min.y}, {edge, max.y}, packed(Color::accent));
+    }
     const bool smaller_label =
         narrow && ImGui::CalcTextSize(label.data(), label.data() + label.size()).x > item_width;
     if (smaller_label) {
         ImGui::PushFont(nullptr, theme::annotation_font_size);
     }
-    auto& draw = *ImGui::GetWindowDrawList();
     const ImVec2 start{position.x, position.y + std::floor((item_height - ImGui::GetFontSize()) / 2)};
     const float right = position.x + item_width;
     ImGui::RenderTextEllipsis(&draw, start, {right, position.y + item_height}, right, label.data(),
                               label.data() + label.size(), nullptr);
     if (smaller_label) {
         ImGui::PopFont();
-    }
-    if (selected) {
-        const auto min = ImGui::GetItemRectMin();
-        const auto max = ImGui::GetItemRectMax();
-        const float edge = std::min(max.x, draw.GetClipRectMax().x);
-        draw.AddRectFilled({edge - theme::selection_width, min.y}, {edge, max.y}, packed(Color::accent));
     }
     ImGui::PopID();
 }
@@ -505,22 +501,17 @@ DonationBadge donation_badge(const PreviewSession& session)
     return {};
 }
 
-void render_donation_badge(PanelState& state, ImVec2 position, float width, float slot_height,
-                           DonationBadge badge)
+void render_donation_badge(PanelState& state, ImVec2 position, float width, float height, DonationBadge badge)
 {
     constexpr ImVec2 content_padding{12, 7};
     constexpr float face_gap = 8;
-    constexpr float dash = 6;
-    constexpr float dash_spacing = 10;
-    constexpr float radius = theme::pane_radius;
-    const float height = slot_height - donation_gap_above - donation_gap_below;
     if (width < height) {
         return;
     }
 
     const float left = position.x;
     const float right = left + width;
-    const float top = position.y + donation_gap_above;
+    const float top = position.y;
     const float bottom = top + height;
     ImGui::SetCursorScreenPos({left, top});
     ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
@@ -528,47 +519,8 @@ void render_donation_badge(PanelState& state, ImVec2 position, float width, floa
         select_page(state, static_cast<int>(PanelPage::about));
     }
     ImGui::PopItemFlag();
+
     auto& draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled({left, top}, {right, bottom},
-                       packed(ImGui::IsItemHovered() ? Color::raised : Color::inset), radius);
-
-    const auto border = packed(Color::control_border);
-    const auto draw_dashes = [](float length, auto draw_dash) {
-        // Center the dashes so the straight edges and curves meet in the gaps.
-        const int count = std::max(1, static_cast<int>(std::round(length / dash_spacing)));
-        const float step = length / count;
-        for (int i = 0; i < count; ++i) {
-            const float center = (i + 0.5f) * step;
-            draw_dash(center - dash / 2, center + dash / 2);
-        }
-    };
-    draw_dashes(width - 2 * radius, [&](float start, float stop) {
-        const float x = left + radius + std::round(start);
-        const float end = left + radius + std::round(stop);
-        draw.AddLineH(x, end, top, border, theme::border_width);
-        draw.AddLineH(x, end, bottom - 1, border, theme::border_width);
-    });
-    draw_dashes(height - 2 * radius, [&](float start, float stop) {
-        const float y = top + radius + std::round(start);
-        const float end = top + radius + std::round(stop);
-        draw.AddLineV(left, y, end, border, theme::border_width);
-        draw.AddLineV(right - 1, y, end, border, theme::border_width);
-    });
-    constexpr float quarter_turn = std::numbers::pi_v<float> / 2;
-    constexpr float stroke_radius = radius - theme::border_width / 2;
-    const ImVec2 corners[] = {{right - radius, bottom - radius},
-                              {left + radius, bottom - radius},
-                              {left + radius, top + radius},
-                              {right - radius, top + radius}};
-    for (int i = 0; i < IM_ARRAYSIZE(corners); ++i) {
-        const float angle = i * quarter_turn;
-        draw_dashes(quarter_turn * stroke_radius, [&](float start, float stop) {
-            draw.PathArcTo(corners[i], stroke_radius, angle + start / stroke_radius,
-                           angle + stop / stroke_radius);
-            draw.PathStroke(border, theme::border_width);
-        });
-    }
-
     const float center_y = top + height / 2;
     float label_left = left + content_padding.x;
     if (badge.face != DonationFace::none) {
@@ -617,19 +569,26 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
     if (!layout.sidebar) {
         return;
     }
-    const float width = layout.narrow ? canvas_width - 2 * margin : layout.navigation_width - margin;
+    const float width = layout.narrow ? canvas_width - 2 * outer_gutter : layout.navigation_width;
     const float row_height = layout.wide ? wide_nav_row : nav_row;
     const float item_height = row_height - 4;
     const float min_height =
         2 * nav_inset.y + (navigation.size() + !state.config_items.empty()) * row_height + nav_status_gap;
-    const float height = layout.narrow ? layout.narrow_navigation_height
-                                       : std::max(min_height, viewport_height - layout.header_height -
-                                                                  2 * margin - layout.donation_slot_height);
+    const float height = layout.narrow
+                             ? layout.narrow_navigation_height
+                             : std::max(min_height, viewport_height - layout.header_height - outer_gutter -
+                                                        pane_gap - layout.donation_height);
     const float footer_y = height - nav_inset.y - (layout.narrow ? 1 : footer_item_count) * row_height;
     const float footer_divider_y = footer_y - 2;
-    const float config_y = nav_inset.y + row_height + nav_status_gap;
+    const float status_divider_y = nav_inset.y + row_height;
+    constexpr float status_divider_thickness = 2 * theme::border_width;
+    const float config_y = status_divider_y + nav_status_gap;
     const float config_height = std::min(state.config_items.size() * row_height, footer_divider_y - config_y);
-    const ImVec2 sidebar_origin{margin, layout.header_height + margin};
+    // At minimum height with no configs, the status divider also borders the footer.
+    const bool separate_footer_divider = footer_divider_y > config_y;
+    const float footer_highlight_top = separate_footer_divider ? footer_divider_y + theme::border_width
+                                                               : status_divider_y + status_divider_thickness;
+    const ImVec2 sidebar_origin{outer_gutter, layout.header_height};
     ImGui::SetCursorScreenPos(sidebar_origin);
 
     if (begin_pane("Navigation", {width, height}, Color::pane, Color::divider,
@@ -640,22 +599,21 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {2 * nav_inset.x, 0});
         const auto origin = ImGui::GetWindowPos();
         auto& draw = *ImGui::GetWindowDrawList();
-        const auto pinned_link = [&](const PanelNavigationItem& item, float left, float top,
-                                     float item_width) {
+        const auto pinned_link = [&](const PanelNavigationItem& item, float left, float top, float item_width,
+                                     float highlight_above, float highlight_below) {
             // Keep the highlight inside the border while preserving the full row hitbox.
             constexpr float paint_inset = 3;
             draw.PushClipRect({origin.x + paint_inset, origin.y},
                               {origin.x + width - paint_inset, origin.y + height}, true);
             navigation_link(state, static_cast<int>(item.page), item.label, left, top, item_width,
-                            item_height, layout.narrow);
+                            item_height, layout.narrow, highlight_above, highlight_below);
             draw.PopClipRect();
         };
-        pinned_link(navigation.front(), 0, nav_inset.y, width);
-        navigation_divider(width, nav_inset.y + row_height, 2 * theme::border_width);
+        pinned_link(navigation.front(), 0, nav_inset.y, width, 0, row_height - item_height);
+        navigation_divider(width, status_divider_y, status_divider_thickness);
 
         render_config_links(state, width, config_y, config_height, row_height, layout.narrow);
-        // The Server Status divider already separates the footer when there is no space between them.
-        if (footer_divider_y > config_y) {
+        if (separate_footer_divider) {
             navigation_divider(width, footer_divider_y);
         }
         for (std::size_t row = 0; row < footer_item_count; ++row) {
@@ -663,16 +621,22 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
             if (layout.narrow) {
                 const float left = std::floor(row * width / footer_item_count);
                 const float right = std::floor((row + 1) * width / footer_item_count);
-                pinned_link(item, left, footer_y, right - left);
+                pinned_link(item, left, footer_y, right - left, footer_y - footer_highlight_top, 0);
                 if (row != 0) {
-                    draw.AddLineV(origin.x + left, origin.y + footer_y, origin.y + footer_y + item_height,
-                                  packed(Color::divider), theme::border_width);
+                    draw.AddLineV(origin.x + left, origin.y + footer_highlight_top,
+                                  origin.y + footer_y + item_height, packed(Color::divider),
+                                  theme::border_width);
                 }
             } else {
                 const float y = footer_y + row * row_height;
-                pinned_link(item, 0, y, width);
-                if (row + 1 < footer_item_count) {
-                    navigation_divider(width, y + item_height + 1);
+                constexpr float divider_gap = 1;
+                const float highlight_above =
+                    row == 0 ? y - footer_highlight_top
+                             : row_height - item_height - divider_gap - theme::border_width;
+                const bool has_divider_below = row + 1 < footer_item_count;
+                pinned_link(item, 0, y, width, highlight_above, has_divider_below ? divider_gap : 0);
+                if (has_divider_below) {
+                    navigation_divider(width, y + item_height + divider_gap);
                 }
             }
         }
@@ -680,8 +644,8 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
         ImGui::PopItemFlag();
     }
     ImGui::EndChild();
-    render_donation_badge(state, {sidebar_origin.x, sidebar_origin.y + height}, width,
-                          layout.donation_slot_height, badge);
+    render_donation_badge(state, {sidebar_origin.x, sidebar_origin.y + height + pane_gap}, width,
+                          layout.donation_height, badge);
 }
 
 std::string_view displayed_panel_version(const PreviewSession& session)
@@ -736,8 +700,10 @@ void render_demo(const char* title, void (*show)(bool*), bool& open, const Canva
         return;
     }
 
-    const ImVec2 min{viewport.left + margin, std::max(viewport.top, desktop_header) + margin};
-    const ImVec2 max{viewport.left + viewport.width - margin, viewport.top + viewport.height - margin};
+    constexpr float demo_margin = 10;
+    const ImVec2 min{viewport.left + demo_margin, std::max(viewport.top, desktop_header) + demo_margin};
+    const ImVec2 max{viewport.left + viewport.width - demo_margin,
+                     viewport.top + viewport.height - demo_margin};
     const ImVec2 size{std::min(window->SizeFull.x, std::max(1.0f, max.x - min.x)),
                       std::min(window->SizeFull.y, std::max(1.0f, max.y - min.y))};
     ImGui::SetWindowSize(title, size);
@@ -883,7 +849,7 @@ ConfigUsersState* render_view(PanelState& state, PreviewSession& session, bool n
         const float height =
             render_server_status(server, state.panel_controls, state.host_metrics, session, stacked_status);
         if (narrow && stacked_status) {
-            state.stacked_server_status_height = banner_height + height + 2 * theme::window_padding.y;
+            state.stacked_server_status_height = banner_height + height;
         }
         break;
     }
@@ -972,11 +938,11 @@ float panel_height(float viewport_width, const PanelState& state)
     if (layout.narrow) {
         const float work_height =
             compact_work_height(state, layout.stack_server_status(state, viewport_width));
-        return layout.workspace.y + work_height + narrow_logs_height + 2 * margin;
+        return layout.workspace.y + work_height + pane_gap + narrow_logs_height + outer_gutter;
     }
-    return state.page == PanelPage::server
-               ? layout.workspace.y + server_min_work_height + desktop_logs_min_height + 2 * margin
-               : 666;
+    return state.page == PanelPage::server ? layout.workspace.y + server_min_work_height + pane_gap +
+                                                 desktop_logs_min_height + outer_gutter
+                                           : 666;
 }
 
 void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_viewport, int browser_focus)
@@ -1008,7 +974,7 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     ImGui::Begin("Wave workspace", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoScrollWithMouse);
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
     ImGui::PopStyleVar(2);
 
     PanelLayout layout(browser_viewport.x, state);
@@ -1029,33 +995,38 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
             layout.narrow ? narrow_logs_height
                           : std::floor(std::clamp(viewport.y * 0.25f, desktop_logs_min_height, 244.0f));
         const float work_height =
-            layout.narrow ? compact_work_height(state, stacked_status)
-                          : std::max(1.0f, viewport.y - layout.workspace.y - logs_height - 2 * margin);
+            layout.narrow
+                ? compact_work_height(state, stacked_status)
+                : std::max(1.0f, viewport.y - layout.workspace.y - logs_height - pane_gap - outer_gutter);
         ImGui::PushID(state.page_control());
         ImGui::SetCursorScreenPos(layout.workspace);
         const auto view_flags = layout.narrow && stacked_status
                                     ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
                                     : 0;
-        // Keep the child border geometry and hide the outline around the Server Status cards.
-        const auto view_border = state.page == PanelPage::server ? Color::transparent : Color::divider;
         ConfigUsersState* active_users = nullptr;
-        float view_left = 0;
-        float view_width = 0;
-        if (begin_pane("View", {width, work_height}, Color::canvas, view_border, view_flags)) {
-            view_left = ImGui::GetCursorScreenPos().x;
-            view_width = ImGui::GetContentRegionAvail().x;
+        float view_content_width = 0;
+        // Server Status only needs a scroll viewport. The cards draw their own frames.
+        const bool visible = state.page == PanelPage::server
+                                 ? ImGui::BeginChild("View", {width, work_height}, ImGuiChildFlags_None,
+                                                     view_flags | ImGuiWindowFlags_NoBackground)
+                                 : begin_pane("View", {width, work_height}, Color::canvas, Color::divider);
+        if (visible) {
+            view_content_width = ImGui::GetContentRegionAvail().x;
             active_users = render_view(state, session, layout.narrow, stacked_status);
         }
         ImGui::EndChild();
         ImGui::PopID();
 
-        ImGui::SetCursorScreenPos({layout.workspace.x, layout.workspace.y + work_height + margin});
+        ImGui::SetCursorScreenPos({layout.workspace.x, layout.workspace.y + work_height + pane_gap});
         if (begin_pane("Logs pane", {width, logs_height}, Color::pane, Color::divider)) {
             render_logs(state.logs, session, layout.narrow);
         }
         ImGui::EndChild();
-        if (active_users) {
-            render_config_users_drawer(*active_users, session, view_left, view_width, layout.narrow);
+        if (active_users && view_content_width > 0) {
+            const float desktop_drawer_width = std::floor(view_content_width * 0.4f);
+            const float drawer_width =
+                layout.narrow || desktop_drawer_width < 320 ? width : desktop_drawer_width;
+            render_config_users_drawer(*active_users, session, layout.workspace.x + width, drawer_width);
         }
         render_config_users_confirmation(active_users, session);
         render_panel_control_dialog(state.panel_controls, session, state.workspaces);

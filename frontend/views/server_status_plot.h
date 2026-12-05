@@ -1,6 +1,7 @@
 #pragma once
 
 #include "host_metrics_history.h"
+#include "host_metrics_sampling.h"
 #include "theme.h"
 
 #include <array>
@@ -12,8 +13,6 @@
 #include <string_view>
 
 namespace wave {
-
-inline constexpr std::size_t status_history_capacity = 19;
 
 struct StatusSeries {
     const nlohmann::json& samples;

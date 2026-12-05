@@ -246,6 +246,54 @@ test('keeps live readings and rejoins the writer when shared snapshots recover',
     assert.deepEqual(recovered.points.map(point => point.start_ms), shared.history_times_ms);
 });
 
+test('shares the full live window with a compatible view for older recorders', linuxOnly, async t => {
+    const { root, open } = await metricsFixture(t);
+    const capacity = 61;
+    const legacyCapacity = 19;
+    const latestTime = Date.now() - sampleInterval;
+    const times = Array.from({ length: capacity }, (_, index) => latestTime - (capacity - 1 - index) * sampleInterval);
+    const live = {
+        name: 'seeded', platform: 'Linux', cpu_cores: 1, cpu_percent: 5, memory_used_gib: 1, memory_total_gib: 2,
+        uptime_minutes: 42, upload_rate: 0, download_rate: 0, upload_total: 0, download_total: 0,
+        history_times_ms: times, history_breaks: times.map((_, index) => index === 0),
+        cpu_history: times.map(() => 5), memory_history: times.map(() => 1), upload_history: times.map(() => 0),
+        download_history: times.map(() => 0), metrics_recording: true, metrics_last_sample_ms: latestTime,
+        metrics_last_recorded_ms: latestTime,
+    };
+    const historyFields = ['history_times_ms', 'history_breaks', ...histories];
+    const legacy = { ...live };
+    for (const key of historyFields) {
+        legacy[key] = live[key].slice(-legacyCapacity);
+    }
+    const runtime = join(root, 'run');
+    await mkdir(runtime, { mode: 0o700 });
+    const snapshot = join(runtime, 'latest.json');
+    // Seed a completed recording so the test need not wait for the full window to fill.
+    await writeFile(snapshot, JSON.stringify({ version: 1, steady_ms: 0, metrics: legacy, live_metrics: live }),
+        { mode: 0o600 });
+
+    const writer = await open('/writer');
+    await writer.start();
+    const recorded = await writer.waitFor(server => server.metrics_recording === true &&
+        server.metrics_last_sample_ms > latestTime);
+    assert.equal(recorded.history_times_ms.length, capacity);
+    const olderSample = times.at(-legacyCapacity - 1);
+    assert.ok(recorded.history_times_ms.includes(olderSample), 'The writer restores samples beyond the legacy window.');
+
+    const packageOnDisk = JSON.parse(await readFile(snapshot, 'utf8'));
+    assert.equal(packageOnDisk.version, 1);
+    assert.equal(packageOnDisk.live_metrics.history_times_ms.length, capacity);
+    for (const key of historyFields) {
+        assert.deepEqual(packageOnDisk.metrics[key], packageOnDisk.live_metrics[key].slice(-legacyCapacity), key);
+    }
+
+    const reader = await open('/reader');
+    await reader.start();
+    const shared = await reader.waitFor(server => server.metrics_recording === true);
+    assert.equal(shared.history_times_ms.length, capacity);
+    assertSharedSample(recorded, shared, olderSample);
+});
+
 function sample(time_ms, break_before, values) {
     return { time_ms, break_before, ...Object.fromEntries(metrics.map((key, index) => [key, values[index]])) };
 }

@@ -207,8 +207,7 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const n
 void render_config_users(ConfigUsersState& state, PreviewSession& session, int config_id,
                          std::string_view node, bool narrow);
 void render_config_users_confirmation(ConfigUsersState* state, PreviewSession& session);
-void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session, float left,
-                                float content_width, bool narrow);
+void render_config_users_drawer(ConfigUsersState& state, PreviewSession& session, float right, float width);
 void clear_config_user_stats_link(ConfigUsersState& state, PreviewSession& session);
 void clear_config_user_share(ConfigUsersState& state, PreviewSession& session);
 void copy_config_user_share_picture(ConfigUsersState& state);

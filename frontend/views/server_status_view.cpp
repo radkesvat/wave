@@ -16,12 +16,14 @@ namespace {
 using namespace view;
 using theme::Color;
 using theme::packed;
+using theme::pane_gap;
 
-constexpr float gutter = 12;
+constexpr float info_column_gap = 12;
 constexpr ImVec2 card_padding{10, 8};
 constexpr float minimum_plot_height = 134;
 constexpr char unavailable[] = "Unavailable";
 constexpr float update_dot_radius = 4.0f;
+constexpr float update_dot_gap = 5.0f;
 
 struct VersionStatus {
     std::string_view current;
@@ -84,7 +86,7 @@ struct StatusSamples {
 
 double largest_sample(const Json& samples, double peak)
 {
-    const auto first = samples.size() - std::min(samples.size(), status_history_capacity);
+    const auto first = samples.size() - std::min(samples.size(), host_metrics_live_capacity);
     for (std::size_t i = first; i < samples.size(); ++i) {
         if (const auto sample = status_metric(samples[i])) {
             peak = std::max(peak, *sample);
@@ -195,7 +197,7 @@ struct InformationLayout {
             labels = std::max(labels, text_width(row.label));
         }
         label_width = std::max(1.0f, std::min(labels + 1, std::floor(width * 0.46f)));
-        value_x = label_width + gutter;
+        value_x = label_width + info_column_gap;
         value_width = std::max(1.0f, width - value_x);
         for (std::size_t i = 0; i < info.size(); ++i) {
             const auto& row = info[i];
@@ -208,8 +210,9 @@ struct InformationLayout {
 
     float text_value_width(const InfoRow& row) const
     {
-        return row.update_available.has_value() ? std::max(1.0f, value_width - 2 * update_dot_radius - 5)
-                                                : value_width;
+        return row.update_available.has_value()
+                   ? std::max(1.0f, value_width - 2 * update_dot_radius - update_dot_gap)
+                   : value_width;
     }
 };
 
@@ -226,11 +229,17 @@ void draw_information(const InfoRows& info, const InformationLayout& layout)
                           theme::border_width);
         }
         draw_text(draw, {start.x, y + 3}, Color::secondary_text, row.label, layout.label_width);
-        draw_text(draw, {start.x + layout.value_x, y + 3}, Color::primary_text, row.value,
-                  layout.text_value_width(row));
+        const ImVec2 value_pos{start.x + layout.value_x, y + 3};
+        const float wrap_width = layout.text_value_width(row);
+        draw_text(draw, value_pos, Color::primary_text, row.value, wrap_width);
         if (row.update_available.value_or(false)) {
-            draw.AddCircleFilled({start.x + layout.value_x + layout.value_width - update_dot_radius,
-                                  y + 3 + ImGui::GetFontSize() * 0.5f},
+            const float font_size = ImGui::GetFontSize();
+            const char* text_begin = row.value.data();
+            const char* line_end = ImGui::GetFont()->CalcWordWrapPosition(
+                font_size, text_begin, text_begin + row.value.size(), wrap_width);
+            const float line_width = std::min(text_width(std::string_view(text_begin, line_end)), wrap_width);
+            draw.AddCircleFilled({value_pos.x + line_width + update_dot_gap + update_dot_radius,
+                                  value_pos.y + font_size * 0.5f},
                                  update_dot_radius, packed(Color::warning));
         }
         y += layout.rows[i];
@@ -319,8 +328,8 @@ void timeline_chart_card(const char* title, ImVec2 pos, ImVec2 size, const Statu
         const float menu_width =
             std::ceil(std::max(text_width("Custom"), text_width("Zoomed")) + ImGui::GetFrameHeight() + 12);
         ImGui::SetCursorScreenPos(
-            {pos.x + size.x - menu_width - 6,
-             pos.y + std::floor((title_band_height() - ImGui::GetFrameHeight()) * .5f)});
+            {pos.x + size.x - menu_width - 7,
+             pos.y + std::floor((title_band_height() - ImGui::GetFrameHeight()) * .5f) + 1});
         render_host_metrics_menu(history, chart, session, menu_width);
         ImGui::PopStyleVar();
         ImGui::SetCursorScreenPos(plot);
@@ -355,7 +364,7 @@ constexpr std::string_view traffic_help =
 
 bool server_status_has_columns(float content_width, float font_size)
 {
-    return content_width >= 2 * 320 * font_size / theme::secondary_font_size + gutter;
+    return content_width >= 2 * 320 * font_size / theme::secondary_font_size + pane_gap;
 }
 
 float render_server_status(const Json& server, PanelControlsState& controls, HostMetricsCharts& history,
@@ -402,10 +411,10 @@ float render_server_status(const Json& server, PanelControlsState& controls, Hos
         {status_axis_gutter(cpu_ticks), status_axis_gutter(memory_ticks), status_axis_gutter(traffic_ticks)});
     const ImVec2 available = ImGui::GetContentRegionAvail();
     const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float left_width = stacked ? available.x : std::floor((available.x - gutter) * 0.5f);
-    const float right_width = stacked ? left_width : available.x - left_width - gutter;
-    const float information_width = stacked ? left_width : std::floor((left_width - gutter) * 0.5f);
-    const float controls_width = stacked ? left_width : left_width - information_width - gutter;
+    const float left_width = stacked ? available.x : std::floor((available.x - pane_gap) * 0.5f);
+    const float right_width = stacked ? left_width : available.x - left_width - pane_gap;
+    const float information_width = stacked ? left_width : std::floor((left_width - pane_gap) * 0.5f);
+    const float controls_width = stacked ? left_width : left_width - information_width - pane_gap;
     const float information_body = std::max(1.0f, information_width - 2 * card_padding.x);
     const float controls_body = std::max(1.0f, controls_width - 2 * card_padding.x);
     const auto info = server_information(server, samples);
@@ -420,18 +429,18 @@ float render_server_status(const Json& server, PanelControlsState& controls, Hos
     if (!stacked) {
         const float top_minimum = chart_minimum_height;
         const float bottom_minimum = std::max({info_height, controls_height, traffic_height});
-        const float rows_height = std::max(available.y - gutter, top_minimum + bottom_minimum);
+        const float rows_height = std::max(available.y - pane_gap, top_minimum + bottom_minimum);
         cpu_height = memory_height =
             std::clamp(std::floor(rows_height * 0.5f), top_minimum, rows_height - bottom_minimum);
         info_height = controls_height = traffic_height = rows_height - cpu_height;
     }
 
-    const float right_x = stacked ? start.x : start.x + left_width + gutter;
-    const float memory_y = stacked ? start.y + cpu_height + gutter : start.y;
-    const float info_y = memory_y + memory_height + gutter;
-    const float controls_x = stacked ? start.x : start.x + information_width + gutter;
-    const float controls_y = stacked ? info_y + info_height + gutter : info_y;
-    const float traffic_y = stacked ? controls_y + controls_height + gutter : info_y;
+    const float right_x = stacked ? start.x : start.x + left_width + pane_gap;
+    const float memory_y = stacked ? start.y + cpu_height + pane_gap : start.y;
+    const float info_y = memory_y + memory_height + pane_gap;
+    const float controls_x = stacked ? start.x : start.x + information_width + pane_gap;
+    const float controls_y = stacked ? info_y + info_height + pane_gap : info_y;
+    const float traffic_y = stacked ? controls_y + controls_height + pane_gap : info_y;
     if (timestamped) {
         timeline_chart_card(
             "CPU", start, {left_width, cpu_height}, cpu_ticks, axis_gutter, cpu_scale, live_timeline,

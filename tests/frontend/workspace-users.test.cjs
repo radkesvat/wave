@@ -29,34 +29,35 @@ const workspace = setupWorkspace();
 const { mockPreview } = workspace;
 const offlineScope = { source: 'offline', run_id: 'staff-stopped' };
 const offlineAccess = { ...offlineScope, database_generation: 'staff-database-1' };
-const accountTab = [880, 62];
-const othersTab = [953, 62];
-const statsTab = [1008, 62];
-const accountName = [940, 137];
+const accountTab = [891, 62];
+const othersTab = [964, 62];
+const statsTab = [1019, 62];
+const accountName = [951, 137];
 // The password field overlaps a roster column divider.
-const accountPassword = [931, 203];
-const passwordVisibility = [1145, 203];
-const expireAfter = [940, 269];
-const startAfterFirstUse = [1098, 269];
-const trafficMode = [1200, 335];
-const totalTraffic = [940, 335];
-const uploadTraffic = [940, 335];
-const downloadTraffic = [940, 401];
-const userIdField = [940, 137];
-const groupId = [940, 236];
-const allowedIpsField = [940, 302];
-const recordStatsInterval = [940, 401];
+const accountPassword = [942, 203];
+const passwordVisibility = [1156, 203];
+const expireAfter = [951, 269];
+const startAfterFirstUse = [1109, 269];
+const trafficMode = [1211, 335];
+const totalTraffic = [951, 335];
+const uploadTraffic = [951, 335];
+const downloadTraffic = [951, 401];
+const userIdField = [951, 137];
+const groupId = [951, 236];
+const allowedIpsField = [951, 302];
+const recordStatsInterval = [951, 401];
+const compactDrawerActionX = 20;
 const rowOptionHeight = 23;
 const rowOptionDividerHeight = 6;
 const editOptionOffset = 18 + rowOptionHeight + rowOptionDividerHeight;
 const deleteOptionOffset = editOptionOffset + 3 * rowOptionHeight + rowOptionDividerHeight;
 
 async function saveUser(page) {
-    await click(page, 885, await drawerActionY(page));
+    await click(page, 896, await drawerActionY(page));
 }
 
 async function createUser(page) {
-    await click(page, 890, await drawerActionY(page));
+    await click(page, 901, await drawerActionY(page));
 }
 
 async function assertDrawerKeepsDocumentExtent(page) {
@@ -91,6 +92,19 @@ async function assertDrawerFrame(page, x, buttonScanX) {
         `Expected the actions just above the bottom of the drawer, got ${drawerPadding}px.`);
     const bodyBorder = await verticalRuns(page, x, actionTop - 16, actionTop, [138, 132, 149]);
     assert.ok(bodyBorder.length > 0, 'The scrollable tab body extends to the actions.');
+}
+
+async function drawerBounds(page) {
+    // Sample below the rounded corners to measure the width of the drawer itself.
+    const [bounds] = await horizontalRuns(page, 20, 0, page.viewportSize().width, [13, 11, 14], 40);
+    return bounds;
+}
+
+async function rosterRowOptions(page, id) {
+    const bounds = await page.getByRole('button', { name: `Copy stats URL for account ${id}`, exact: true })
+        .boundingBox({ timeout });
+    assert.ok(bounds, 'Expected a row Options button.');
+    return bounds;
 }
 
 async function assertInlineFrames(page, input, controlX, description) {
@@ -189,17 +203,18 @@ test('scopes stats options to the node and copies each account URL from its row'
         await preview.roster(subscription, [john]);
         await status(page, /1 users\./);
         // The account stats shortcut mirrors the canvas Options button's bounds.
-        const rowOptions = await page.getByRole('button', { name: `Copy stats URL for account ${john.id}` }).boundingBox();
-        assert.ok(rowOptions, 'Expected a row Options button.');
+        const rowOptions = await rosterRowOptions(page, john.id);
         assert.equal(await page.getByRole('button', { name: `Reveal stats URL for account ${john.id}` }).count(), 0);
-        const [[optionsLeft], [optionsRight]] = await horizontalRuns(page, 250, rosterColumnX.enable,
+        const rowBottom = rowOptions.y + rowOptions.height;
+        const [[optionsLeft], [optionsRight]] = await horizontalRuns(page, rowBottom + 13, rosterColumnX.enable,
             rosterColumnX.trafficUsage, [61, 58, 67]);
         const leftPadding = rowOptions.x - optionsLeft;
         const rightPadding = optionsRight - (rowOptions.x + rowOptions.width);
         assert.ok(leftPadding > 0 && rightPadding > 0 && Math.abs(leftPadding - rightPadding) <= 2,
             'Options fills its column with even padding.');
-        const [switchTrack] = await verticalRuns(page, rosterColumnX.enable, 207, 245, [243, 129, 74]);
-        assert.deepEqual([rowOptions.y, rowOptions.y + rowOptions.height], switchTrack,
+        const switchTrack = await verticalRuns(page, rosterColumnX.enable, rowOptions.y - 5, rowBottom + 5,
+            [243, 129, 74]);
+        assert.deepEqual([switchTrack[0]?.[0], switchTrack.at(-1)?.[1]], [rowOptions.y, rowBottom],
             'Options matches the Enable switch height and alignment.');
         await openOptions();
         (await request('user_stats_get_options', customers)).reply({ result: options });
@@ -401,8 +416,8 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         assert.equal(preview.actions.length, actionIndex, 'Copy uses the link already loaded in Others.');
         await assertDrawerKeepsDocumentExtent(page);
         await assertDrawerFrame(page, 1200);
-        await assertInlineFrames(page, groupId, 1141, 'group and enabled');
-        await assertInlineFrames(page, [940, 500], 1141, 'incoming and outgoing connections');
+        await assertInlineFrames(page, groupId, 1152, 'group and enabled');
+        await assertInlineFrames(page, [951, 500], 1152, 'incoming and outgoing connections');
         await replaceText(page, ...groupId, '18446744073709551616');
         await status(page, /Group ID requires a whole number/);
         await saveUser(page);
@@ -442,7 +457,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await click(page, ...trafficMode);
         assert.equal(await readUserField(page, ...uploadTraffic), '9.875');
         assert.equal(await readUserField(page, ...downloadTraffic), '0.000');
-        await page.mouse.move(1056, 434);
+        await page.mouse.move(1067, 434);
         await status(page, 'Bandwidth limits are rates for each direction. Enter 1000000 for 1 MB/s.');
         for (const invalid of ['10.5312', '18446744073.710']) {
             await replaceText(page, ...uploadTraffic, invalid);
@@ -452,7 +467,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         }
         await replaceText(page, ...uploadTraffic, '10.531');
         await replaceText(page, ...downloadTraffic, '');
-        await replaceText(page, 940, 467, '1000000');
+        await replaceText(page, 951, 467, '1000000');
         await saveUser(page);
         const save = await preview.action(actionIndex++);
         assertRequest(save.request, {
@@ -502,7 +517,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await click(page, ...passwordVisibility);
         await click(page, ...passwordVisibility);
         assert.equal(preview.actions.length, actionIndex, 'Visibility changes never request an omitted password.');
-        await click(page, 963, await drawerActionY(page));
+        await click(page, 974, await drawerActionY(page));
         await status(page, /staff tab\. AuthenticationServer users\.(?!.*Edit user\.).*1 users\./);
 
         await click(page, 235, 137);
@@ -526,10 +541,12 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
 
         await page.setViewportSize(portrait);
         await settleCanvas(page);
-        await replaceText(page, 150, 423, user.id);
+        await replaceText(page, 150, 403, user.id);
         await status(page, /1 matches of 2 users/);
-        await click(page, 302, 513);
-        await click(page, 250, 513 + deleteOptionOffset);
+        const rowOptions = await rosterRowOptions(page, user.id);
+        const rowY = rowOptions.y + rowOptions.height / 2;
+        await click(page, rowOptions.x + rowOptions.width / 2, rowY);
+        await click(page, 250, rowY + deleteOptionOffset);
         await status(page, /Delete user\..*Delete Fixture account \(ID 9007199254740993\) from staff\?/);
         assert.equal(preview.actions.length, actionIndex, 'The compact Options menu waits for deletion confirmation.');
         await chooseUserConfirmation(page, 'Yes');
@@ -575,17 +592,24 @@ test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', asyn
         await status(page, /Add user\. Account section\./);
         await settleCanvas(page);
         await assertDrawerFrame(page, 1200);
-        const [desktopDrawer] = await horizontalRuns(page, 15, 800, 1270, [13, 11, 14], 300);
-        assert.deepEqual(desktopDrawer, [838, 1256],
-            'The drawer covers the rightmost 40% of the desktop Users tab, inside its rounded border.');
-        const tabBorders = await horizontalRuns(page, 61, 835, 1258, [138, 132, 149]);
-        assert.deepEqual(tabBorders, [[846, 847], [917, 918], [922, 923], [981, 982]],
-            'Only the Account and Others tabs appear.');
+        const paneBorders = await horizontalRuns(page, 76, 145, coreDesktop.width, [61, 58, 67]);
+        assert.ok(paneBorders.length >= 3, 'Expected the sidebar edge and both workspace edges.');
+        const panePadding = 11;
+        const contentLeft = paneBorders[1][0] + panePadding;
+        const drawerRight = coreDesktop.width - 5;
+        const drawerWidth = Math.floor((paneBorders.at(-1)[1] - panePadding - contentLeft) * 0.4);
+        assert.deepEqual(await drawerBounds(page), [drawerRight - drawerWidth + 1, drawerRight - 1],
+            'The drawer uses 40% of the Users content width and the five-pixel right gutter.');
+        const [divider] = await horizontalRuns(page, 75, 846, 1248, [61, 58, 67], 30);
+        assert.ok(divider && accountTab[0] < divider[0] && divider[0] < othersTab[0] && othersTab[0] < divider[1],
+            'The divider opens beneath Account and continues beneath Others.');
+        await click(page, ...statsTab);
+        await status(page, /Add user\. Account section\./);
         await assertInlineFrames(page, expireAfter, startAfterFirstUse[0], 'expiry');
         await assertInlineFrames(page, totalTraffic, trafficMode[0], 'total traffic');
         await click(page, 640, 137);
         await status(page, /staff tab\. AuthenticationServer users\.(?!.*Add user\.).*0 users\./);
-        assert.deepEqual(await horizontalRuns(page, 15, 800, 1270, [13, 11, 14], 40), [],
+        assert.equal(await drawerBounds(page), undefined,
             'With reduced motion, an outside click closes the drawer immediately.');
         assert.equal(preview.rosterActions.length, 1, 'Dismissing the drawer does not activate the refresh button.');
         await click(page, 235, 137);
@@ -642,15 +666,15 @@ test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', asyn
         const automaticPassword = 'fixture-automatic-id';
         await page.setViewportSize(portrait);
         await settleCanvas(page);
-        await assertDrawerFrame(page, 300, 37);
-        const [portraitDrawer] = await horizontalRuns(page, 15, 0, portrait.width, [13, 11, 14], 300);
-        assert.deepEqual(portraitDrawer, [24, 366], 'The portrait drawer fills the Users tab, inside its rounded border.');
-        await assertInlineFrames(page, [110, 269], 208, 'portrait expiry');
-        await assertInlineFrames(page, [110, 335], 310, 'portrait total traffic');
+        await assertDrawerFrame(page, 300, compactDrawerActionX);
+        assert.deepEqual(await drawerBounds(page), [6, portrait.width - 6],
+            'The portrait drawer has five-pixel gutters on both sides.');
+        await assertInlineFrames(page, [110, 269], 219, 'portrait expiry');
+        await assertInlineFrames(page, [110, 335], 321, 'portrait total traffic');
         await replaceText(page, 110, 203, automaticPassword);
-        await click(page, 310, 335);
+        await click(page, 321, 335);
         await replaceText(page, 110, 335, '0.002');
-        await click(page, 310, 335);
+        await click(page, 321, 335);
         await replaceText(page, 110, 335, '18446744073.709');
 
         // The Account fields scroll inside the portrait editor, with the actions below them.
@@ -660,7 +684,7 @@ test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', asyn
         await page.mouse.wheel(0, 1000);
         await settleCanvas(page);
         assert.equal(await page.evaluate(() => window.scrollY), 0);
-        const actionY = await drawerActionY(page, 37);
+        const actionY = await drawerActionY(page, compactDrawerActionX);
         await replaceText(page, 110, actionY - 156, '4');
         await click(page, 78, actionY);
         const automatic = await preview.action(2);
@@ -706,7 +730,6 @@ async function openRosterFixture(page, source = 'offline', options = {}) {
 
 test('slides the Edit user drawer out on an outside click', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop, reducedMotion: 'no-preference' });
-    const drawerBounds = async () => (await horizontalRuns(page, 15, 800, 1270, [13, 11, 14], 40))[0];
     try {
         await page.clock.install();
         const { preview } = await openRosterFixture(page);
@@ -719,16 +742,17 @@ test('slides the Edit user drawer out on an outside click', async () => {
         (await preview.action(1)).reply({ result: { user: account } });
         await status(page, /Edit user\. Account section\./);
         await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 500));
-        const opened = await drawerBounds();
-        assert.deepEqual(opened, [838, 1256]);
+        const opened = await drawerBounds(page);
+        assert.ok(opened, 'The opened drawer has a visible background.');
+        assert.equal(coreDesktop.width - opened[1] - 1, 5, 'The edit drawer stops at the five-pixel right gutter.');
 
         await page.mouse.click(235, 137);
         await page.clock.runFor(130);
-        const exiting = await drawerBounds();
+        const exiting = await drawerBounds(page);
         assert.ok(exiting && exiting[0] > opened[0] && exiting[0] < opened[1],
             'The drawer slides toward the right before disappearing.');
         await page.clock.runFor(180);
-        assert.equal(await drawerBounds(), undefined);
+        assert.equal(await drawerBounds(page), undefined);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user|Add user/,
             'The outside click closes Edit without opening Add.');
         assert.equal(preview.actions.length, 2, 'Closing the drawer does not send an account request.');
@@ -741,8 +765,8 @@ test('prefills and regenerates user passwords locally', async () => {
     const page = await workspace.browser.newPage({
         viewport: coreDesktop, reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'],
     });
-    const regeneratePassword = [1187, 203];
-    const regenerateUuid = [1222, 203];
+    const regeneratePassword = [1198, 203];
+    const regenerateUuid = [1233, 203];
     const generated = /^[A-Za-z0-9]{10}$/;
     const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     try {
@@ -827,9 +851,11 @@ test('toggles a saved account from the compact roster', async () => {
         await page.setViewportSize(portrait);
         await settleCanvas(page);
 
-        const dividers = await horizontalRuns(page, 546, 22, portrait.width, [61, 58, 67]);
+        const options = await rosterRowOptions(page, row.id);
+        const rowY = options.y + options.height / 2;
+        const dividers = await horizontalRuns(page, rowY, 22, portrait.width, [61, 58, 67]);
         const [right] = dividers[2];
-        await click(page, right - 10, 511);
+        await click(page, right - 10, rowY);
         const toggle = await preview.action(1);
         assertRequest(toggle.request, { action: 'edit_config_user', ...scope, user_id: row.id,
             roster: true, user: { enabled: false } });
@@ -852,12 +878,13 @@ test('cancels a pending live lookup from the compact roster', async () => {
         await page.setViewportSize(portrait);
         await settleCanvas(page);
 
-        const rowY = 511;
+        const options = await rosterRowOptions(page, row.id);
+        const rowY = options.y + options.height / 2;
         const scanBottom = rowY + 80;
         const border = [61, 58, 67];
         const dividers = await horizontalRuns(page, scanBottom, 22, portrait.width, border);
         const [toggleLeft] = dividers[1];
-        const optionsX = dividers[2][0] + 25;
+        const optionsX = options.x + options.width / 2;
         await click(page, optionsX, rowY);
         await click(page, portrait.width / 2, rowY + editOptionOffset);
         const lookup = await preview.action(1);
@@ -931,7 +958,7 @@ test('sorts, searches and scrolls 1,000 live accounts locally', async () => {
         await replaceText(page, 420, 137, '   ');
         await status(page, /1000 users\. Sorted by ID ascending/);
         const headerDividers = async () => (await horizontalRuns(
-            page, 185, 199, page.viewportSize().width - 8, [61, 58, 67])).map(([x]) => x);
+            page, 185, 185, page.viewportSize().width, [61, 58, 67])).map(([x]) => x);
         const desktopDividers = await headerDividers();
         await page.setViewportSize({ ...coreDesktop, width: 1536 });
         await settleCanvas(page);
@@ -967,7 +994,8 @@ test('sorts, searches and scrolls 1,000 live accounts locally', async () => {
         await status(page, /Sorted by Traffic usage ascending/);
         await click(page, 110, 505);
         await status(page, new RegExp(`Selected account ${alice}`));
-        await click(page, 44, 478);
+        const options = await rosterRowOptions(page, alice);
+        await click(page, 44, options.y - 20);
         await status(page, /Sorted by ID ascending/);
         assert.equal(preview.rosterActions.length, 1);
     } finally {
@@ -1444,7 +1472,7 @@ for (const recovery of ['same binding', 'replacement binding']) {
             assert.equal(preview.actions.length, 2, 'The invalid graph cannot authorize a write or detail read.');
             assert.ok(await page.getByRole('tab', { name: 'staff', exact: true }).count());
 
-            await click(page, 870, 57);
+            await click(page, 881, 57);
             const retry = await preview.rosterAction(2);
             assert.deepEqual(retry, { action: 'users_roster_subscribe', ...scope, database_generation: 'staff-db',
                 subscription: retry.subscription });
@@ -1455,7 +1483,7 @@ for (const recovery of ['same binding', 'replacement binding']) {
                 await preview.broadcast();
                 await status(page, /node's database changed/);
                 await preview.roster(retry.subscription, [account]);
-                await click(page, 885, coreDesktop.height - 32);
+                await click(page, 896, coreDesktop.height - 32);
                 assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user/);
                 assert.equal(preview.actions.length, 2);
                 return;
@@ -1468,9 +1496,9 @@ for (const recovery of ['same binding', 'replacement binding']) {
             const currentPassword = 'fixture-current-credential';
             review.reply({ result: { user: account, password: currentPassword } });
             await status(page, /Review current account details before saving/);
-            const [reviewButton] = await verticalRuns(page, 854, 27, 207, [69, 64, 79], 6);
+            const [reviewButton] = await verticalRuns(page, 865, 27, 207, [69, 64, 79], 6);
             assert.ok(reviewButton, 'The verified draft offers account review.');
-            await click(page, 960, (reviewButton[0] + reviewButton[1]) / 2);
+            await click(page, 971, (reviewButton[0] + reviewButton[1]) / 2);
             await page.waitForFunction(() => !document.querySelector('#canvas').ariaLabel.includes(
                 'Review current account details before saving.'));
             await copyUserField(page, ...accountPassword);
@@ -1507,7 +1535,7 @@ test('keeps the active Add user field visible above the phone keyboard', async (
         const { subscription } = await preview.rosterAction(0);
         await preview.roster(subscription, []);
         await status(page, /Saved · 0 users/);
-        await tap(69, 392);
+        await tap(69, 370);
         await status(page, /Add user\. Account section\./);
         await settleCanvas(page);
 
@@ -1527,7 +1555,7 @@ test('keeps the active Add user field visible above the phone keyboard', async (
         await key('Hide keyboard').tap();
         await keyboard.waitFor({ state: 'hidden' });
         await settleCanvas(page);
-        await tap(70, await drawerActionY(page, 37));
+        await tap(70, await drawerActionY(page, compactDrawerActionX));
         const created = await preview.action(1);
         const { password } = created.request.user;
         assert.match(password, /^[A-Za-z0-9]{10}$/);

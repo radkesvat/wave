@@ -56,7 +56,7 @@ bool begin_tab(const ConfigWorkspaceState& state, const Tab& tab)
 {
     const auto flags = state.requested == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
     if (tab.kind == TabKind::nodes) {
-        return ImGui::BeginTabItem("Nodes", nullptr, flags);
+        return theme::begin_tab_item("Nodes", flags);
     }
 
     // Keep the tab ID independent from a name that may contain ImGui's ## delimiters.
@@ -71,7 +71,7 @@ bool begin_tab(const ConfigWorkspaceState& state, const Tab& tab)
     const auto* tab_bar = ImGui::GetCurrentContext()->CurrentTabBar;
     const auto padding = tab_bar->FramePadding;
     ImGui::SetNextItemWidth(ImGui::CalcTextSize(label.data(), end).x + 2 * padding.x);
-    const bool selected = ImGui::BeginTabItem(id.c_str(), nullptr, flags);
+    const bool selected = theme::begin_tab_item(id.c_str(), flags);
     if (ImGui::IsItemVisible()) {
         const auto min = ImGui::GetItemRectMin();
         const auto max = ImGui::GetItemRectMax();
@@ -79,8 +79,11 @@ bool begin_tab(const ConfigWorkspaceState& state, const Tab& tab)
         const float left = std::max(min.x, tab_bar->ScrollingRectMinX);
         const float right = std::min(max.x, tab_bar->ScrollingRectMaxX);
         draw->PushClipRect({left, min.y}, {right, max.y}, true);
+        const auto color = selected ? theme::Color::primary_text : theme::Color::secondary_text;
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::packed(color));
         ImGui::RenderTextEllipsis(draw, {min.x + padding.x, min.y + padding.y}, {max.x - padding.x, max.y},
                                   max.x - padding.x, label.data(), end, nullptr);
+        ImGui::PopStyleColor();
         draw->PopClipRect();
         ImGui::SetItemTooltip("%s", label.c_str());
     }
@@ -122,7 +125,7 @@ ConfigUsersState* render_config_workspace(ConfigWorkspaceState& state, PanelCont
     state.nodes.viewport = {};
     render_config_header(controls, session, config, config_id, state.nodes.dirty, narrow);
     ImGui::PushID(config_id);
-    if (!ImGui::BeginTabBar("Config tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
+    if (!theme::begin_tab_bar("Config tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
         ImGui::PopID();
         return nullptr;
     }

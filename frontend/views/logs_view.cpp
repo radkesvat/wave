@@ -211,9 +211,11 @@ void render_logs(LogsViewState& state, PreviewSession& session, bool narrow)
 
     std::string copied;
     int visible = 0;
-    // Keep the text and scrollbar insets inside the painted frame.
+    // The painted frame already leaves a gutter outside the child. Keep text inside the child clip edge.
+    ImGui::PushStyleVarX(ImGuiStyleVar_WindowPadding, theme::border_width);
     const bool entries_visible =
         ImGui::BeginChild("Log entries", {0, 0}, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
     if (entries_visible) {
         ImGui::PushFont(nullptr, theme::secondary_font_size);
         const bool at_bottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2.0f;

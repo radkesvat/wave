@@ -22,7 +22,7 @@ using namespace view;
 using Range = HostMetricsHistoryState::Range;
 using theme::Color;
 
-constexpr std::int64_t sample_ms = 500;
+constexpr std::int64_t sample_ms = host_metrics_sample_interval.count();
 constexpr std::int64_t minute_ms = 60'000;
 constexpr std::int64_t day_ms = 24 * 60 * minute_ms;
 constexpr int history_days = 30;
@@ -534,8 +534,8 @@ std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& serve
     }
     const auto& breaks = array_field(server, "history_breaks");
     HostMetricsTimeline timeline{0, 0, sample_ms, {}, true};
-    for (std::size_t row = times.size() - std::min(times.size(), status_history_capacity); row < times.size();
-         ++row) {
+    for (std::size_t row = times.size() - std::min(times.size(), host_metrics_live_capacity);
+         row < times.size(); ++row) {
         const auto time = timestamp(times[row]);
         if (!time) {
             continue;
@@ -559,10 +559,14 @@ std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& serve
             }
         }
     }
-    if (timeline.to_ms == timeline.from_ms) {
-        timeline.from_ms = std::max<std::int64_t>(0, timeline.to_ms - sample_ms);
-    }
     if (!timeline.points.empty()) {
+        const auto earliest = timeline.to_ms - host_metrics_live_window.count();
+        timeline.from_ms = std::max(timeline.from_ms, earliest);
+        std::erase_if(timeline.points,
+                      [earliest](const HostMetricPoint& point) { return point.start_ms < earliest; });
+        if (timeline.to_ms == timeline.from_ms) {
+            timeline.from_ms = std::max<std::int64_t>(0, timeline.to_ms - sample_ms);
+        }
         // History requests exclude their end timestamp.
         ++timeline.to_ms;
     }

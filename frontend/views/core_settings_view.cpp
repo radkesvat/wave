@@ -331,16 +331,17 @@ void render_groups(CoreSettingsDraft& draft, const Json& groups)
 
 void render_sections(CoreSettingsDraft& draft, float footer_height)
 {
-    if (!ImGui::BeginTabBar("Core sections")) {
+    if (!theme::begin_tab_bar("Core sections")) {
         return;
     }
     for (const auto& section : spec::sections()) {
         const auto label = view::string_field(section, "label");
-        if (!ImGui::BeginTabItem(label.data())) {
+        if (!theme::begin_tab_item(label.data())) {
             continue;
         }
         draft.section = label;
-        if (ImGui::BeginChild("Core options", {0, -footer_height}, ImGuiChildFlags_Borders)) {
+        if (ImGui::BeginChild("Core options", {0, -footer_height}, ImGuiChildFlags_AlwaysUseWindowPadding,
+                              ImGuiWindowFlags_NoBackground)) {
             if (ImGui::GetScrollMaxY() > 0) {
                 const auto position = ImGui::GetWindowPos();
                 const auto size = ImGui::GetWindowSize();

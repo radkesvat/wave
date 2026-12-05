@@ -644,25 +644,26 @@ void render_settings(SettingsViewState& state, AuthSession& auth, PreviewSession
     sync_panel_port(state.port, session);
     state.tls.confirming = false;
     state.port.confirming = false;
-    if (!ImGui::BeginTabBar("Settings tabs")) {
+    if (!theme::begin_tab_bar("Settings tabs")) {
         return;
     }
     using Tab = SettingsViewState::Tab;
     constexpr std::array tabs{std::pair{Tab::panel, "Panel"}, std::pair{Tab::core, "Core"}};
     for (const auto [tab, title] : tabs) {
         const auto flags = state.requested_tab == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-        if (!ImGui::BeginTabItem(title, nullptr, flags)) {
+        if (!theme::begin_tab_item(title, flags)) {
             continue;
         }
         state.tab = tab;
         if (state.requested_tab == tab) {
             state.requested_tab.reset();
         }
-        // Attach the top edge of the content frame to the tab bar.
+        // Start the scroll area directly below the tab bar.
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {6, 6});
-        const bool visible =
-            ImGui::BeginChild("Settings content", {}, ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+        const bool visible = ImGui::BeginChild(
+            "Settings content", {}, ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
+            ImGuiWindowFlags_NoBackground);
         ImGui::PopStyleVar();
         if (visible) {
             if (ImGui::GetScrollMaxY() > 0) {

@@ -13,7 +13,7 @@ const rosterColumnX = {
     enable: 519, options: 608, trafficUsage: 720, uploadSpeed: 853, downloadSpeed: 1014, daysLeft: 1176,
 };
 const portrait = { width: 390, height: 844 };
-const donationSlotHeight = 63;
+const donationSlotHeight = 61;
 const timeout = 10000;
 const basePath = '/fixture/wave';
 
@@ -314,7 +314,7 @@ function assertRequest(request, expected) {
 
 // ImGui draws its controls on one canvas. Scan a one-pixel strip to locate their edges.
 async function colorRuns(page, clip, [r, g, b], minimum, origin) {
-    const screenshot = await page.screenshot({ clip });
+    const screenshot = await page.screenshot({ clip, scale: 'css' });
     return page.evaluate(async ({ encoded, r, g, b, minimum, origin }) => {
         const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
         const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
@@ -344,7 +344,7 @@ function horizontalRuns(page, y, left, right, color, minimum = 1) {
     return colorRuns(page, { x: left, y, width: right - left, height: 1 }, color, minimum, left);
 }
 
-async function drawerActionBounds(page, x = 850) {
+async function drawerActionBounds(page, x = 861) {
     // Sample just inside the leading edge of Create user or Save user, clear of the label.
     await page.mouse.move(8, 8);
     await settleCanvas(page);

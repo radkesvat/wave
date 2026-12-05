@@ -1,5 +1,6 @@
 #include "host_metrics_recorder.h"
 
+#include "host_metrics_sampling.h"
 #include "linux_metrics.h"
 
 #include <algorithm>
@@ -37,11 +38,11 @@ using Day = std::chrono::sys_days;
 using namespace std::chrono;
 using namespace std::chrono_literals;
 
-constexpr auto sample_interval = 500ms;
+constexpr auto sample_interval = host_metrics_sample_interval;
 constexpr auto election_retry = 5min;
 constexpr auto fresh_for = 2s;
 constexpr auto gap_threshold = 900ms;
-constexpr std::size_t latest_capacity = 19;
+constexpr std::size_t legacy_latest_capacity = 19;
 constexpr std::size_t max_line = 4096;
 constexpr std::size_t max_snapshot = 16 * 1024;
 
@@ -802,7 +803,7 @@ Json empty_metrics()
 
 void push_history(Json& values, Json value)
 {
-    if (values.size() == latest_capacity) {
+    if (values.size() == host_metrics_live_capacity) {
         values.erase(values.begin());
     }
     values.push_back(std::move(value));
@@ -831,31 +832,16 @@ Json collect(LinuxMetrics& source, Json& view, Time time, bool first)
     return row;
 }
 
-std::optional<Json> read_latest(int directory)
+std::optional<Json> safe_latest_metrics(const Json& metrics, std::size_t capacity)
 {
-    const auto file = open_regular(directory, latest_name, O_RDONLY);
-    if (!file) {
-        return std::nullopt;
-    }
-    const auto size = file_size(file.get());
-    if (!size || *size <= 0 || *size > static_cast<off_t>(max_snapshot)) {
-        return std::nullopt;
-    }
-    std::string bytes(static_cast<std::size_t>(*size), '\0');
-    if (read_at(file.get(), bytes.data(), bytes.size(), 0) != *size) {
-        return std::nullopt;
-    }
-    auto package = Json::parse(bytes, nullptr, false);
-    const auto& metrics = field(package, "metrics");
     const auto& times = field(metrics, "history_times_ms");
     const auto& breaks = field(metrics, "history_breaks");
     const auto epoch_time = [](const Json& value) {
         const auto time = integer(value);
         return time && *time >= 0;
     };
-    if (field(package, "version") != 1 || !integer(field(package, "steady_ms")) ||
-        !metrics.is_object() || !times.is_array() || !breaks.is_array() || times.size() != breaks.size() ||
-        times.size() > latest_capacity ||
+    if (!metrics.is_object() || !times.is_array() || !breaks.is_array() || times.size() != breaks.size() ||
+        times.size() > capacity ||
         !std::ranges::all_of(times, epoch_time) ||
         !std::ranges::all_of(breaks, [](const Json& item) { return item.is_boolean(); }) ||
         !std::ranges::all_of(history_names, [&](const char* key) {
@@ -881,7 +867,38 @@ std::optional<Json> read_latest(int directory)
     if (epoch_time(field(metrics, "metrics_last_recorded_ms"))) {
         safe["metrics_last_recorded_ms"] = metrics.at("metrics_last_recorded_ms");
     }
-    return Json{{"steady_ms", package.at("steady_ms")}, {"metrics", std::move(safe)}};
+    return safe;
+}
+
+std::optional<Json> read_latest(int directory)
+{
+    const auto file = open_regular(directory, latest_name, O_RDONLY);
+    if (!file) {
+        return std::nullopt;
+    }
+    const auto size = file_size(file.get());
+    if (!size || *size <= 0 || *size > static_cast<off_t>(max_snapshot)) {
+        return std::nullopt;
+    }
+    std::string bytes(static_cast<std::size_t>(*size), '\0');
+    if (read_at(file.get(), bytes.data(), bytes.size(), 0) != *size) {
+        return std::nullopt;
+    }
+    auto package = Json::parse(bytes, nullptr, false);
+    if (field(package, "version") != 1 || !integer(field(package, "steady_ms"))) {
+        return std::nullopt;
+    }
+    const auto& live = field(package, "live_metrics");
+    auto metrics = field(live, "history_times_ms").size() > legacy_latest_capacity
+                       ? safe_latest_metrics(live, host_metrics_live_capacity)
+                       : std::nullopt;
+    if (!metrics) {
+        metrics = safe_latest_metrics(field(package, "metrics"), legacy_latest_capacity);
+    }
+    if (!metrics) {
+        return std::nullopt;
+    }
+    return Json{{"steady_ms", package.at("steady_ms")}, {"metrics", std::move(*metrics)}};
 }
 
 bool publish_latest(int directory, const Json& metrics)
@@ -892,7 +909,23 @@ bool publish_latest(int directory, const Json& metrics)
     if (!pending) {
         return false;
     }
-    const auto bytes = Json{{"version", 1}, {"steady_ms", steady_milliseconds()}, {"metrics", metrics}}.dump();
+    Json package{{"version", 1}, {"steady_ms", steady_milliseconds()}, {"metrics", metrics}};
+    const auto count = metrics.at("history_times_ms").size();
+    if (count > legacy_latest_capacity) {
+        // Older readers reject histories longer than 19 samples in the version 1 metrics field.
+        package["live_metrics"] = metrics;
+        auto& legacy = package.at("metrics");
+        const auto trim = [&](const char* name) {
+            auto& history = legacy.at(name);
+            history.erase(history.begin(), history.begin() + (count - legacy_latest_capacity));
+        };
+        trim("history_times_ms");
+        trim("history_breaks");
+        for (const auto name : history_names) {
+            trim(name);
+        }
+    }
+    const auto bytes = package.dump();
     if (!write_all(pending.get(), bytes) || ::renameat(directory, pending_latest_name, directory, latest_name) != 0) {
         ::unlinkat(directory, pending_latest_name, 0);
         return false;

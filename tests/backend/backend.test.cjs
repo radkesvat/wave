@@ -21,7 +21,7 @@ const sourceBackend = process.env.WAVE_BACKEND;
 const run = promisify(execFile);
 const timeout = 5000;
 const panelVersion = '0.0.19 beta';
-const historyLimit = 19;
+const historyLimit = 61;
 const metricHistories = [
     ['cpu_percent', 'cpu_history', 100],
     ['memory_used_gib', 'memory_history', Infinity],

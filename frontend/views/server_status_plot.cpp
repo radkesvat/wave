@@ -64,7 +64,7 @@ std::string tooltip_reading(double value, const StatusScale& scale)
 
 std::size_t sample_count(const StatusSeries& line)
 {
-    return line.samples.is_array() ? std::min(line.samples.size(), status_history_capacity) : 0;
+    return line.samples.is_array() ? std::min(line.samples.size(), host_metrics_live_capacity) : 0;
 }
 
 struct PlotLegend {
@@ -115,8 +115,8 @@ struct PlotLegend {
         if (text_width <= 0) {
             return;
         }
-        draw.AddRectFilled(start, end, packed(Color::pane), theme::control_radius);
-        draw.AddRect(start, end, packed(Color::divider), theme::control_radius, theme::border_width);
+        draw.AddRectFilled(start, end, packed(Color::pane), theme::pane_radius);
+        draw.AddRect(start, end, packed(Color::divider), theme::pane_radius, theme::border_width);
         draw.PushClipRect(start, end, true);
         const float x = start.x + legend_padding.x;
         const float swatch_offset = std::floor((ImGui::GetFontSize() - legend_swatch) * 0.5f);
@@ -156,7 +156,7 @@ bool begin_status_tooltip()
 {
     ImGui::SetNextWindowBgAlpha(0.90f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{8, 6});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, theme::popup_radius);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, theme::outer_radius);
     ImGui::PushStyleColor(ImGuiCol_Border, theme::rgba(Color::divider));
     const bool open = ImGui::BeginTooltip();
     ImGui::PopStyleColor();
@@ -220,7 +220,7 @@ std::optional<PlotArea> draw_plot_grid(const StatusTicks& ticks, float left_gutt
     }
 
     auto& draw = *ImGui::GetWindowDrawList();
-    theme::draw_inset_frame(draw, corner, end);
+    draw.AddRectFilled(corner, end, packed(Color::inset), theme::pane_radius, ImDrawFlags_RoundCornersBottom);
 
     const float left = corner.x + left_gutter;
     const float right = end.x - edge_padding;
@@ -402,8 +402,8 @@ TimelinePlotResult plot_timeline(const PlotArea& area, const HostMetricsTimeline
             }
             result.hovered = false;
         }
-        // The archive decoder validates timestamp order. Live has at most status_history_capacity points.
-        if (timeline.individual_samples && timeline.points.size() > status_history_capacity &&
+        // The archive decoder validates timestamp order. Live has at most host_metrics_live_capacity points.
+        if (timeline.individual_samples && timeline.points.size() > host_metrics_live_capacity &&
             viewport.to_ms > viewport.from_ms) {
             const auto points = visible_points(timeline, viewport);
             if (points.size() > 2 * size.x) {
@@ -461,7 +461,7 @@ void render_status_plot(const StatusTicks& ticks, float left_gutter, StatusScale
     const double ceiling = positive_ceiling(scale.ceiling);
     for (const auto& line : series) {
         const auto size = sample_count(line);
-        std::array<ImVec2, status_history_capacity> points;
+        std::array<ImVec2, host_metrics_live_capacity> points;
         std::size_t length = 0;
         std::optional<ImVec2> marker;
         const auto color = packed(line.color);
