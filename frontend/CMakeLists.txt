@@ -163,10 +163,18 @@ set(wave_donation_face "${CMAKE_CURRENT_SOURCE_DIR}/assets/gc1.bmp")
 set(wave_donation_portrait "${CMAKE_CURRENT_SOURCE_DIR}/assets/gc2.bmp")
 set_property(TARGET wave APPEND PROPERTY LINK_DEPENDS
     "${wave_shell}" "${wave_font}" "${wave_donation_face}" "${wave_donation_portrait}")
-foreach(cat IN ITEMS cat_01 cat_02 cat_03 cat_04 cat_05 cat_06 cat_07)
-    set(sticker "${CMAKE_CURRENT_SOURCE_DIR}/assets/donation/${cat}.bmp")
-    set_property(TARGET wave APPEND PROPERTY LINK_DEPENDS "${sticker}")
-    target_link_options(wave PRIVATE "SHELL:--embed-file \"${sticker}@/donation/${cat}.bmp\"")
+foreach(filename IN ITEMS
+    cat_01.bmp cat_02.bmp cat_03.bmp cat_04.bmp cat_05.bmp cat_06.bmp cat_07.bmp
+    cat_02.mp3 cat_03.mp3 cat_04.mp3 cat_05.mp3 cat_06.mp3 cat_07.mp3
+)
+    set(asset "${CMAKE_CURRENT_SOURCE_DIR}/assets/donation/${filename}")
+    set_property(TARGET wave APPEND PROPERTY LINK_DEPENDS "${asset}")
+    target_link_options(wave PRIVATE "SHELL:--embed-file \"${asset}@/donation/${filename}\"")
+endforeach()
+foreach(filename IN ITEMS start.mp3 success.mp3 failure.mp3)
+    set(asset "${CMAKE_CURRENT_SOURCE_DIR}/assets/core/${filename}")
+    set_property(TARGET wave APPEND PROPERTY LINK_DEPENDS "${asset}")
+    target_link_options(wave PRIVATE "SHELL:--embed-file \"${asset}@/core/${filename}\"")
 endforeach()
 target_link_options(wave PRIVATE
     -fexceptions

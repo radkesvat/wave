@@ -1,5 +1,7 @@
 #include "donation_face.h"
 
+#include "browser_ui.h"
+
 #include <GLES3/gl3.h>
 #include <SDL.h>
 
@@ -21,6 +23,17 @@ constexpr std::array face_paths{
     "/donation/cat_05.bmp", "/donation/cat_06.bmp", "/donation/cat_07.bmp", "/gc1.bmp",
 };
 static_assert(face_paths.size() == static_cast<std::size_t>(DonationFace::none));
+constexpr auto voice_paths = std::to_array<const char*>({
+    nullptr,
+    "/donation/cat_02.mp3",
+    "/donation/cat_03.mp3",
+    "/donation/cat_04.mp3",
+    "/donation/cat_05.mp3",
+    "/donation/cat_06.mp3",
+    "/donation/cat_07.mp3",
+    nullptr,
+});
+static_assert(voice_paths.size() == face_paths.size());
 std::array<Sticker, face_paths.size()> faces;
 Sticker response_portrait;
 
@@ -129,6 +142,14 @@ void draw_donation_response_sticker(ImDrawList& draw, ImVec2 min, ImVec2 size, D
         draw_sticker(draw, response_portrait, min, size, 6);
     } else {
         draw_donation_face(draw, min, size, face);
+    }
+}
+
+void play_donation_voice(DonationFace face)
+{
+    const auto index = static_cast<std::size_t>(face);
+    if (index < voice_paths.size() && voice_paths[index]) {
+        play_embedded_audio(voice_paths[index]);
     }
 }
 

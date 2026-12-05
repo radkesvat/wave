@@ -2,6 +2,7 @@
 
 #include <emscripten.h>
 
+#include <array>
 #include <cstdlib>
 #include <imgui_internal.h>
 
@@ -39,6 +40,16 @@ EM_JS(void, reveal_canvas_item_in_document, (float top, float bottom), {
     const itemBottom = canvas.top + bottom - viewportTop;
     if (itemTop < 0) window.scrollBy(0, itemTop - 8);
     else if (itemBottom > viewportHeight) window.scrollBy(0, itemBottom - viewportHeight + 8);
+});
+
+EM_JS_DEPS(play_audio, "$FS");
+EM_JS(void, play_audio, (const char* path, bool core_startup), {
+    try {
+        const bytes = path ? FS.readFile(UTF8ToString(path)).buffer : null;
+        Module['playEmbeddedAudio'](bytes, !!core_startup);
+    } catch {
+        // Audio feedback is optional.
+    }
 });
 
 EM_JS(void, start_backup_download, (), { Module['startBackupRequest']('download'); });
@@ -101,6 +112,18 @@ EM_JS(int, read_browser_clipboard_copy, (int id, bool cancel), {
 // clang-format on
 
 } // namespace
+
+void play_embedded_audio(const char* path)
+{
+    play_audio(path, false);
+}
+
+void play_core_startup_cue(CoreStartupCue cue)
+{
+    constexpr std::array<const char*, 4> paths{"/core/start.mp3", "/core/success.mp3", "/core/failure.mp3",
+                                               nullptr};
+    play_audio(paths[static_cast<std::size_t>(cue)], true);
+}
 
 CanvasViewport visible_canvas(bool avoid_keyboard)
 {

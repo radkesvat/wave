@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { EventEmitter, once } = require('node:events');
+const { readFile } = require('node:fs/promises');
+const { join } = require('node:path');
 const { test } = require('node:test');
 const { brotliCompressSync } = require('node:zlib');
 const { chromium } = require('playwright-core');
@@ -50,6 +53,42 @@ async function lifecycleButton(page, action) {
     assert.ok(title, 'Expected the Panel Controls title.');
     const x = action === 'stop' ? 675 : 510;
     await click(page, x, title[1] + (action === 'restart' ? 84 : 47));
+}
+
+async function watchEmbeddedAudio(page) {
+    const requests = [];
+    page.on('request', request => {
+        if (request.resourceType() === 'media' || /\.(?:mp3|wav|ogg|opus|m4a)(?:[?#]|$)/i.test(request.url())) {
+            requests.push(request.url());
+        }
+    });
+    await page.addInitScript(() => {
+        window.embeddedAudioPlays = [];
+        const decodedClips = new WeakMap();
+        const decode = AudioContext.prototype.decodeAudioData;
+        AudioContext.prototype.decodeAudioData = async function (bytes) {
+            const digest = crypto.subtle.digest('SHA-256', bytes);
+            const buffer = await decode.call(this, bytes);
+            decodedClips.set(buffer, digest);
+            return buffer;
+        };
+        const start = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...args) {
+            start.apply(this, args);
+            const state = this.context.state;
+            const digest = decodedClips.get(this.buffer);
+            window.embeddedAudioPlays.push(Promise.resolve(digest).then(bytes => ({
+                clip: bytes && new Uint8Array(bytes).toHex(),
+                state,
+            })));
+        };
+    });
+    return {
+        requests,
+        plays: () => page.evaluate(() => Promise.all(window.embeddedAudioPlays)),
+        waitForPlays: count =>
+            page.waitForFunction(count => window.embeddedAudioPlays.length >= count, count, { timeout }),
+    };
 }
 
 async function versionControls(page) {
@@ -1079,6 +1118,7 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
     const reminder = page.getByRole('img', { name: /The sidebar badge will remind you in 30 days\./ });
     const modal = page.getByRole('img', { name: /Donation response/ });
     const nextReminder = page.getByRole('img', { name: /Next reminder/ });
+    const { requests: audioRequests, plays: audioPlays, waitForPlays } = await watchEmbeddedAudio(page);
     const clickAt = (x, y) => click(page, x, y);
     const tapAt = async (x, y) => {
         await page.touchscreen.tap(x, y);
@@ -1124,7 +1164,11 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
             // Move the last touch from the opening button onto the noninteractive title bar.
             await tapAt(Math.floor(width / 2), top + 12);
         }
-        return choiceGrid({ ...dialogBody(pickerWidth), top: top + 35, bottom: bottom - 45 });
+        const grid = await choiceGrid({ ...dialogBody(pickerWidth), top: top + 35, bottom: bottom - 45 });
+        assert.equal(grid.rows.length, touch ? 4 : 2, 'The picker reflows the choices on a narrow screen.');
+        assert.ok(grid.rows.every(([start, end]) => end - start >= 140),
+            'Each row has room for a 117 px sticker and its label.');
+        return grid;
     };
     const activateDonateLink = async (left, top, bottom) => {
         await status(page, /Donate link\./);
@@ -1137,10 +1181,11 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
             ['https://radkesvat-support.vercel.app/#support', '_blank', 'noopener,noreferrer'],
         ]);
     };
-    const respond = async ({ key, label, position, activate = clickAt, answeredAt = '2027-01-15T13:00:00Z',
+    const respond = async ({ key, label, position, cat, activate = clickAt, answeredAt = '2027-01-15T13:00:00Z',
         remindAt = '2027-02-14T13:00:00Z', date = '27/02/14' }) => {
         const isDonation = key !== 'no';
         const index = preview.actions.length;
+        const previousPlays = await audioPlays();
         await activate(...position);
         const request = await preview.action(index);
         assertRequest(request.request, { action: 'apply_donation', answer: key });
@@ -1149,6 +1194,17 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await status(page, isDonation ? /Thank you for supporting the project!/ : /The project is free\. No problem\./);
         await status(page, /Operation in progress\./);
         assert.equal(await reminder.count(), 0);
+        if (cat) {
+            await waitForPlays(previousPlays.length + 1);
+            const plays = await audioPlays();
+            assert.equal(plays.length, previousPlays.length + 1, 'Selection plays one clip before saving.');
+            const { clip, state } = plays.at(-1);
+            const asset = await readFile(join(__dirname, '../../frontend/assets/donation', `${cat}.mp3`));
+            assert.equal(state, 'running', 'The browser audio context has been unlocked.');
+            assert.equal(clip, createHash('sha256').update(asset).digest('hex'),
+                'The browser decoded the clip that belongs to the selected cat.');
+        }
+
         data.settings.donation = {
             answer: key, answered_at: answeredAt, reminder_due: false,
             ...(isDonation ? { next_reminder_at: remindAt } : {}),
@@ -1167,6 +1223,8 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await modal.waitFor({ state: 'hidden', timeout });
         await expectBadge(isDonation ? 'Donator' : 'no donation');
         await expectSummary(label, isDonation ? date : undefined);
+        assert.equal((await audioPlays()).length, previousPlays.length + (cat ? 1 : 0),
+            `${label} plays exactly ${cat ? 'one clip' : 'zero clips'} through closing the response.`);
     };
 
     try {
@@ -1183,35 +1241,46 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await openView(page, 'About');
         await status(page, choices);
         assert.equal(preview.actions.length, 0, 'Opening About leaves the question unanswered.');
+        assert.deepEqual(await audioPlays(), [], 'Opening About is silent.');
 
         const contentLeft = 188;
         const inline = await choiceGrid({ left: contentLeft, right: 1255, top: 113, bottom: 415 });
         const lastRow = inline.rows.at(-1)[1];
         await activateDonateLink(contentLeft, lastRow, lastRow + 30);
-        await respond({ key: '1', label: '1 USD', position: inline.cells[1], answeredAt: '2026-12-31T23:30:00Z',
-            remindAt: '2027-01-30T23:30:00Z', date: '27/01/30' });
+        assert.deepEqual(await audioPlays(), [], 'Opening the donate link is silent.');
+        await respond({ key: '10', label: '10 USD', position: inline.cells[4], cat: 'cat_05',
+            answeredAt: '2026-12-31T23:30:00Z', remindAt: '2027-01-30T23:30:00Z', date: '27/01/30' });
         await openChangeAnswer(clickAt, contentLeft + 5, 113);
         const desktopPicker = await modalChoices();
         await confirmDialog(page, clickAt, pickerWidth, 30);
         await picker.waitFor({ state: 'hidden', timeout });
-        await expectSummary('1 USD', '27/01/30');
+        await expectSummary('10 USD', '27/01/30');
         assert.equal(preview.actions.length, 1, 'Cancel preserves the saved answer.');
+        assert.equal((await audioPlays()).length, 1, 'Opening and cancelling Change answer are silent.');
 
         await page.reload();
         await waitForServerStatus(page);
         await expectBadge('Donator');
         await openView(page, 'About');
-        await expectSummary('1 USD', '27/01/30');
+        await expectSummary('10 USD', '27/01/30');
         assert.equal(preview.actions.length, 1, 'Reloading restores the saved answer.');
+        assert.deepEqual(await audioPlays(), [], 'Reloading a saved answer is silent.');
 
         await openChangeAnswer(clickAt, contentLeft + 5, 113);
         await respond({ key: 'no', label: 'No donation', position: desktopPicker.cells[0] });
 
+        await page.reload();
+        await waitForServerStatus(page);
+        await openView(page, 'About');
+        await expectSummary('No donation');
         await page.setViewportSize(portrait);
         await settleCanvas(page);
         await openChangeAnswer(tapAt, 19, 235 + donationSlotHeight);
         const touchPicker = await modalChoices(true);
-        await respond({ key: '50_plus', label: '50+ USD', position: touchPicker.cells[7], activate: tapAt });
+        await respond({ key: '30', label: '30 USD', position: touchPicker.cells[6], cat: 'cat_07', activate: tapAt });
+        await openChangeAnswer(tapAt, 19, 235 + donationSlotHeight);
+        const gigachadPicker = await modalChoices(true);
+        await respond({ key: '50_plus', label: '50+ USD', position: gigachadPicker.cells[7], activate: tapAt });
 
         delete data.settings.donation.next_reminder_at;
         data.settings.donation.reminder_due = true;
@@ -1220,7 +1289,9 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await status(page, choices);
         await status(page, 'Last answer was 50+ USD.');
         assert.equal(await nextReminder.count(), 0);
-        assert.equal(preview.actions.length, 3, 'The reminder does not submit an answer.');
+        assert.equal(preview.actions.length, 4, 'The reminder does not submit an answer.');
+        assert.equal((await audioPlays()).length, 1, 'Only the touch selection of a cat plays after the second reload.');
+        assert.deepEqual(audioRequests, [], 'The browser plays embedded audio without requesting media.');
     } finally {
         await page.close();
     }
@@ -1248,14 +1319,16 @@ test('opens and cancels Change answer at a fractional display scale', async () =
         assert.deepEqual(pageErrors, [], 'Drawing the picker must not abort the app at a fractional scale.');
         const picker = page.getByRole('img', { name: /Change answer.*Cancel\./ });
         await picker.waitFor({ timeout });
+        await settleCanvas(page);
         const cancelX = Math.floor((viewport.width + 737) / 2) - 23;
-        const cancel = (await verticalRuns(page, cancelX, 363, 620, buttonFace, 18)).at(-1);
-        assert.ok(cancel, 'Expected the Cancel button at the bottom of the picker.');
+        const cancel = (await verticalRuns(page, cancelX, 363, 620, buttonFace, 18))
+            .findLast(([top, bottom]) => bottom - top <= 32);
+        assert.ok(cancel, 'Expected the short Cancel button below the choice rows.');
         await click(page, cancelX, (cancel[0] + cancel[1]) / 2);
         await picker.waitFor({ state: 'hidden', timeout });
+        assert.equal(preview.actions.length, 0, 'Cancelling does not change the saved answer.');
         await openView(page, 'Server Status');
         assert.deepEqual(pageErrors, []);
-        assert.equal(preview.actions.length, 0, 'Cancelling does not change the saved answer.');
     } finally {
         await page.close();
     }
@@ -1659,6 +1732,92 @@ test('installs, retries, starts, restarts, and stops WaterWall from Server Statu
         cleared.reply({ feedback: 'Logs cleared.' });
         await status(page, /0 log entries\./);
         await progressIndicator.waitFor({ state: 'hidden', timeout });
+    } finally {
+        await page.close();
+    }
+});
+
+test('plays embedded cues for WaterWall startup outcomes', async () => {
+    const [music, success, failure] = await Promise.all(['start', 'success', 'failure'].map(async name => {
+        const bytes = await readFile(join(__dirname, `../../frontend/assets/core/${name}.mp3`));
+        return createHash('sha256').update(bytes).digest('hex');
+    }));
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const data = fixture('stopped');
+    const core = data.server.core;
+    core.run_revision = 0;
+    const preview = await mockPreview(page, data);
+    const { requests: audioRequests, plays, waitForPlays } = await watchEmbeddedAudio(page);
+    const start = async () => {
+        const actionIndex = preview.actions.length;
+        const playIndex = (await plays()).length;
+        await lifecycleButton(page, 'start');
+        const action = await preview.action(actionIndex);
+        assertRequest(action.request, { action: 'start_core' });
+        await waitForPlays(playIndex + 1);
+        assert.deepEqual((await plays()).slice(playIndex),
+            [{ clip: music, state: 'running' }],
+            'Startup music plays before the server replies.');
+        return { action, playIndex };
+    };
+    const accept = async (action, runRevision) => {
+        Object.assign(core, { state: 'starting', run_revision: runRevision, startup_status: 'pending' });
+        action.reply({ result: { run_revision: runRevision } });
+        await status(page, /WaterWall core starting/);
+    };
+    const setCore = async (state, startupStatus) => {
+        Object.assign(core, { state, startup_status: startupStatus });
+        await preview.broadcast();
+        await status(page, new RegExp(`WaterWall core ${state}`));
+    };
+    const expectOutcome = async (playIndex, clip) => {
+        await waitForPlays(playIndex + 2);
+        assert.deepEqual((await plays()).slice(playIndex), [
+            { clip: music, state: 'running' },
+            { clip, state: 'running' },
+        ], 'The result plays once.');
+    };
+
+    try {
+        await page.goto(workspace.url);
+        await waitForServerStatus(page);
+        assert.deepEqual(await plays(), [], 'An idle panel is silent.');
+
+        const healthy = await start();
+        await accept(healthy.action, 1);
+        await setCore('running', 'pending');
+        await openView(page, 'About');
+        assert.equal((await plays()).length, healthy.playIndex + 1, 'An unconfirmed running core plays no result.');
+        core.startup_status = 'succeeded';
+        await preview.broadcast();
+        await expectOutcome(healthy.playIndex, success);
+        await openView(page, 'Server Status');
+        await setCore('stopped', 'succeeded');
+
+        const crashed = await start();
+        await accept(crashed.action, 2);
+        await setCore('running', 'pending');
+        core.error = 'WaterWall exited. Check its configuration and logs.';
+        await setCore('stopped', 'failed');
+        await expectOutcome(crashed.playIndex, failure);
+        delete core.error;
+
+        const rejected = await start();
+        rejected.action.reply({ ok: false, feedback: 'Enable at least one config before starting WaterWall.' });
+        await expectOutcome(rejected.playIndex, failure);
+        await page.getByRole('img', { name: /Operation in progress\./ }).waitFor({ state: 'hidden', timeout });
+
+        const cancelled = await start();
+        await accept(cancelled.action, 3);
+        await setCore('stopping', 'cancelled');
+        await setCore('stopped', 'cancelled');
+        core.run_revision = 4;
+        await setCore('running', 'succeeded');
+        await settleCanvas(page);
+        assert.deepEqual((await plays()).slice(cancelled.playIndex),
+            [{ clip: music, state: 'running' }],
+            'Cancellation and an external startup play no additional cues.');
+        assert.deepEqual(audioRequests, [], 'The browser plays all three embedded cues without requesting media.');
     } finally {
         await page.close();
     }

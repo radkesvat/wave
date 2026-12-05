@@ -46,5 +46,6 @@ void initialize_donation_faces();
 void shutdown_donation_faces();
 void draw_donation_face(ImDrawList& draw, ImVec2 min, ImVec2 size, DonationFace face);
 void draw_donation_response_sticker(ImDrawList& draw, ImVec2 min, ImVec2 size, DonationFace face);
+void play_donation_voice(DonationFace face);
 
 } // namespace wave

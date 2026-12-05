@@ -13,8 +13,17 @@ struct CanvasViewport {
     float height;
 };
 
+enum class CoreStartupCue {
+    start,
+    success,
+    failure,
+    stop
+};
+
 CanvasViewport visible_canvas(bool avoid_keyboard = true);
 bool prefers_reduced_motion();
+void play_embedded_audio(const char* path);
+void play_core_startup_cue(CoreStartupCue cue);
 void reveal_canvas_item(float top, float bottom);
 void download_workspace_backup();
 void choose_workspace_backup();

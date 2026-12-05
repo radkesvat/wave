@@ -1954,6 +1954,7 @@ class Preview {
             core.erase("draft_apply");
         }
         core["run_revision"] = live_run_;
+        core["startup_status"] = core_->startup_status();
         if (startup_error_.empty()) {
             core.erase("startup_error");
         } else {
@@ -2518,7 +2519,11 @@ class Preview {
         if (documents.empty()) {
             return {false, "Enable at least one config before starting WaterWall."};
         }
-        return launch_core(data_["core_settings"], std::move(documents));
+        auto reply = launch_core(data_["core_settings"], std::move(documents));
+        if (reply.ok) {
+            reply.result = {{"run_revision", live_run_}};
+        }
+        return reply;
     }
 
     Reply launch_core(Json settings, CoreConfigDocuments documents, const Json& resume_launch = nullptr)

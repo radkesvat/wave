@@ -305,8 +305,13 @@ Tab goes from **Menu** and **Tools** into the workspace. Press Enter on a
 focused pane, then use Tab to move between its controls.
 
 The **Donations** section in **About** records your answer and the time you
-answered. Select **Donate** in this section or in the **No donation** response
-to open the project's support page. Each donation answer schedules a reminder
+answered. Selecting a cat from **1 USD** through **30 USD** plays its meow
+immediately. The six clips get deeper as the amount increases and are embedded
+in the WebAssembly bundle. **10 USD** plays the original `deep-meow.mp3`.
+**No donation** and **50+ USD** are silent.
+
+Select **Donate** in this section or in the **No donation** response to open the
+project's support page. Each donation answer schedules a reminder
 for 30 days after you save it. The saved choice shows the next reminder date in
 `YY/MM/DD` (UTC). **No donation** clears the reminder. **Change answer** opens
 the choices in a dialog. When a reminder is due, the choices return to the page.
@@ -608,6 +613,15 @@ configs and offers **Start core**, **Save and start core**, and **Cancel**.
 **Start core** uses the last saved enabled configs and keeps the unsaved edits
 in the current browser tab. **Save and start core** waits for those edits to
 save successfully. Persistent running-config drafts have their own apply flow.
+When the browser submits **Start core**, it plays Unreal Engine's original
+compile start cue. The tab plays the success cue once Wave confirms WaterWall
+has stayed up for 1.5 seconds, or the failure cue if Wave rejects the launch
+or the process exits before confirmation. Stopping WaterWall during startup
+cancels the result cue. The three Epic Games Hot Reload cues are embedded in
+ the WebAssembly build. `CompileStart_Cue`,
+`CompileSuccess_Cue`, and `CompileFailed_Cue` originate in
+`Engine/Content/EditorSounds/Notifications`. The MP3s preserve each cue's pitch
+and level. [Unreal Engine compile sounds](https://issues.unrealengine.com/issue/UE-23168)
 **Stop core** and **Restart core** ask for confirmation while WaterWall
 is running. Restart waits for the old process to exit, then uses the saved
 settings and enabled configs. If the executable is removed while WaterWall is
@@ -1116,6 +1130,10 @@ The `server.core` object reports the selected WaterWall `version`, `state`,
 `available_versions` from the local cache, its highest `latest_version`, and
 whether it is newer than the selected version in `update_available`.
 While a run is active, `run_revision` identifies the launched set of graphs.
+An accepted `start_core` reply returns `result.run_revision`. Snapshots report
+`startup_status` for that run as `pending`, `succeeded`, `failed`, or `cancelled`.
+The outcome persists until the next launch or core replacement. A core with no
+launch yet reports `idle`.
 It also reports `checking_updates` and any `update_check_error`. While Wave
 installs another version, `update_target` identifies it. A failed update reports
 `update_error`. The object also reports

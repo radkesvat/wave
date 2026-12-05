@@ -227,6 +227,14 @@ void submit(PanelControlsState& state, PreviewSession& session, Json request)
     }
 }
 
+void submit_start(PanelControlsState& state, PreviewSession& session)
+{
+    submit(state, session, {{"action", "start_core"}});
+    state.start_run.reset();
+    state.awaiting_start_reply = state.request_id.has_value();
+    play_core_startup_cue(state.awaiting_start_reply ? CoreStartupCue::start : CoreStartupCue::stop);
+}
+
 bool core_transition_pending(const PreviewSession& session)
 {
     const auto& core = field(server_snapshot(session), "core");
@@ -548,7 +556,7 @@ void render_start_confirmation(PanelControlsState& state, PreviewSession& sessio
     if (action == 0 || (!start.saving && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
         close_dialog(state);
     } else if (action == 1 || (continue_saving && start.drafts.empty())) {
-        submit(state, session, {{"action", "start_core"}});
+        submit_start(state, session);
         close_dialog(state);
     } else if (action == 2 || continue_saving) {
         start.error.clear();
@@ -753,16 +761,47 @@ void render_restore(PanelControlsState& state, const PreviewSession& session)
 
 } // namespace
 
+void cancel_core_startup_audio(PanelControlsState& state)
+{
+    if (state.awaiting_start_reply || state.start_run) {
+        state.awaiting_start_reply = false;
+        state.start_run.reset();
+        play_core_startup_cue(CoreStartupCue::stop);
+    }
+}
+
 void update_panel_controls(PanelControlsState& state, PreviewSession& session)
 {
     update_backup_request(state, session);
     if (auto reply = session.take_reply(state.request_id)) {
         state.request_accepted = reply->ok();
+        if (std::exchange(state.awaiting_start_reply, false)) {
+            const auto& revision = field(reply->result, "run_revision");
+            if (reply->ok() && revision.is_number_unsigned()) {
+                state.start_run = revision.get<std::uint64_t>();
+            } else {
+                play_core_startup_cue(reply->status == PreviewReply::Status::rejected
+                                          ? CoreStartupCue::failure
+                                          : CoreStartupCue::stop);
+            }
+        }
     }
     if (state.add_auth_nodes && starter_label().empty()) {
         state.add_auth_nodes = false;
     }
     const auto& core = field(server_snapshot(session), "core");
+    if (state.start_run) {
+        const auto status = string_field(core, "startup_status");
+        if (!session.ready() || field(core, "run_revision") != *state.start_run) {
+            cancel_core_startup_audio(state);
+        } else if (status != "pending") {
+            state.start_run.reset();
+            const auto cue = status == "succeeded" ? CoreStartupCue::success
+                             : status == "failed"  ? CoreStartupCue::failure
+                                                   : CoreStartupCue::stop;
+            play_core_startup_cue(cue);
+        }
+    }
     if (state.dialog != ControlsDialog::update && (state.target_version == string_field(core, "version") ||
                                                    !has_core_version(core, state.target_version))) {
         state.target_version.clear();
@@ -979,7 +1018,7 @@ void render_panel_control_dialog(PanelControlsState& state, PreviewSession& sess
             }
             if (state.start.drafts.empty()) {
                 state.dialog = ControlsDialog::none;
-                submit(state, session, {{"action", "start_core"}});
+                submit_start(state, session);
                 return;
             }
         }

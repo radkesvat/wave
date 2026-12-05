@@ -47,6 +47,8 @@ struct PanelControlsState {
     Dialog dialog = Dialog::none;
     bool open_dialog = false;
     StartConfirmation start;
+    bool awaiting_start_reply = false;
+    std::optional<std::uint64_t> start_run;
     PanelUpdateState updates;
     std::string target_version;
     // Leave room for one extra UTF-8 character so validation can detect an overlong name.
@@ -65,6 +67,7 @@ struct PanelControlsState {
 };
 
 void update_panel_controls(PanelControlsState& state, PreviewSession& session);
+void cancel_core_startup_audio(PanelControlsState& state);
 void render_create_config_menu(PanelControlsState& state, const PreviewSession& session);
 void render_config_header(PanelControlsState& state, PreviewSession& session, const nlohmann::json& config,
                           int config_id, bool dirty, bool narrow);

@@ -160,9 +160,11 @@ const DonationChoice* render_donation_choices(bool enabled, float max_image_size
     ImGui::PushFont(nullptr, theme::annotation_font_size);
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    const float min_width = std::ceil(view::button_width(donation_choices.front().label));
-    const auto columns =
-        static_cast<std::size_t>(std::clamp((available + spacing) / (min_width + spacing), 1.0f, 4.0f));
+    const float label_width = std::ceil(view::button_width(donation_choices.front().label));
+    const float preferred_width = std::max(label_width, max_image_size + 2 * choice_padding);
+    const float min_columns = std::clamp((available + spacing) / (label_width + spacing), 1.0f, 2.0f);
+    const auto columns = static_cast<std::size_t>(
+        std::clamp((available + spacing) / (preferred_width + spacing), min_columns, 4.0f));
     const float width = std::floor(std::min(max_width, (available - (columns - 1) * spacing) / columns));
     const float image_size = std::clamp(width - 2 * choice_padding, 1.0f, max_image_size);
     const float height = 2 * choice_padding + image_size + choice_image_gap + ImGui::GetTextLineHeight();
@@ -184,6 +186,7 @@ const DonationChoice* render_donation_choices(bool enabled, float max_image_size
 
 void submit_donation(AboutViewState& state, PreviewSession& session, const DonationChoice& choice)
 {
+    play_donation_voice(choice.face);
     state.choosing_answer = false;
     state.submitted = &choice;
     state.donation_saved = false;
@@ -206,7 +209,7 @@ void render_donation_popup(AboutViewState& state, PreviewSession& session, bool 
     if (!chooser) {
         return;
     }
-    const auto* selected = render_donation_choices(enabled, 78, 218);
+    const auto* selected = render_donation_choices(enabled, 117, 218);
     if (chooser.footer() == 0) {
         ImGui::CloseCurrentPopup();
         state.choosing_answer = false;

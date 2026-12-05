@@ -651,10 +651,21 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
         const captured = nextPreviewSnapshot(observer.socket, frame => expectedLogs.every(expected =>
             frame.data.logs.some(row => row.message === expected.message)));
         const running = nextPreviewSnapshot(observer.socket, frame => frame.data.server.core.state === 'running');
-        assert.equal((await requestPreview(socket, 'start_core')).ok, true);
+        const startupComplete = nextPreviewSnapshot(observer.socket, frame =>
+            frame.data.server.core.startup_status === 'succeeded');
+        const requestedAt = performance.now();
+        const launch = await requestPreview(socket, 'start_core');
+        assert.equal(launch.ok, true, launch.feedback);
+        assert.equal(launch.data.server.core.startup_status, 'pending');
+        assert.deepEqual(launch.result, { run_revision: launch.data.server.core.run_revision });
         const started = await running;
+        assert.equal(started.data.server.core.startup_status, 'pending');
         assert.deepEqual(started.data.server.core.configs, [{ ...active, active: true }, inactive]);
         assert.equal(panelLogs(started, 'success', 'WaterWall started.').length, 1);
+        const stableCore = (await startupComplete).data.server.core;
+        assert.equal(stableCore.state, 'running');
+        assert.equal(stableCore.run_revision, launch.result.run_revision);
+        assert.ok(performance.now() - requestedAt >= 1500, 'Startup success requires a 1.5-second observation.');
         const diagnostics = await requestPreview(socket, 'diagnostics');
         assert.equal(diagnostics.ok, true, diagnostics.feedback);
         assert.match(diagnostics.feedback, /WaterWall is running/);
@@ -733,8 +744,14 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
         await writeFile(coreFixture.program, '#!/bin/sh\nexit 7\n');
         const exited = nextPreviewSnapshot(observer.socket, frame =>
             frame.data.server.core.error?.includes('WaterWall exited.'));
-        assert.equal((await requestPreview(socket, 'start_core')).ok, true);
+        const failingLaunch = await requestPreview(socket, 'start_core');
+        assert.equal(failingLaunch.ok, true, failingLaunch.feedback);
+        assert.equal(failingLaunch.data.server.core.startup_status, 'pending');
+        assert.deepEqual(failingLaunch.result, { run_revision: failingLaunch.data.server.core.run_revision });
+        assert.ok(failingLaunch.result.run_revision > launch.result.run_revision);
         const failed = await exited;
+        assert.equal(failed.data.server.core.startup_status, 'failed');
+        assert.equal(failed.data.server.core.run_revision, failingLaunch.result.run_revision);
         const error = failed.data.server.core.error;
         assert.equal(panelLogs(failed, 'error', error).length, 1);
         assert.equal(panelLogs(failed, 'success', 'WaterWall stopped.').length, 1);

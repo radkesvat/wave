@@ -807,6 +807,56 @@
         canvas.addEventListener("wheel", scrollCanvas, { passive: false });
         document.getElementById("node-stats-drawer").addEventListener("wheel", scrollCanvas, { passive: false });
 
+        let panelAudioActive = false;
+        let panelAudio;
+        let panelAudioReady;
+        let coreStartupSource;
+        let coreStartupPlayback = 0;
+        async function unlockPanelAudio(event) {
+          if (!panelAudioActive || !event.isTrusted || !window.AudioContext) return;
+          try {
+            panelAudio ??= new AudioContext();
+            if (panelAudio.state !== "running") panelAudioReady = panelAudio.resume();
+            await panelAudioReady;
+          } catch {
+            // The browser may disallow audio on this gesture.
+          }
+        }
+
+        async function playEmbeddedAudio(bytes, coreStartup) {
+          const playback = coreStartup ? ++coreStartupPlayback : 0;
+          try {
+            if (coreStartup && coreStartupSource) {
+              coreStartupSource.stop();
+              coreStartupSource = undefined;
+            }
+            if (!bytes || !panelAudio) return;
+            await panelAudioReady;
+            const buffer = await panelAudio.decodeAudioData(bytes);
+            if (coreStartup && playback !== coreStartupPlayback) return;
+            const source = panelAudio.createBufferSource();
+            source.buffer = buffer;
+            source.connect(panelAudio.destination);
+            source.start();
+            if (coreStartup) {
+              coreStartupSource = source;
+              source.addEventListener("ended", () => {
+                if (coreStartupSource === source) coreStartupSource = undefined;
+              }, { once: true });
+            }
+          } catch {
+            // Leave the panel usable if playback fails.
+          }
+        }
+
+        // ImGui handles buttons on a later frame. Resume audio in the browser's input event.
+        canvas.addEventListener("keydown", unlockPanelAudio, true);
+        canvas.addEventListener("mousedown", unlockPanelAudio, true);
+        canvas.addEventListener("touchend", unlockPanelAudio, true);
+        canvas.addEventListener("pointerup", event => {
+          if (event.pointerType !== "mouse") unlockPanelAudio(event);
+        }, true);
+
         canvas.addEventListener("contextmenu", event => event.preventDefault());
         canvas.addEventListener("pointerdown", event => {
           if (event.pointerType !== "touch") {
@@ -1136,7 +1186,8 @@
           canvas.setAttribute("aria-label", description);
         }
 
-        function updateNavigation(page, open, menuOpen, toolsOpen, modal, donation) {
+        function updateNavigation(page, open, menuOpen, toolsOpen, modal, donation, audio) {
+          panelAudioActive = audio;
           const updateExpanded = (element, expanded) => {
             const value = expanded ? "true" : "false";
             if (element.getAttribute("aria-expanded") !== value) element.setAttribute("aria-expanded", value);
@@ -1465,7 +1516,7 @@
           basePath, followPanelLocation, followPanelHttps, followRestartedPanel, panelLocationPending,
           authRequestHeaders, clearSetupToken,
           canvas, showPanel, updateDescription, registerHeaderControls, registerPanelPage, updateNavigation,
-          updateConfigLinks, updateConfigTabs, updateSettingsTabs,
+          updateConfigLinks, updateConfigTabs, updateSettingsTabs, playEmbeddedAudio,
           panelFocus, setTextInput, updateKeyboardState, contentViewport, installTextInput, copyText,
           nodeStats, requestClipboardCopy, requestClipboardPictureCopy, clipboardCopyResult,
           applyAppearance, updateConsole,

@@ -104,8 +104,9 @@ EM_JS(void, update_config_tabs, (const char* encoded, int tab), {
 
 EM_JS(void, update_settings_tabs, (int tab), { Module['updateSettingsTabs'](tab); });
 
-EM_JS(void, update_navigation, (int page, bool open, bool menu, bool tools, bool modal, const char* donation), {
-    Module['updateNavigation'](page, open, menu, tools, modal, UTF8ToString(donation));
+EM_JS(void, update_navigation,
+      (int page, bool open, bool menu, bool tools, bool modal, const char* donation, bool audio), {
+    Module['updateNavigation'](page, open, menu, tools, modal, UTF8ToString(donation), audio);
 });
 
 EM_JS(void, update_console, (bool active, float x, float y, float width, float height), {
@@ -406,6 +407,7 @@ struct Application {
                 panel.about = {};
                 session.abandon(panel.panel_controls.updates.request_id);
                 session.abandon(panel.panel_controls.request_id);
+                wave::cancel_core_startup_audio(panel.panel_controls);
                 panel.panel_controls = {};
                 session.cancel_all_metrics_history();
                 panel.host_metrics = {};
@@ -428,6 +430,7 @@ struct Application {
         }
         session.update();
         if (session.take_schematic_change()) {
+            wave::cancel_core_startup_audio(panel.panel_controls);
             panel.panel_controls.remove_id = 0;
             for (auto& [_, workspace] : panel.workspaces) {
                 wave::abandon_config_workspace(workspace, session);
@@ -608,9 +611,11 @@ struct Application {
         update_config_controls();
         update_settings_tabs(in_workspace && panel.page == wave::PanelPage::settings
                                  ? static_cast<int>(panel.settings.tab) : -1);
-        update_navigation(in_workspace ? panel.page_control() : 0, panel.navigation_open && in_workspace,
-                          in_workspace && panel.menu_open, in_workspace && panel.tools_open,
-                          !in_workspace || wave::dialog_open(), wave::panel_donation_label(session));
+        update_navigation(
+            in_workspace ? panel.page_control() : 0, panel.navigation_open && in_workspace,
+            in_workspace && panel.menu_open, in_workspace && panel.tools_open,
+            !in_workspace || wave::dialog_open(), wave::panel_donation_label(session),
+            in_workspace && (panel.page == wave::PanelPage::server || panel.page == wave::PanelPage::about));
         const auto& console = panel.console;
         update_console(in_workspace && panel.page == wave::PanelPage::console, console.left, console.top,
                        console.width, console.height);

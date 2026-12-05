@@ -25,6 +25,8 @@ namespace {
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
+constexpr auto startup_confirmation_delay = 1500ms;
+
 bool trusted(const struct stat& info)
 {
     return (info.st_uid == ::geteuid() || info.st_uid == 0) && !(info.st_mode & (S_IWGRP | S_IWOTH));
@@ -176,6 +178,11 @@ const std::string& WaterWall::error() const
     return error_;
 }
 
+std::string_view WaterWall::startup_status() const
+{
+    return startup_status_;
+}
+
 pid_t WaterWall::running_pid() const
 {
     return stop_deadline_ ? -1 : pid_;
@@ -244,6 +251,7 @@ std::string WaterWall::start(const nlohmann::json& settings, std::string_view co
     pending->settings = effective.dump();
     error_.clear();
     pending_config_ = std::move(pending);
+    startup_status_ = "pending";
     return {};
 }
 
@@ -256,6 +264,9 @@ std::string WaterWall::stop()
         return "Cannot signal the WaterWall process.";
     }
     stop_deadline_ = std::chrono::steady_clock::now() + 5s;
+    if (startup_status_ == "pending") {
+        startup_status_ = "cancelled";
+    }
     return {};
 }
 
@@ -273,6 +284,11 @@ void WaterWall::update()
             error_ = "Cannot launch the WaterWall executable.";
         }
         pending_config_.reset();
+        if (pid_ <= 0) {
+            startup_status_ = "failed";
+            return;
+        }
+        startup_confirmation_at_ = std::chrono::steady_clock::now() + startup_confirmation_delay;
     }
     if (pid_ <= 0) {
         return;
@@ -282,10 +298,16 @@ void WaterWall::update()
         if (!stop_deadline_) {
             error_ = "WaterWall exited. Check its configuration and logs.";
         }
+        if (startup_status_ == "pending") {
+            startup_status_ = "failed";
+        }
         pid_ = -1;
         stop_deadline_.reset();
     } else if (stop_deadline_ && std::chrono::steady_clock::now() >= *stop_deadline_) {
         ::kill(pid_, SIGKILL);
+    } else if (child == 0 && startup_status_ == "pending" &&
+               std::chrono::steady_clock::now() >= startup_confirmation_at_) {
+        startup_status_ = "succeeded";
     }
 }
 

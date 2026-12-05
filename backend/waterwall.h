@@ -23,6 +23,7 @@ class WaterWall {
 
     bool installed() const;
     std::string_view state() const;
+    std::string_view startup_status() const;
     pid_t running_pid() const;
     const std::string& error() const;
     void install_if_missing(const nlohmann::json& schematic);
@@ -41,6 +42,8 @@ class WaterWall {
     std::future<std::string> installation_;
     std::jthread installer_;
     std::string error_;
+    std::string_view startup_status_ = "idle";
+    std::chrono::steady_clock::time_point startup_confirmation_at_;
     pid_t pid_ = -1;
     std::unique_ptr<PendingConfig> pending_config_;
     std::optional<std::chrono::steady_clock::time_point> stop_deadline_;
