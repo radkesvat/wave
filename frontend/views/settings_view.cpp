@@ -483,10 +483,14 @@ const Json& reboot_resume_snapshot(const PreviewSession& session)
 
 std::string_view reboot_resume_outcome(const Json& resume)
 {
+    const auto status = string_field(resume, "status");
+    // Remaining stopped at startup is normal; only show automatic launch results.
+    if (status != "starting" && status != "resumed" && status != "failed") {
+        return {};
+    }
     if (const auto message = string_field(resume, "message"); !message.empty()) {
         return message;
     }
-    const auto status = string_field(resume, "status");
     if (status == "starting") {
         return "Wave is resuming WaterWall automatically.";
     }
@@ -495,9 +499,6 @@ std::string_view reboot_resume_outcome(const Json& resume)
     }
     if (status == "failed") {
         return "Wave could not resume WaterWall at startup.";
-    }
-    if (status == "kept_stopped") {
-        return "Wave kept WaterWall stopped at startup.";
     }
     return {};
 }

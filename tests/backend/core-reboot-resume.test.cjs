@@ -43,8 +43,11 @@ async function rebootFixture(t) {
     }
     const initial = await startWave(true);
     const send = (action, fields) => requestPreview(client.socket, action, fields);
+    async function resumeRecord() {
+        return JSON.parse(await readFile(fixture.database, 'utf8')).core_reboot_resume;
+    }
     async function launchRecord() {
-        return JSON.parse(await readFile(fixture.database, 'utf8')).core_reboot_resume?.launch;
+        return (await resumeRecord())?.launch;
     }
     async function perform(action, fields) {
         const reply = await send(action, fields);
@@ -58,9 +61,10 @@ async function rebootFixture(t) {
         const finished = core => ['resumed', 'failed', 'kept_stopped'].includes(core.reboot_resume.status);
         return finished(state) ? state : watch(finished);
     }
-    async function restartWave({ coldBoot = false, crash = false, beforeStart } = {}) {
-        const stopped = await fixture.stop(crash ? 'SIGKILL' : 'SIGTERM');
-        assert.deepEqual(stopped, crash ? [null, 'SIGKILL'] : [0, null], fixture.stderr);
+    async function restartWave({ coldBoot = false, crash = false, interrupt = false, beforeStart } = {}) {
+        const signal = crash ? 'SIGKILL' : interrupt ? 'SIGINT' : 'SIGTERM';
+        const stopped = await fixture.stop(signal);
+        assert.deepEqual(stopped, signal === 'SIGTERM' ? [0, null] : [null, signal], fixture.stderr);
         await beforeStart?.();
         if (coldBoot) {
             const data = JSON.parse(await readFile(fixture.database, 'utf8'));
@@ -97,8 +101,8 @@ async function rebootFixture(t) {
     }
     async function stopCore() {
         const stopped = watch(state => state.state === 'stopped');
-        await perform('stop_core');
-        await stopped;
+        const reply = await perform('stop_core');
+        return { requested: coreState(reply), stopped: await stopped };
     }
     async function setResume(enabled) {
         const reply = await perform('set_core_reboot_resume', { enabled });
@@ -112,7 +116,7 @@ async function rebootFixture(t) {
     const getConfig = async id => (await perform('get_core_config', { id })).result;
     const file = name => join(core.configDir, name, 'config.json');
     return { core, initial, fixture, file, getConfig, perform, createConfig, startCore, stopCore,
-        restartWave, assertKeptStopped, setResume, bootOutcome, watch, send, launchRecord };
+        restartWave, assertKeptStopped, setResume, bootOutcome, watch, send, launchRecord, resumeRecord };
 }
 
 test('resumes the last healthy launch after Wave crashes and after a host reboot', linuxOnly, async t => {
@@ -181,7 +185,9 @@ test('resumes the last healthy launch after Wave crashes and after a host reboot
     const { data } = await wave.perform('refresh');
     assert.deepEqual(data.core_settings, stagedSettings);
 
-    await wave.stopCore();
+    const { requested, stopped } = await wave.stopCore();
+    assert.deepEqual(requested.reboot_resume, { enabled: true });
+    assert.deepEqual(stopped.reboot_resume, { enabled: true });
     const stoppedBoot = await wave.restartWave();
     assert.equal(stoppedBoot.reboot_resume.enabled, true);
     assert.equal(stoppedBoot.state, 'stopped');
@@ -190,6 +196,12 @@ test('resumes the last healthy launch after Wave crashes and after a host reboot
     const stoppedAfterReboot = await wave.restartWave({ coldBoot: true });
     assert.equal(stoppedAfterReboot.reboot_resume.status, 'kept_stopped');
     await wave.assertKeptStopped(launched);
+
+    // An already-connected observer must receive the cleared outcome after a healthy
+    // manual start, without sending a refresh or reconnecting.
+    const manualOutcome = wave.watch(state => state.state === 'running' && !state.reboot_resume.status);
+    await wave.startCore(launched.pid);
+    assert.deepEqual((await manualOutcome).reboot_resume, { enabled: true });
 });
 
 test('resumes by default and preserves an explicit opt-out across backend restarts and host reboots', linuxOnly, async t => {
@@ -235,6 +247,8 @@ test('refuses missing or externally changed launch files and does not retry on t
     assert.equal(failed.reboot_resume.status, 'failed');
     assert.equal(failed.state, 'stopped');
     assert.match(failed.reboot_resume.message, /Required gateway/);
+    assert.notEqual(failed.reboot_resume.retryable, true);
+    assert.equal((await wave.resumeRecord()).attempts, 1);
     await wave.assertKeptStopped(first);
 
     await writeFile(file, saved, { mode: 0o600 });
@@ -243,6 +257,7 @@ test('refuses missing or externally changed launch files and does not retry on t
     assert.equal(sameBoot.reboot_resume.enabled, true);
     assert.equal(sameBoot.reboot_resume.status, 'failed');
     assert.equal(sameBoot.reboot_resume.message, failed.reboot_resume.message);
+    assert.equal((await wave.resumeRecord()).attempts, 1, 'Validation failure must not spend further attempts.');
     await wave.assertKeptStopped(first);
 
     const altered = JSON.parse(saved);
@@ -268,39 +283,42 @@ test('refuses missing or externally changed launch files and does not retry on t
     await wave.assertKeptStopped(first);
 });
 
-test('records one failed automatic launch and allows a manual start', linuxOnly, async t => {
+test('limits failed automatic launches to five Wave starts and allows a manual recovery', linuxOnly, async t => {
     const wave = await rebootFixture(t);
     await wave.createConfig('Gateway');
     await wave.setResume(true);
     const first = await wave.startCore();
     const attempts = join(dirname(wave.fixture.backend), 'fixture-failed-launches');
     const failingCore = '#!/bin/sh\nprintf "%s\\n" "$$" >> fixture-failed-launches\nexit 17\n';
-    const failed = await wave.bootOutcome(await wave.restartWave({
-        beforeStart: () => writeFile(wave.core.program, failingCore),
-    }));
-    assert.equal(failed.reboot_resume.status, 'failed');
-    assert.equal(failed.state, 'stopped');
-    assert.equal(failed.reboot_resume.enabled, true);
-    assert.match(failed.reboot_resume.message, /exit|start/i);
-    const launchAttempts = await readFile(attempts, 'utf8');
-    assert.match(launchAttempts, /^\d+\n$/);
+    let failed;
+    for (let attempt = 1; attempt <= 5; ++attempt) {
+        failed = await wave.bootOutcome(await wave.restartWave({
+            beforeStart: attempt === 1 ? () => writeFile(wave.core.program, failingCore) : undefined,
+        }));
+        assert.equal(failed.reboot_resume.status, 'failed');
+        assert.equal(failed.state, 'stopped');
+        assert.equal(failed.reboot_resume.enabled, true);
+        assert.equal((await wave.resumeRecord()).attempts, attempt);
+        assert.equal((await readFile(attempts, 'utf8')).trim().split('\n').length, attempt);
+        if (attempt < 5) {
+            assert.equal(failed.reboot_resume.retryable, true);
+            assert.ok(failed.reboot_resume.message.includes('attempt ' + attempt + ' of 5'));
+            assert.match(failed.reboot_resume.message, /retry when it next starts/i);
+        } else {
+            assert.notEqual(failed.reboot_resume.retryable, true);
+            assert.match(failed.reboot_resume.message, /failed after 5 attempts.*manually/i);
+        }
+        await wave.assertKeptStopped(first);
+        assert.equal((await readFile(attempts, 'utf8')).trim().split('\n').length, attempt,
+            'No further attempts during the same Wave session.');
+    }
 
+    const launchAttempts = await readFile(attempts, 'utf8');
     const sameBoot = await wave.restartWave();
     assert.equal(sameBoot.state, 'stopped');
+    assert.equal(sameBoot.reboot_resume.message, failed.reboot_resume.message);
     await wave.assertKeptStopped(first);
-    assert.equal(await readFile(attempts, 'utf8'), launchAttempts);
-
-    // Simulate Wave being interrupted after persisting an automatic attempt but before
-    // observing a healthy core. The next restart must not launch it again.
-    const interrupted = await wave.restartWave({ beforeStart: async () => {
-        const db = JSON.parse(await readFile(wave.fixture.database, 'utf8'));
-        db.core_reboot_resume.outcome = { status: 'starting', message: 'Interrupted startup' };
-        await writeFile(wave.fixture.database, JSON.stringify(db));
-    } });
-    assert.equal(interrupted.reboot_resume.status, 'failed');
-    assert.match(interrupted.reboot_resume.message, /stopped before confirming/i);
-    await wave.assertKeptStopped(first);
-    assert.equal(await readFile(attempts, 'utf8'), launchAttempts);
+    assert.equal(await readFile(attempts, 'utf8'), launchAttempts, 'A sixth start is blocked.');
 
     const record = await wave.launchRecord();
     const changedSettings = { misc: { workers: 3 } };
@@ -309,17 +327,90 @@ test('records one failed automatic launch and allows a manual start', linuxOnly,
     const running = wave.watch(state => state.state === 'running');
     await wave.perform('start_core');
     await running;
-    await wave.watch(state => state.state === 'stopped');
+    const shortLived = await wave.watch(state => state.state === 'stopped');
+    assert.equal(shortLived.reboot_resume.status, 'failed');
     assert.deepEqual(await wave.launchRecord(), record, 'A short-lived manual start does not replace the last launch.');
 
     await seedCore(wave.fixture.backend, { executable: true, observeShutdown: true });
+    const manualOutcome = wave.watch(state => state.state === 'running' && !state.reboot_resume.status);
     const manual = await wave.startCore(first.pid);
+    assert.deepEqual((await manualOutcome).reboot_resume, { enabled: true });
+    assert.equal((await wave.resumeRecord()).attempts ?? 0, 0);
     assertPackedCoreLaunch(manual, changedSettings, first.configNames);
     const rearmed = await wave.bootOutcome(await wave.restartWave());
     assert.equal(rearmed.reboot_resume.status, 'resumed', rearmed.reboot_resume.message);
     assert.equal(rearmed.state, 'running');
+    assert.equal((await wave.resumeRecord()).attempts ?? 0, 0);
     const restored = await waitForLaunch(wave.core.processFile, manual.pid);
     assertPackedCoreLaunch(restored, changedSettings, first.configNames);
+
+    const restartOutcome = wave.watch(state => state.state === 'running' && !state.reboot_resume.status);
+    await wave.perform('restart_core');
+    const restarted = await waitForLaunch(wave.core.processFile, restored.pid);
+    assert.deepEqual((await restartOutcome).reboot_resume, { enabled: true });
+    assertPackedCoreLaunch(restarted, changedSettings, first.configNames);
+});
+
+test('retries interrupted starts, migrates legacy failures, and resets after success or host reboot', linuxOnly, async t => {
+    const wave = await rebootFixture(t);
+    await wave.createConfig('Gateway');
+    const first = await wave.startCore();
+
+    const assertStarting = async (core, attempt) => {
+        assert.equal(core.reboot_resume.status, 'starting', core.reboot_resume.message);
+        assert.ok(core.reboot_resume.message.includes('attempt ' + attempt + ' of 5'));
+        assert.equal((await wave.resumeRecord()).attempts, attempt);
+    };
+
+    // The old release's terminal interruption message must not strand existing users.
+    const legacy = await wave.restartWave({ beforeStart: async () => {
+        const db = JSON.parse(await readFile(wave.fixture.database, 'utf8'));
+        delete db.core_reboot_resume.attempts;
+        db.core_reboot_resume.outcome = {
+            status: 'failed',
+            message: 'Automatic WaterWall start failed because Wave stopped before confirming WaterWall startup.',
+        };
+        await writeFile(wave.fixture.database, JSON.stringify(db));
+    } });
+    await assertStarting(legacy, 2);
+    const afterInterrupt = await wave.restartWave({ interrupt: true });
+    await assertStarting(afterInterrupt, 3);
+    const afterCrash = await wave.restartWave({ crash: true });
+    await assertStarting(afterCrash, 4);
+    const healthy = await wave.bootOutcome(afterCrash);
+    assert.equal(healthy.reboot_resume.status, 'resumed', healthy.reboot_resume.message);
+    assert.equal((await wave.resumeRecord()).attempts ?? 0, 0);
+    await waitForLaunch(wave.core.processFile, first.pid);
+
+    // Every interruption consumes one persisted attempt, including SIGINT and SIGKILL.
+    let starting = await wave.restartWave();
+    await assertStarting(starting, 1);
+    for (let attempt = 2; attempt <= 5; ++attempt) {
+        starting = await wave.restartWave({ interrupt: true });
+        await assertStarting(starting, attempt);
+    }
+    const blocked = await wave.restartWave({ interrupt: true });
+    assert.equal(blocked.state, 'stopped');
+    assert.equal(blocked.reboot_resume.status, 'failed');
+    assert.match(blocked.reboot_resume.message, /failed after 5 attempts.*stopped before confirming.*manually/i);
+    assert.equal((await wave.resumeRecord()).attempts, 5);
+    const previousLaunch = JSON.parse(await readFile(wave.core.processFile, 'utf8'));
+    const stillBlocked = await wave.restartWave();
+    assert.equal(stillBlocked.reboot_resume.message, blocked.reboot_resume.message);
+    await wave.assertKeptStopped(previousLaunch);
+
+    const rebooted = await wave.restartWave({ coldBoot: true });
+    await assertStarting(rebooted, 1);
+    // Stopping the core explicitly during the observation window clears the resume
+    // intent and budget instead of recording another interrupted attempt.
+    if (rebooted.state !== 'running') await wave.watch(state => state.state === 'running');
+    const { stopped } = await wave.stopCore();
+    assert.deepEqual(stopped.reboot_resume, { enabled: true });
+    assert.equal((await wave.resumeRecord()).attempts ?? 0, 0);
+    assert.equal(await wave.launchRecord(), undefined);
+    const stoppedAgain = await wave.restartWave();
+    assert.equal(stoppedAgain.reboot_resume.status, 'kept_stopped');
+    assert.equal(stoppedAgain.state, 'stopped');
 });
 
 test('resumes accepted drafts and waits for explicit recovery of a failed draft', linuxOnly, async t => {

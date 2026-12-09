@@ -168,6 +168,53 @@ test('changes startup resume from Panel settings', async () => {
     }
 });
 
+test('shows only automatic startup results and clears them on live snapshots without reloading', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const data = fixture('stopped');
+    const core = data.server.core;
+    const keptStopped = 'WaterWall stayed stopped when Wave started.';
+    core.reboot_resume = { enabled: true, status: 'kept_stopped', message: keptStopped };
+    const preview = await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await status(page, /Panel Controls\. WaterWall core stopped\./);
+        await openView(page, 'Settings');
+        await status(page, /Resume WaterWall when Wave starts on\./);
+        const description = () => page.locator('#canvas').getAttribute('aria-label');
+        assert.ok(!(await description()).includes(keptStopped));
+
+        const showOutcome = async (state, statusKey, message) => {
+            core.state = state;
+            core.reboot_resume = { enabled: true, status: statusKey, message };
+            await preview.broadcast();
+            await status(page, message);
+        };
+        const clearOutcome = async (state, previousMessage) => {
+            core.state = state;
+            core.reboot_resume = { enabled: true };
+            await preview.broadcast();
+            await page.waitForFunction(message => !document.querySelector('#canvas').getAttribute('aria-label').includes(message),
+                previousMessage, { timeout });
+            await status(page, /Resume WaterWall when Wave starts on\./);
+        };
+
+        await showOutcome('starting', 'starting', 'Starting WaterWall automatically (attempt 2 of 5)...');
+        const success = 'WaterWall resumed when Wave started.';
+        await showOutcome('running', 'resumed', success);
+        await clearOutcome('stopped', success);
+
+        const failure = 'Automatic WaterWall startup failed after 5 attempts: the WaterWall process did not stay running during startup. Start WaterWall manually to try again.';
+        await showOutcome('stopped', 'failed', failure);
+        await clearOutcome('running', failure);
+
+        await showOutcome('running', 'resumed', success);
+        await clearOutcome('running', success);
+        assert.equal(preview.actions.length, 0, 'Live snapshots update the hint without a refresh request.');
+    } finally {
+        await page.close();
+    }
+});
+
 test('opens the authenticated workspace, updates host metrics, and navigates the sidebar', async () => {
     const panelVersion = process.env.WAVE_EXPECT_PANEL_VERSION;
     assert.ok(panelVersion, 'Set WAVE_EXPECT_PANEL_VERSION or run through a Wave frontend CTest preset.');

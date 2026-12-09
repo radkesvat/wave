@@ -932,6 +932,7 @@ void PanelDatabase::save_workspace_restore(const Json& manifest, const Json& res
     if (auto state = current.find("core_reboot_resume"); state != current.end() && state->is_object()) {
         state->erase("launch");
         state->erase("outcome");
+        state->erase("attempts");
     }
     current["workspace_restore_id"] = restore_id;
     const auto panel = manifest.find("panel_settings");

@@ -639,13 +639,24 @@ five seconds. Pending drafts and edits saved for a future launch do not take
 effect. If a launch file is missing or has changed, Wave leaves WaterWall stopped
 and reports the reason under **WaterWall startup**. After the five-second check,
 the card reports a successful resume and, for a host reboot, the boot time in UTC.
+Remaining stopped at Wave startup is logged but not shown as a hint in Settings.
+A successful manual start or restart clears the previous automatic startup result
+after the five-second health check; **Stop core** clears it when the stop is
+requested. The card updates without reloading the browser.
 
-**Stop core** clears the intent to resume. Starting Wave with resume disabled
-also clears the saved launch. A failed or interrupted automatic start is not
-retried by subsequent Wave restarts in the same Linux boot; a confirmed manual
-start or a new host boot permits another attempt. WaterWall exiting while Wave
-remains running does not trigger an automatic restart. Restoring a workspace
-backup clears the saved launch while retaining the local startup preference.
+Wave allows up to five consecutive automatic start attempts per Linux boot.
+It persists the attempt counter before launching and displays the current
+attempt in **WaterWall startup**. If Wave stops before the five-second health
+check completes, or WaterWall exits during that check, the next Wave start
+can try again. A fifth unsuccessful attempt blocks further automatic attempts
+until a confirmed manual launch or a new host boot. Missing or invalid launch
+files and other configuration validation failures still block retries immediately.
+A confirmed automatic or manual launch resets the counter.
+
+**Stop core** clears the saved launch and retry counter. Starting Wave with
+resume disabled also clears them. WaterWall exiting while Wave remains running
+does not trigger an automatic restart. Restoring a workspace backup clears the
+saved launch and retry counter while retaining the local startup preference.
 
 Use **Settings → Core** to configure the selected WaterWall release. In the
 bundled schematic, **Runtime** covers workers, memory profiles, MTU, TCP
