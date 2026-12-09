@@ -22,7 +22,8 @@ set_tests_properties(backend.console backend.users-transport backend.users-roste
 # The draft suite waits for WaterWall startup and recovery checks.
 set_tests_properties(backend.config-drafts PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,60,45>")
 set_tests_properties(backend.backup PROPERTIES TIMEOUT 60)
-set_tests_properties(backend.core-reboot-resume PROPERTIES TIMEOUT 120)
+# Startup-resume coverage includes several five-second healthy-launch observations.
+set_tests_properties(backend.core-reboot-resume PROPERTIES TIMEOUT 180)
 set_tests_properties(backend.host-metrics PROPERTIES TIMEOUT 45)
 set_tests_properties(backend.waterwall-upgrade PROPERTIES
     ENVIRONMENT "WAVE_BACKEND=$<TARGET_FILE:wave-backend>"

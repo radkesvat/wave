@@ -115,7 +115,7 @@ async function rebootFixture(t) {
         restartWave, assertKeptStopped, setResume, bootOutcome, watch, send, launchRecord };
 }
 
-test('resumes the last launch on a different boot after opting in while running', linuxOnly, async t => {
+test('resumes the last healthy launch after Wave crashes and after a host reboot', linuxOnly, async t => {
     const wave = await rebootFixture(t);
     await wave.setResume(false);
     const node = 'Subscriber accounts';
@@ -148,10 +148,13 @@ test('resumes the last launch on a different boot after opting in while running'
     await wave.perform('set_core_config_enabled', { id: staged, enabled: true });
     await wave.setResume(true);
 
-    const sameBoot = await wave.restartWave({ crash: true });
+    const sameBoot = await wave.bootOutcome(await wave.restartWave({ crash: true }));
     assert.equal(sameBoot.reboot_resume.enabled, true);
-    assert.equal(sameBoot.state, 'stopped');
-    await wave.assertKeptStopped(prior);
+    assert.equal(sameBoot.reboot_resume.status, 'resumed', sameBoot.reboot_resume.message);
+    assert.match(sameBoot.reboot_resume.message, /resumed when Wave started/i);
+    assert.equal(sameBoot.state, 'running');
+    const restarted = await waitForLaunch(wave.core.processFile, prior.pid);
+    assertPackedCoreLaunch(restarted, effective, ['Gateway', 'Monitor']);
 
     const resumed = await wave.bootOutcome(await wave.restartWave({ coldBoot: true }));
     assert.equal(resumed.reboot_resume.status, 'resumed', resumed.reboot_resume.message);
@@ -163,7 +166,7 @@ test('resumes the last launch on a different boot after opting in while running'
     assert.equal(resumed.state, 'running');
     assert.deepEqual(resumed.configs.filter(row => row.active).map(row => row.id), [gateway, monitor]);
     assert.ok(resumed.configs.find(row => row.id === staged).enabled);
-    const launched = await waitForLaunch(wave.core.processFile, prior.pid);
+    const launched = await waitForLaunch(wave.core.processFile, restarted.pid);
     assertPackedCoreLaunch(prior, effective, ['Gateway', 'Monitor']);
     assertPackedCoreLaunch(launched, effective, ['Gateway', 'Monitor']);
     const graph = await wave.getConfig(gateway);
@@ -179,10 +182,13 @@ test('resumes the last launch on a different boot after opting in while running'
     assert.deepEqual(data.core_settings, stagedSettings);
 
     await wave.stopCore();
-    const stoppedBoot = await wave.restartWave({ coldBoot: true });
+    const stoppedBoot = await wave.restartWave();
     assert.equal(stoppedBoot.reboot_resume.enabled, true);
     assert.equal(stoppedBoot.state, 'stopped');
     assert.equal(stoppedBoot.reboot_resume.status, 'kept_stopped');
+    await wave.assertKeptStopped(launched);
+    const stoppedAfterReboot = await wave.restartWave({ coldBoot: true });
+    assert.equal(stoppedAfterReboot.reboot_resume.status, 'kept_stopped');
     await wave.assertKeptStopped(launched);
 });
 
@@ -192,7 +198,7 @@ test('resumes by default and preserves an explicit opt-out across backend restar
     assert.equal(wave.initial.state, 'stopped');
     await wave.createConfig('Gateway');
     const first = await wave.startCore();
-    const defaultBoot = await wave.bootOutcome(await wave.restartWave({ coldBoot: true }));
+    const defaultBoot = await wave.bootOutcome(await wave.restartWave());
     assert.equal(defaultBoot.reboot_resume.enabled, true);
     assert.equal(defaultBoot.reboot_resume.status, 'resumed', defaultBoot.reboot_resume.message);
     assert.equal(defaultBoot.state, 'running');
@@ -208,6 +214,10 @@ test('resumes by default and preserves an explicit opt-out across backend restar
 
     const disabledBoot = await wave.restartWave({ coldBoot: true });
     assert.equal(disabledBoot.reboot_resume.enabled, false);
+    await wave.assertKeptStopped(resumed);
+    await wave.setResume(true);
+    const reenabled = await wave.restartWave();
+    assert.equal(reenabled.reboot_resume.status, 'kept_stopped');
     await wave.assertKeptStopped(resumed);
 });
 
@@ -266,7 +276,7 @@ test('records one failed automatic launch and allows a manual start', linuxOnly,
     const attempts = join(dirname(wave.fixture.backend), 'fixture-failed-launches');
     const failingCore = '#!/bin/sh\nprintf "%s\\n" "$$" >> fixture-failed-launches\nexit 17\n';
     const failed = await wave.bootOutcome(await wave.restartWave({
-        coldBoot: true, beforeStart: () => writeFile(wave.core.program, failingCore),
+        beforeStart: () => writeFile(wave.core.program, failingCore),
     }));
     assert.equal(failed.reboot_resume.status, 'failed');
     assert.equal(failed.state, 'stopped');
@@ -277,6 +287,18 @@ test('records one failed automatic launch and allows a manual start', linuxOnly,
 
     const sameBoot = await wave.restartWave();
     assert.equal(sameBoot.state, 'stopped');
+    await wave.assertKeptStopped(first);
+    assert.equal(await readFile(attempts, 'utf8'), launchAttempts);
+
+    // Simulate Wave being interrupted after persisting an automatic attempt but before
+    // observing a healthy core. The next restart must not launch it again.
+    const interrupted = await wave.restartWave({ beforeStart: async () => {
+        const db = JSON.parse(await readFile(wave.fixture.database, 'utf8'));
+        db.core_reboot_resume.outcome = { status: 'starting', message: 'Interrupted startup' };
+        await writeFile(wave.fixture.database, JSON.stringify(db));
+    } });
+    assert.equal(interrupted.reboot_resume.status, 'failed');
+    assert.match(interrupted.reboot_resume.message, /stopped before confirming/i);
     await wave.assertKeptStopped(first);
     assert.equal(await readFile(attempts, 'utf8'), launchAttempts);
 
@@ -293,6 +315,11 @@ test('records one failed automatic launch and allows a manual start', linuxOnly,
     await seedCore(wave.fixture.backend, { executable: true, observeShutdown: true });
     const manual = await wave.startCore(first.pid);
     assertPackedCoreLaunch(manual, changedSettings, first.configNames);
+    const rearmed = await wave.bootOutcome(await wave.restartWave());
+    assert.equal(rearmed.reboot_resume.status, 'resumed', rearmed.reboot_resume.message);
+    assert.equal(rearmed.state, 'running');
+    const restored = await waitForLaunch(wave.core.processFile, manual.pid);
+    assertPackedCoreLaunch(restored, changedSettings, first.configNames);
 });
 
 test('resumes accepted drafts and waits for explicit recovery of a failed draft', linuxOnly, async t => {

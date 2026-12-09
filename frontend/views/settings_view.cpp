@@ -27,8 +27,8 @@ constexpr char tls_restart_notice[] = "Restart Wave to apply the saved TLS setti
 constexpr char tls_unavailable[] = "TLS settings are unavailable on this backend.";
 constexpr char port_dialog_title[] = "Change panel port";
 constexpr char port_error[] = "Enter a whole number from 1 to 65535 for the panel port.";
-constexpr char reboot_resume_label[] = "Resume WaterWall after reboot";
-constexpr char reboot_resume_help[] = "Wave resumes WaterWall after a host reboot if you left it running. "
+constexpr char reboot_resume_label[] = "Resume WaterWall when Wave starts";
+constexpr char reboot_resume_help[] = "Wave resumes WaterWall when Wave starts or restarts if you left it running. "
                                       "New installations enable this setting.";
 const std::string administrator_password_help =
     std::string(new_password_requirements) +
@@ -488,16 +488,16 @@ std::string_view reboot_resume_outcome(const Json& resume)
     }
     const auto status = string_field(resume, "status");
     if (status == "starting") {
-        return "Wave is resuming WaterWall after the host reboot.";
+        return "Wave is resuming WaterWall automatically.";
     }
     if (status == "resumed") {
-        return "Wave resumed WaterWall after the host reboot.";
+        return "Wave resumed WaterWall when it started.";
     }
     if (status == "failed") {
-        return "Wave could not resume WaterWall after the host reboot.";
+        return "Wave could not resume WaterWall at startup.";
     }
     if (status == "kept_stopped") {
-        return "Wave kept WaterWall stopped after the host reboot.";
+        return "Wave kept WaterWall stopped at startup.";
     }
     return {};
 }
@@ -631,7 +631,7 @@ void update_settings(SettingsViewState& state, PreviewSession& session)
     auto& resume = state.reboot_resume;
     if (auto reply = session.take_reply(resume.request); reply && !reply->ok()) {
         resume.error =
-            reply->message.empty() ? "Wave did not confirm the reboot setting." : std::move(reply->message);
+            reply->message.empty() ? "Wave did not confirm the startup setting." : std::move(reply->message);
     }
 }
 

@@ -2188,7 +2188,7 @@ class Preview {
     Json reboot_outcome(std::string_view status, std::string message) const
     {
         Json outcome = {{"status", status}, {"message", std::move(message)}};
-        if (!host_boot_.timestamp.empty()) {
+        if (resume_after_host_reboot_ && !host_boot_.timestamp.empty()) {
             outcome["booted_at"] = host_boot_.timestamp;
         }
         return outcome;
@@ -2201,7 +2201,7 @@ class Preview {
         next["outcome"] = reboot_outcome(status, message);
         if (!store_core_reboot_resume(next)) {
             core_reboot_resume_ = std::move(next);
-            log("error", "Could not save the WaterWall reboot outcome in wave-db.json.");
+            log("error", "Could not save the WaterWall startup outcome in wave-db.json.");
         }
         log(status == "resumed" ? "success" : status == "failed" ? "error" : "info", message);
     }
@@ -2232,38 +2232,46 @@ class Preview {
         if (const auto& launch = schematic_field(stored, "launch"); !launch.is_null()) {
             core_reboot_resume_["launch"] = launch;
         }
-        if (last_boot == host_boot_.id) {
+        resume_after_host_reboot_ = last_boot != host_boot_.id;
+        if (core_reboot_resume_["enabled"] == false) {
+            core_reboot_resume_.erase("launch");
+            if (!store_core_reboot_resume(core_reboot_resume_)) {
+                log("error", "Could not save the WaterWall startup state in wave-db.json.");
+            }
+            return;
+        }
+        // A healthy launch may resume whenever Wave starts. Keep failed or interrupted
+        // automatic attempts blocked for this host boot until a manual launch succeeds.
+        if (!resume_after_host_reboot_ && core_reboot_resume_.contains("launch")) {
             const auto& outcome = schematic_field(stored, "outcome");
             const auto status = schematic_text(schematic_field(outcome, "status"));
             if (status == "starting") {
                 reboot_resume_failed("Wave stopped before confirming WaterWall startup");
-            } else if ((status == "resumed" || status == "failed" || status == "kept_stopped") &&
-                       text_value(schematic_field(outcome, "message"), 1024, true)) {
-                auto& previous = core_reboot_resume_["outcome"];
-                previous = {{"status", status}, {"message", outcome.at("message")}};
-                const auto& timestamp = schematic_field(outcome, "booted_at");
-                if (parse_utc_timestamp(schematic_text(timestamp))) {
-                    previous["booted_at"] = timestamp;
+                return;
+            }
+            if (status == "failed") {
+                if (text_value(schematic_field(outcome, "message"), 1024, true)) {
+                    auto& previous = core_reboot_resume_["outcome"];
+                    previous = {{"status", status}, {"message", outcome.at("message")}};
+                    const auto& timestamp = schematic_field(outcome, "booted_at");
+                    if (parse_utc_timestamp(schematic_text(timestamp))) {
+                        previous["booted_at"] = timestamp;
+                    }
+                } else {
+                    reboot_resume_failed("a previous automatic start failed");
                 }
+                return;
             }
-            return;
-        }
-        if (core_reboot_resume_["enabled"] == false) {
-            core_reboot_resume_.erase("launch");
-            if (!store_core_reboot_resume(core_reboot_resume_)) {
-                log("error", "Could not save the current boot in wave-db.json.");
-            }
-            return;
         }
         if (!core_reboot_resume_.contains("launch")) {
-            finish_reboot_resume("kept_stopped", "WaterWall stayed stopped after the host restarted.");
+            finish_reboot_resume("kept_stopped", "WaterWall stayed stopped when Wave started.");
             return;
         }
         auto next = core_reboot_resume_;
-        next["outcome"] = reboot_outcome("starting", "WaterWall is starting automatically after the host restarted.");
-        // Record the attempt before the sampler can launch WaterWall, so a Wave restart cannot retry it.
+        next["outcome"] = reboot_outcome("starting", "WaterWall is starting automatically when Wave starts.");
+        // Persist the attempt before launching so an interrupted startup cannot loop.
         if (!store_core_reboot_resume(std::move(next))) {
-            reboot_resume_failed("Wave could not save the reboot attempt in wave-db.json");
+            reboot_resume_failed("Wave could not save the startup attempt in wave-db.json");
             return;
         }
         log("info", core_reboot_resume_["outcome"].at("message").get_ref<const std::string&>());
@@ -2341,20 +2349,20 @@ class Preview {
     {
         const auto& enabled = schematic_field(input, "enabled");
         if (!enabled.is_boolean()) {
-            return {false, "Choose whether to resume WaterWall after reboot."};
+            return {false, "Choose whether to resume WaterWall when Wave starts."};
         }
         if (enabled == true && host_boot_.id.empty()) {
-            return {false, "Wave cannot identify this boot, so it cannot resume WaterWall after reboot."};
+            return {false, "Wave cannot identify this boot, so it cannot resume WaterWall when Wave starts."};
         }
         if (core_reboot_resume_["enabled"] != enabled) {
             auto next = core_reboot_resume_;
             next["enabled"] = enabled;
             if (!store_core_reboot_resume(std::move(next))) {
-                return {false, "Could not save the WaterWall reboot setting in wave-db.json."};
+                return {false, "Could not save the WaterWall startup setting in wave-db.json."};
             }
         }
-        return complete(enabled == true ? "Enabled WaterWall resume after reboot." :
-                         "Disabled WaterWall resume after reboot.");
+        return complete(enabled == true ? "Enabled WaterWall resume when Wave starts." :
+                         "Disabled WaterWall resume when Wave starts.");
     }
 
     void remember_core_launch()
@@ -2364,9 +2372,14 @@ class Preview {
         }
         auto next = core_reboot_resume_;
         next["launch"] = pending_launch_record_->plan;
+        // A confirmed manual launch (including draft recovery) re-arms startup resume.
+        const auto status = schematic_text(schematic_field(schematic_field(next, "outcome"), "status"));
+        if (status == "failed" || status == "kept_stopped") {
+            next.erase("outcome");
+        }
         if (!store_core_reboot_resume(std::move(next))) {
             if (!pending_launch_record_->warned) {
-                log("error", "Could not save the last WaterWall launch for reboot resume in wave-db.json.");
+                log("error", "Could not save the last WaterWall launch for startup resume in wave-db.json.");
                 pending_launch_record_->warned = true;
             }
             return;
@@ -2412,8 +2425,9 @@ class Preview {
                 if (!observe_reboot_until_) {
                     observe_reboot_until_ = now + core_startup_observation;
                 } else if (now >= *observe_reboot_until_) {
-                    std::string message = "WaterWall resumed after the host restarted";
-                    if (!host_boot_.timestamp.empty()) {
+                    std::string message = resume_after_host_reboot_ ? "WaterWall resumed after the host restarted"
+                                                                   : "WaterWall resumed when Wave started";
+                    if (resume_after_host_reboot_ && !host_boot_.timestamp.empty()) {
                         message += " on " + host_boot_.timestamp.substr(0, 10) + " at " +
                                    host_boot_.timestamp.substr(11, 5) + " UTC";
                     }
@@ -3857,11 +3871,11 @@ class Preview {
         }
         if (!update_panel_settings_launch_revision(config_id, document.revision, *saved)) {
             if (config_files_.save(config_name, document.contents)) {
-                return {false, "Could not update the WaterWall reboot resume record. The previous QR code "
+                return {false, "Could not update the WaterWall startup resume record. The previous QR code "
                                "syntax was kept."};
             }
             return {false,
-                    "Could not update the WaterWall reboot resume record or recover the previous options. "
+                    "Could not update the WaterWall startup resume record or recover the previous options. "
                     "Review the saved configuration.",
                     true};
         }
@@ -4059,13 +4073,13 @@ class Preview {
             document.contents = std::move(contents);
             if (!update_panel_settings_launch_revision(target.config, previous, *saved)) {
                 if (config_files_.save(name, previous_contents)) {
-                    return {false, "Could not update the WaterWall reboot resume record. The previous User "
+                    return {false, "Could not update the WaterWall startup resume record. The previous User "
                                    "Stats options were kept."};
                 }
                 user_stats_targets_ = std::move(prospective);
                 publish_user_stats_listeners(std::move(plan));
                 return {false,
-                        "Could not update the WaterWall reboot resume record or recover the previous "
+                        "Could not update the WaterWall startup resume record or recover the previous "
                         "options. Review the saved configuration.",
                         true};
             }
@@ -4781,6 +4795,7 @@ class Preview {
     std::optional<DraftRestart> draft_restart_;
     bool draft_journal_error_ = false;
     const HostBoot host_boot_ = read_host_boot();
+    bool resume_after_host_reboot_ = false;
     Json core_reboot_resume_ = {{"enabled", true}};
     struct PendingLaunchRecord {
         Json plan;

@@ -629,20 +629,23 @@ running, stop it to reinstall.
 Packaged systemd installations launch WaterWall as root, which can bind
 privileged ports.
 
-**Resume WaterWall after reboot** under **Settings → Panel → WaterWall startup**
-is on by default for new installations. When enabled, Wave makes one automatic
-start attempt after a new Linux boot if the operator left WaterWall running.
-The attempt uses the settings and ordered configuration files from the last
-launch, including a draft that was applied successfully. Wave remembers a
-launch after the process stays up for five seconds. Pending drafts and edits
-saved for a future launch do not take effect. If a launch file is missing or
-has changed, Wave leaves WaterWall stopped and reports the reason under
-**WaterWall startup**. After the five-second check, the card reports a
-successful resume and the host boot time in UTC.
+**Resume WaterWall when Wave starts** under **Settings → Panel → WaterWall startup**
+is on by default for new installations. When enabled, Wave automatically attempts
+to resume the last healthy WaterWall launch whenever Wave starts, including after
+a host reboot, a service restart, or a panel update. The attempt uses the settings
+and ordered configuration files from the last launch, including a draft that was
+applied successfully. Wave remembers a launch after the process stays up for
+five seconds. Pending drafts and edits saved for a future launch do not take
+effect. If a launch file is missing or has changed, Wave leaves WaterWall stopped
+and reports the reason under **WaterWall startup**. After the five-second check,
+the card reports a successful resume and, for a host reboot, the boot time in UTC.
 
-**Stop core** clears the intent to resume. A Wave restart or WaterWall exit in
-the same Linux boot does not trigger an automatic start. Restoring a workspace
-backup clears the saved launch while retaining the local reboot preference.
+**Stop core** clears the intent to resume. Starting Wave with resume disabled
+also clears the saved launch. A failed or interrupted automatic start is not
+retried by subsequent Wave restarts in the same Linux boot; a confirmed manual
+start or a new host boot permits another attempt. WaterWall exiting while Wave
+remains running does not trigger an automatic restart. Restoring a workspace
+backup clears the saved launch while retaining the local startup preference.
 
 Use **Settings → Core** to configure the selected WaterWall release. In the
 bundled schematic, **Runtime** covers workers, memory profiles, MTU, TCP

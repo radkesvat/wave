@@ -105,7 +105,7 @@ async function versionControls(page) {
     return { pickerY, pickerBottom: picker[1], checkY, changeY: checkY + (checkY - pickerY) };
 }
 
-test('changes reboot resume from Panel settings', async () => {
+test('changes startup resume from Panel settings', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     const data = fixture('running');
     const outcome = 'Wave resumed WaterWall after the host booted at 2026-11-30 07:42 UTC.';
@@ -119,12 +119,12 @@ test('changes reboot resume from Panel settings', async () => {
         await preview.broadcast();
         await status(page, /CPU 27\.0%/);
         const description = await page.locator('#canvas').getAttribute('aria-label');
-        assert.doesNotMatch(description, /Resume WaterWall after reboot/);
+        assert.doesNotMatch(description, /Resume WaterWall when Wave starts/);
         assert.match(description, /Server Information\..*Core version 1\.6\.0\..*Panel Controls\./);
         assert.equal(description.match(/Core version 1\.6\.0\./g).length, 1);
 
         await openView(page, 'Settings');
-        await status(page, /Panel tab\..*WaterWall startup\. Resume WaterWall after reboot off\./);
+        await status(page, /Panel tab\..*WaterWall startup\. Resume WaterWall when Wave starts off\./);
         await status(page, outcome);
         const [tlsOutline] = await horizontalRuns(page, 91, 194, 550, [61, 58, 67], 250);
         assert.ok(tlsOutline, 'Expected the TLS card.');
@@ -139,11 +139,11 @@ test('changes reboot resume from Panel settings', async () => {
         await toggleResume();
         const enable = await preview.action(0);
         assertRequest(enable.request, { action: 'set_core_reboot_resume', enabled: true });
-        await status(page, /Resume WaterWall after reboot off\..*Operation in progress/);
+        await status(page, /Resume WaterWall when Wave starts off\..*Operation in progress/);
         await toggleResume();
         assert.equal(preview.actions.length, 1, 'A pending preference change cannot be submitted twice.');
-        enable.reply({ ok: false, feedback: 'Wave could not save the reboot setting.' });
-        await status(page, /Resume WaterWall after reboot off\..*Wave could not save the reboot setting\./);
+        enable.reply({ ok: false, feedback: 'Wave could not save the startup setting.' });
+        await status(page, /Resume WaterWall when Wave starts off\..*Wave could not save the startup setting\./);
         await status(page, outcome);
 
         await toggleResume();
@@ -153,7 +153,7 @@ test('changes reboot resume from Panel settings', async () => {
         resume.enabled = true;
         retry.reply();
         await openView(page, 'Settings');
-        await status(page, /Resume WaterWall after reboot on\./);
+        await status(page, /Resume WaterWall when Wave starts on\./);
         await status(page, outcome);
 
         await toggleResume();
@@ -161,7 +161,7 @@ test('changes reboot resume from Panel settings', async () => {
         assertRequest(disable.request, { action: 'set_core_reboot_resume', enabled: false });
         resume.enabled = false;
         disable.reply();
-        await status(page, /Resume WaterWall after reboot off\./);
+        await status(page, /Resume WaterWall when Wave starts off\./);
         assert.equal(preview.actions.length, 3);
     } finally {
         await page.close();
