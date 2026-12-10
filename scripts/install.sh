@@ -32,6 +32,29 @@ fail() {
     exit 1
 }
 
+ensure_unzip() {
+    command -v unzip >/dev/null && return 0
+    printf 'Installing unzip for automatic WaterWall downloads.\n'
+    if command -v apt-get >/dev/null; then
+        apt-get update || fail 'Could not install unzip. Install it manually and rerun the installer.'
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends unzip \
+            || fail 'Could not install unzip. Install it manually and rerun the installer.'
+    elif command -v dnf >/dev/null; then
+        dnf -y install unzip || fail 'Could not install unzip. Install it manually and rerun the installer.'
+    elif command -v yum >/dev/null; then
+        yum -y install unzip || fail 'Could not install unzip. Install it manually and rerun the installer.'
+    elif command -v zypper >/dev/null; then
+        zypper --non-interactive install unzip \
+            || fail 'Could not install unzip. Install it manually and rerun the installer.'
+    elif command -v pacman >/dev/null; then
+        pacman -S --needed --noconfirm unzip \
+            || fail 'Could not install unzip. Install it manually and rerun the installer.'
+    else
+        fail 'No supported package manager found. Install unzip and rerun the installer.'
+    fi
+    command -v unzip >/dev/null || fail 'unzip is still unavailable on PATH. Install it and rerun the installer.'
+}
+
 while (($#)); do
     case $1 in
         --version|--path|--port|--from-dir|--prepare-release)
@@ -78,6 +101,7 @@ done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || fail 'Install Python 3.9 or later and rerun the installer.'
 if [[ -z $prepare_release ]]; then
     systemctl show --property=Version --value >/dev/null 2>&1 || fail 'Wave requires a running systemd system manager.'
+    ensure_unzip
     bin_dir=${XDG_BIN_HOME:-/usr/local/bin}
     [[ $bin_dir == /* && ! $bin_dir =~ [[:cntrl:]] ]] || fail 'Use an absolute command directory.'
     bin_dir=$(realpath -m -- "$bin_dir")

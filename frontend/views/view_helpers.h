@@ -42,6 +42,12 @@ inline std::string_view string_field(const Json& object, std::string_view key, s
     return string_value(field(object, key), fallback);
 }
 
+inline std::string_view config_display_name(const Json& row)
+{
+    const auto display = string_field(row, "display_name");
+    return display.empty() ? string_field(row, "name") : display;
+}
+
 inline double number(const Json& value, double fallback = 0)
 {
     if (value.is_number()) {

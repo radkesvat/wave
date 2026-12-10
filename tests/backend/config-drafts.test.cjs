@@ -94,9 +94,11 @@ async function draftFixture(t, { delayedOpen = false } = {}) {
         assert.equal(reply.ok, true, reply.feedback);
         return reply;
     }
+    const storage = new Map();
     async function create(name, nodes, enabled) {
         const reply = await perform('create_core_config', { name });
-        const { id } = reply.data.server.core.configs.find(config => config.name === name);
+        const { id, storage_id } = reply.data.server.core.configs.find(config => config.name === name);
+        storage.set(name, storage_id);
         const { result: { config, revision } } = await perform('get_core_config', { id });
         await perform('save_core_config', { id, config: { ...config, nodes }, revision });
         if (enabled) await perform('set_core_config_enabled', { id, enabled });
@@ -119,7 +121,7 @@ async function draftFixture(t, { delayedOpen = false } = {}) {
         observer = await open();
         return observer.initial.server.core;
     }
-    const file = name => join(core.configDir, name, 'config.json');
+    const file = name => join(core.configDir, storage.get(name), 'config.json');
     const launchesFile = join(dirname(fixture.backend), 'fixture-launches.jsonl');
     const launches = async () => (await readFile(launchesFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     return { core, client, open, send, perform, create, coreState, start, restartWave, file, launches, allowConfigRead,
@@ -265,6 +267,94 @@ test('keeps a live connection and launch unchanged while editing, reopening, che
         assert.equal((await launches()).length, 1);
     });
 
+test('applies a saved draft while its config is inactive without starting or restarting WaterWall',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { core, perform, send, coreState, file, launches } = fixture;
+        const id = await fixture.create(name, [listener, sink], true);
+        const peer = await fixture.create('Other running config', [sink], true);
+        const started = await fixture.start();
+        const running = await getDraft(fixture, id);
+        const changed = { ...withPort(running.config, 9443), name: 'Updated internal config name' };
+        const { draft } = await saveDraft(fixture, id, changed, running);
+
+        // Creating another disabled config must not invalidate an unrelated running draft.
+        await fixture.create('New disabled config', [sink], false);
+        const livePlan = (await perform('preflight_core_config_draft', { id, revision: draft.revision })).result;
+        assert.equal(typeof livePlan.token, 'string', JSON.stringify(livePlan.checks));
+        assert.equal(livePlan.apply_mode, 'restart');
+
+        // An external JSON rename of a different running config makes a live restart
+        // unsafe, but must not prevent saving this unchanged-base draft after stopping.
+        const peerFile = file('Other running config');
+        const peerGraph = JSON.parse(await readFile(peerFile, 'utf8'));
+        await writeFile(peerFile, JSON.stringify({ ...peerGraph, name: 'Renamed peer' }));
+        const blockedLive = (await perform('preflight_core_config_draft', { id, revision: draft.revision })).result;
+        assert.equal(blockedLive.token, null);
+        assert.match(blockedLive.checks.find(check => check.id === 'files').message, /Other running config.*changed/i);
+
+        const stopped = coreState(state => state.state === 'stopped');
+        await perform('stop_core');
+        await stopped;
+        const saved = await getDraft(fixture, id);
+        assert.equal(saved.editable, true);
+        assert.equal(saved.draft.revision, draft.revision);
+        const offline = (await perform('preflight_core_config_draft', { id, revision: draft.revision })).result;
+        assert.equal(typeof offline.token, 'string', JSON.stringify(offline.checks));
+        assert.equal(offline.apply_mode, 'save');
+        assert.deepEqual(offline.affected_configs, []);
+
+        const stale = await send('apply_core_config_draft', { id, token: livePlan.token });
+        assert.equal(stale.ok, false, 'A live-restart token cannot publish a stopped draft.');
+        assert.equal((await getDraft(fixture, id)).draft.revision, draft.revision);
+
+        // The target stays inactive while a different config is started.
+        await perform('set_core_config_enabled', { id, enabled: false });
+        await unlink(core.processFile);
+        const other = await fixture.start();
+        const runningOther = await coreState(state => state.state === 'running' &&
+            state.configs.find(config => config.id === peer).active);
+        assert.equal(runningOther.configs.find(config => config.id === id).active, false);
+        assert.equal((await send('apply_core_config_draft', { id, token: offline.token })).ok, false,
+            'A new run invalidates the previously checked plan.');
+        const newPlan = (await perform('preflight_core_config_draft', { id, revision: draft.revision })).result;
+        assert.equal(newPlan.apply_mode, 'save');
+        assert.deepEqual(newPlan.affected_configs, []);
+        assert.equal(typeof newPlan.token, 'string', JSON.stringify(newPlan.checks));
+        const applied = await perform('apply_core_config_draft', { id, token: newPlan.token });
+        assert.equal(applied.data.server.core.state, 'running');
+        assert.equal(applied.data.server.core.configs.find(config => config.id === id).has_draft, undefined);
+        assert.deepEqual(JSON.parse(await readFile(file(name), 'utf8')), changed);
+        assert.equal((await getDraft(fixture, id)).draft, null);
+        assert.equal((await waitForJson(core.processFile)).pid, other.pid);
+        assert.notEqual(other.pid, started.pid);
+        assert.equal((await launches()).length, 2, 'Applying an inactive draft must not restart the shared process.');
+
+        // A stopped core can also apply a draft directly, with no launch side effect.
+        const otherRunning = await getDraft(fixture, peer);
+        const otherChanged = { ...otherRunning.config, nodes: [{ name: 'Changed sink', type: 'BlackHole' }] };
+        const otherDraft = await saveDraft(fixture, peer, otherChanged, otherRunning);
+        const stoppedAgain = coreState(state => state.state === 'stopped');
+        await perform('stop_core');
+        await stoppedAgain;
+        const otherFile = file('Other running config');
+        const baseBytes = await readFile(otherFile, 'utf8');
+        await writeFile(otherFile, JSON.stringify({ ...otherRunning.config, name: 'Externally renamed' }));
+        const conflict = (await perform('preflight_core_config_draft', { id: peer, revision: otherDraft.draft.revision })).result;
+        assert.equal(conflict.token, null);
+        assert.match(conflict.checks.find(check => check.id === 'base').message, /saved configuration changed/i);
+        assert.equal((await getDraft(fixture, peer)).draft.revision, otherDraft.draft.revision);
+        await writeFile(otherFile, baseBytes);
+        const stopPlan = (await perform('preflight_core_config_draft', { id: peer, revision: otherDraft.draft.revision })).result;
+        assert.equal(stopPlan.apply_mode, 'save');
+        assert.equal(typeof stopPlan.token, 'string', JSON.stringify(stopPlan.checks));
+        const stoppedApply = await perform('apply_core_config_draft', { id: peer, token: stopPlan.token });
+        assert.equal(stoppedApply.data.server.core.state, 'stopped');
+        assert.equal((await getDraft(fixture, peer)).draft, null);
+        assert.deepEqual(JSON.parse(await readFile(file('Other running config'), 'utf8')), otherChanged);
+        assert.equal((await launches()).length, 2);
+    });
+
 test('restarts exactly the affected run and retires the applied draft after the startup window',
     { skip: process.platform !== 'linux' }, async t => {
         const fixture = await draftFixture(t);
@@ -292,9 +382,15 @@ test('restarts exactly the affected run and retires the applied draft after the 
 
         const healthy = coreState(state => state.state === 'running' && !state.draft_apply &&
             !state.configs.find(config => config.id === id).has_draft, 15_000);
-        await perform('apply_core_config_draft', { id, token });
+        const applying = await perform('apply_core_config_draft', { id, token });
+        assert.equal(applying.feedback_in_logs_only, true);
+        assert.equal(applying.data.logs.filter(log => log.source === 'panel' &&
+            log.level === 'info' && log.message === 'Restarting WaterWall to apply the draft for ' + name + '.').length, 1);
         const restarted = await waitForJson(core.processFile);
         const after = await healthy;
+        const { initial } = await fixture.open();
+        assert.equal(initial.logs.filter(log => log.source === 'panel' &&
+            log.level === 'success' && log.message === 'WaterWall is running the applied draft for ' + name + '.').length, 1);
         assert.notEqual(restarted.pid, started.pid);
         assert.ok(after.run_revision > before.run_revision);
         assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
@@ -619,6 +715,9 @@ test('offers recovery after immediate startup failure and returns only the previ
         await perform('recover_core_config_draft', { id });
         const previousLaunch = await waitForJson(core.processFile);
         await recovered;
+        const { initial } = await fixture.open();
+        assert.equal(initial.logs.filter(log => log.source === 'panel' &&
+            log.level === 'success' && log.message === 'WaterWall is running the previous configuration. The draft is still saved.').length, 1);
         assert.notEqual(previousLaunch.pid, started.pid);
         const { configs: _, ...originalSettings } = started.settings;
         assertPackedCoreLaunch(previousLaunch, originalSettings, started.configNames);

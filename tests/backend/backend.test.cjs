@@ -1,3 +1,4 @@
+const { existsSync } = require('node:fs');
 const assert = require('node:assert/strict');
 const { execFile, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -605,7 +606,7 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
 
         const active = await createCoreConfig(socket, 'Main config', true);
         const inactive = await createCoreConfig(socket, 'Skip disabled');
-        for (const [path, error] of [[coreFixture.program, /installed/], [configPath(active.name), /unsafe/i]]) {
+        for (const [path, error] of [[coreFixture.program, /installed/], [configPath(active.storage_id), /unsafe/i]]) {
             const mode = (await stat(path)).mode & 0o777;
             await chmod(path, mode | 0o022);
             try {
@@ -718,6 +719,7 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
         const restart = await requestPreview(socket, 'restart_core');
         assert.equal(restart.ok, true, restart.feedback);
         assert.equal(restart.data.server.core.state, 'stopping');
+        assert.equal(restart.result.run_revision, restart.data.server.core.run_revision + 1);
         assert.deepEqual(restart.data.server.core.configs, [{ ...active, active: true }, enabled]);
         const duplicate = await requestPreview(socket, 'restart_core');
         assert.equal(duplicate.ok, false);
@@ -725,6 +727,7 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
         assert.equal(await waitForFile(coreFixture.terminatedFile), String(child.pid));
         await starting;
         const restarted = await resumed;
+        assert.equal(restarted.data.server.core.run_revision, restart.result.run_revision);
         assert.deepEqual(restarted.data.server.core.configs,
             [{ ...active, active: true }, { ...enabled, active: true }]);
         assert.equal(panelLogs(restarted, 'success', 'WaterWall started.').length, 1);
@@ -765,6 +768,31 @@ test('starts, restarts, and reaps WaterWall with the selected configs supplied t
         await unlink(coreFixture.terminatedFile);
     });
 
+test('reports the expected restart revision when the deferred WaterWall launch fails',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await authFixture(t, undefined, { encrypted: false, managed: true });
+        const core = await seedCore(fixture.backend, { executable: true, observeShutdown: true });
+        await fixture.start();
+        const cookie = await fixtureSession(fixture);
+        const { socket } = await openPreview(t, fixture.origin, cookie, fixture.basePath);
+        const config = await createCoreConfig(socket, 'Restart failure fixture', true);
+        const start = await requestPreview(socket, 'start_core');
+        assert.equal(start.ok, true, start.feedback);
+        await nextPreviewSnapshot(socket, frame =>
+            frame.data.server.core.startup_status === 'succeeded', 12000);
+        const child = JSON.parse(await waitForFile(core.processFile));
+        await unlink(join(core.configDir, config.storage_id, 'config.json'));
+        const restart = await requestPreview(socket, 'restart_core');
+        assert.equal(restart.ok, true, restart.feedback);
+        assert.equal(restart.result.run_revision, start.result.run_revision + 1);
+        const failed = await nextPreviewSnapshot(socket, frame =>
+            frame.data.server.core.restart_failed_run_revision === restart.result.run_revision, 12000);
+        assert.equal(failed.data.server.core.run_revision, start.result.run_revision);
+        assert.equal(failed.data.server.core.state, 'stopped');
+        assert.match(failed.data.server.core.error, /Could not restart WaterWall/);
+        assert.equal(await readFile(core.shutdownFile, 'utf8'), String(child.pid));
+    });
+
 test('lets WaterWall complete its shutdown when Wave receives SIGTERM',
     { skip: process.platform !== 'linux' }, async t => {
         const fixture = await authFixture(t, undefined, { encrypted: false, managed: true });
@@ -779,6 +807,93 @@ test('lets WaterWall complete its shutdown when Wave receives SIGTERM',
 
         assert.deepEqual(await fixture.stop(), [0, null], fixture.stderr);
         assert.equal(await readFile(core.shutdownFile, 'utf8'), String(child.pid));
+    });
+
+test('restarts and stops the entire panel through authenticated lifecycle requests',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await authFixture(t, undefined, { encrypted: false, managed: true });
+        const core = await seedCore(fixture.backend, { executable: true, observeShutdown: true });
+        await fixture.start();
+        const cookie = await fixtureSession(fixture);
+        const { socket, initial } = await openPreview(t, fixture.origin, cookie, fixture.basePath);
+        assert.equal(initial.server.panel.state, 'running');
+        assert.equal(initial.server.panel.capabilities.lifecycle, true);
+        const already = await requestPreview(socket, 'start_panel');
+        assert.equal(already.ok, true, already.feedback);
+        assert.equal(already.data.server.panel.state, 'running');
+
+        const { request, post } = panelClient(fixture.origin);
+        const route = fixture.basePath + '/api/workspace';
+        const identity = await request(fixture.basePath + '/api/session', { headers: { Cookie: cookie } });
+        const headers = { Cookie: cookie, 'X-Wave-Session': (await identity.json()).session_id };
+        const snapshot = async () => {
+            const response = await request(route, { headers });
+            assert.equal(response.status, 200);
+            return response.json();
+        };
+        const first = await snapshot();
+        const actionHeaders = { ...headers, 'X-Wave-Workspace': first.workspace_id };
+        assert.equal((await post(route, { action: 'stop_panel' }, {
+            'X-Wave-Workspace': first.workspace_id,
+        })).status, 401);
+        assert.equal((await post(route, { action: 'stop_panel' }, {
+            ...actionHeaders, 'X-Wave-CSRF': '0',
+        })).status, 403);
+
+        await createCoreConfig(socket, 'Panel lifecycle fixture', true);
+        const start = await requestPreview(socket, 'start_core');
+        assert.equal(start.ok, true, start.feedback);
+        assert.ok(start.data.server.panel.lifecycle_blocked);
+        const busy = await requestPreview(socket, 'restart_panel');
+        assert.equal(busy.ok, false);
+        assert.match(busy.feedback, /current core or panel operation/);
+        const child = JSON.parse(await waitForFile(core.processFile));
+        await nextPreviewSnapshot(socket, frame =>
+            frame.data.server.core.state === 'running' && !frame.data.server.panel.lifecycle_blocked, 12000);
+        const restart = await requestPreview(socket, 'restart_panel');
+        assert.equal(restart.ok, true, restart.feedback);
+        assert.equal(restart.data.server.panel.state, 'restarting');
+
+        // Wait for a new workspace identity; the old session must remain valid.
+        const deadline = Date.now() + 12000;
+        let restarted;
+        while (Date.now() < deadline) {
+            try {
+                const frame = await snapshot();
+                if (frame.workspace_id !== first.workspace_id &&
+                    frame.data.server.core.state === 'running' && !frame.data.server.panel.lifecycle_blocked) {
+                    restarted = frame;
+                    break;
+                }
+            } catch (error) {
+                if (!(error instanceof TypeError)) throw error;
+            }
+            await delay(100);
+        }
+        assert.ok(restarted, fixture.stderr);
+        assert.equal(restarted.data.server.panel.state, 'running');
+        assert.equal(await readFile(core.shutdownFile, 'utf8'), String(child.pid));
+        const resumedChild = JSON.parse(await readFile(core.processFile, 'utf8'));
+        assert.notEqual(resumedChild.pid, child.pid);
+        assert.equal((await post(route, { action: 'stop_panel' }, actionHeaders)).status, 409);
+
+        // HTTP fallback must receive its acknowledgement before the listener exits.
+        const stopped = await post(route, { action: 'stop_panel', request_id: 43 }, {
+            ...headers, 'X-Wave-Workspace': restarted.workspace_id,
+        });
+        assert.equal(stopped.status, 200);
+        const reply = await stopped.json();
+        assert.equal(reply.ok, true, reply.feedback);
+        assert.equal(reply.data.server.panel.state, 'stopping');
+        const stopDeadline = Date.now() + 10000;
+        while (Date.now() < stopDeadline && existsSync(fixture.ready)) await delay(50);
+        assert.equal(existsSync(fixture.ready), false);
+        const shutdownDeadline = Date.now() + 5000;
+        while (Date.now() < shutdownDeadline &&
+            (await readFile(core.shutdownFile, 'utf8')) !== String(resumedChild.pid)) await delay(50);
+        assert.equal(await readFile(core.shutdownFile, 'utf8'), String(resumedChild.pid));
+        assert.deepEqual(await fixture.stop(), [0, null], fixture.stderr);
+        await assert.rejects(() => snapshot(), TypeError);
     });
 
 const supportedInstaller = process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch);
@@ -1827,14 +1942,14 @@ test('preserves config files and keeps outdated core settings until the administ
 
     const name = 'Lab profile';
     const created = await createCoreConfig(socket, ` ${name} `, true);
-    const directory = join(core.configDir, name);
+    const directory = join(core.configDir, created.storage_id);
     const file = join(directory, 'config.json');
     const skeleton = { name, 'config-version': 1, 'core-minimum-version': 0, nodes: [] };
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), skeleton);
     assert.equal((await requestPreview(socket, 'create_core_config', { name })).ok, false);
 
     const stored = JSON.parse(await readFile(fixture.database, 'utf8'));
-    assert.deepEqual(stored.core_configs, [{ id: created.id, name, enabled: true }]);
+    assert.deepEqual(stored.core_configs, [{ id: created.id, name: created.storage_id, enabled: true }]);
     const legacy = JSON.stringify({
         ...stored,
         core_settings: {
@@ -1897,12 +2012,60 @@ test('preserves config files and keeps outdated core settings until the administ
     assert.equal((await requestPreview(restarted.socket, 'remove_core_config', { id: created.id })).ok, true);
     assert.deepEqual(JSON.parse(await readFile(fixture.database, 'utf8')).core_configs, []);
     assert.deepEqual(await readdir(directory), ['notes.txt']);
-    await createCoreConfig(restarted.socket, name);
-    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), skeleton);
+    const recreated = await createCoreConfig(restarted.socket, name);
+    assert.notEqual(recreated.storage_id, created.storage_id);
+    assert.deepEqual(JSON.parse(await readFile(join(core.configDir, recreated.storage_id, 'config.json'), 'utf8')), skeleton);
     assert.equal(await readFile(notes, 'utf8'), 'Fixture notes survive removal.');
 });
 
 const userApiOperations = ['status', 'list-users', 'get-user', 'create-user', 'update-user', 'change-user-password'];
+
+test('keeps opaque storage, metadata and user database stable through JSON renames', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const session = await fixtureSession(fixture);
+    const { socket } = await openPreview(t, fixture.origin, session);
+    const created = await requestPreview(socket, 'create_core_config', { name: 'Original label', add_auth_nodes: true });
+    assert.equal(created.ok, true, created.feedback);
+    const row = created.data.server.core.configs[0];
+    assert.match(row.storage_id, /^cfg-[a-f0-9]{32}$/);
+    assert.equal(row.name, 'Original label');
+    const root = join(dirname(fixture.backend), 'configs');
+    assert.deepEqual(await readdir(root), [row.storage_id]);
+    const file = join(root, row.storage_id, 'config.json');
+    const { result: { config, revision } } = await requestPreview(socket, 'get_core_config', { id: row.id });
+    const auth = config.nodes.find(node => node.type === 'AuthenticationServer');
+    const accountFile = join(dirname(fixture.backend), auth.settings['db-path']);
+    const user = await requestPreview(socket, 'create_config_user', {
+        config_id: row.id, node: auth.name, user: { id: '1', password: 'fixture account' },
+    });
+    assert.equal(user.ok, true, user.feedback);
+    const bytes = await readFile(accountFile);
+    const changed = { ...config, name: 'New / logical label', author: 'Updated', 'config-version': 4,
+        commits: [{ message: 'Retained' }], metadata: { nested: [true, 2, 'value'] } };
+    const saved = await requestPreview(socket, 'save_core_config', { id: row.id, revision, config: changed });
+    assert.equal(saved.ok, true, saved.feedback);
+    const updated = saved.data.server.core.configs[0];
+    assert.equal(updated.id, row.id);
+    assert.equal(updated.storage_id, row.storage_id);
+    assert.equal(updated.name, changed.name);
+    assert.deepEqual(saved.result.config, changed);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), changed);
+    assert.deepEqual(await readFile(accountFile), bytes);
+    assert.deepEqual(await readdir(root), [row.storage_id]);
+    const persisted = JSON.parse(await readFile(fixture.database, 'utf8'));
+    assert.deepEqual(persisted.core_configs, [{ id: row.id, name: row.storage_id, enabled: false }]);
+    await fixture.stop();
+    await fixture.start();
+    const reopened = await openPreview(t, fixture.origin, session);
+    assert.equal(reopened.initial.server.core.configs[0].name, changed.name);
+    assert.equal(reopened.initial.server.core.configs[0].storage_id, row.storage_id);
+    const graph = await requestPreview(reopened.socket, 'get_core_config', { id: row.id });
+    assert.deepEqual(graph.result.config, changed);
+    const account = await requestPreview(reopened.socket, 'get_config_users', { config_id: row.id, node: auth.name });
+    assert.equal(account.ok, true, account.feedback);
+    assert.equal(account.result.users.length, 1);
+});
 
 test('creates disabled configs with protected authentication and API starter nodes', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
@@ -1923,7 +2086,7 @@ test('creates disabled configs with protected authentication and API starter nod
     const configDir = join(dirname(fixture.backend), 'configs');
     assert.deepEqual(await readdir(configDir), []);
 
-    const monitorFile = join(configDir, 'Legacy monitor', 'config.json');
+    let monitorFile;
     let monitorBefore;
     for (const [name, management] of [['Legacy monitor', false], ['Default starter'], ['Explicit management', true]]) {
         const created = await requestPreview(socket, 'create_core_config', {
@@ -1941,11 +2104,11 @@ test('creates disabled configs with protected authentication and API starter nod
         assert.equal(opened.ok, true, opened.feedback);
         assert.equal(opened.result.editable, true);
         const { config } = opened.result;
-        const directory = join(configDir, name);
+        const directory = join(configDir, row.storage_id);
         const file = join(directory, 'config.json');
         const contents = await readFile(file, 'utf8');
         assert.deepEqual(JSON.parse(contents), config);
-        if (file === monitorFile) monitorBefore = contents;
+        if (name === 'Legacy monitor') { monitorFile = file; monitorBefore = contents; }
         assert.equal((await stat(file)).mode & 0o777, 0o600);
         assert.equal(config.name, name);
         assert.equal(config['config-version'], 1);
@@ -1980,7 +2143,7 @@ test('creates disabled configs with protected authentication and API starter nod
 
         const databaseName = authServer['panel-settings']['auth-db'];
         assert.match(databaseName, /^auth-[0-9a-f]{32}\.json$/);
-        assert.equal(authServer.settings['db-path'], `configs/${name}/${databaseName}`);
+        assert.equal(authServer.settings['db-path'], `configs/${row.storage_id}/${databaseName}`);
         const usersFile = join(directory, databaseName);
         assert.deepEqual(JSON.parse(await readFile(usersFile, 'utf8')), { users: [] });
         assert.equal((await stat(usersFile)).mode & 0o777, 0o600);
@@ -2046,7 +2209,7 @@ for (const [kind, hasSlot, operations, pushInterval] of [
         const [row] = created.data.server.core.configs;
         const opened = await requestPreview(socket, 'get_core_config', { id: row.id });
         assert.equal(opened.ok, true, opened.feedback);
-        const saved = JSON.parse(await readFile(join(configDir, name, 'config.json'), 'utf8'));
+        const saved = JSON.parse(await readFile(join(configDir, row.storage_id, 'config.json'), 'utf8'));
         assert.equal(saved['config-version'], 2);
         assert.equal(saved['core-minimum-version'], 0);
         assert.deepEqual(saved['fixture-metadata'], { members: ['kept', 12] });
@@ -2075,7 +2238,7 @@ test('refuses a full management starter when its cached template only grants acc
     assert.deepEqual(await readdir(configDir), []);
     const monitor = await create({ allow_live_user_management: false });
     assert.equal(monitor.ok, true, monitor.feedback);
-    const config = JSON.parse(await readFile(join(configDir, name, 'config.json'), 'utf8'));
+    const config = JSON.parse(await readFile(join(configDir, monitor.data.server.core.configs[0].storage_id, 'config.json'), 'utf8'));
     assert.deepEqual(config.nodes.find(node => node.type === 'APIServer').settings.clients[0].allow, [foreignGrant]);
 });
 
@@ -2122,7 +2285,7 @@ test('rejects starter nodes when every eligible API port is occupied', async t =
     assert.match(rejected.feedback, /available loopback TCP port/);
     assert.deepEqual(rejected.data.server.core.configs.map(row => row.name), [reservations.name]);
     assert.equal(await readFile(fixture.database, 'utf8'), registered);
-    assert.deepEqual(await readdir(configDirectory), [reservations.name]);
+    assert.deepEqual(await readdir(configDirectory), [reservations.storage_id]);
 
     await new Promise(resolve => occupied.close(resolve));
     const created = await create();
@@ -2234,7 +2397,7 @@ test('persists config graphs and isolates AuthenticationServer users by node', a
     const session = await fixtureSession(fixture);
     const { socket } = await connectPreview(t, fixture.origin, session);
     const profile = await createCoreConfig(socket, 'Office network');
-    const dir = join(core.configDir, profile.name);
+    const dir = join(core.configDir, profile.storage_id);
     const file = join(dir, 'config.json');
     const open = sock => requestPreview(sock, 'get_core_config', { id: profile.id });
     const save = (config, revision) => requestPreview(socket, 'save_core_config', { id: profile.id, config, revision });
@@ -2283,7 +2446,7 @@ test('persists config graphs and isolates AuthenticationServer users by node', a
     const databases = savedGraph.nodes.slice(1).map(node => {
         const name = node['panel-settings']['auth-db'];
         assert.match(name, /^auth-[0-9a-f]{32}\.json$/);
-        assert.equal(node.settings['db-path'], `configs/${profile.name}/${name}`);
+        assert.equal(node.settings['db-path'], `configs/${profile.storage_id}/${name}`);
         return join(dir, name);
     });
     assert.notEqual(...databases);
@@ -2572,7 +2735,7 @@ test('rejects stale offline user requests after the database binding changes',
         const { socket: first } = await connectPreview(t, fixture.origin, session);
         const { socket: second } = await connectPreview(t, fixture.origin, session);
         const profile = await createCoreConfig(first, 'Database scope fixture');
-        const configDir = join(dirname(fixture.backend), 'configs', profile.name);
+        const configDir = join(dirname(fixture.backend), 'configs', profile.storage_id);
         const file = join(configDir, 'config.json');
         const openGraph = () => requestPreview(second, 'get_core_config', { id: profile.id });
         const saveGraph = (config, revision) => requestPreview(second, 'save_core_config', {
@@ -3097,6 +3260,20 @@ test('validates choice controls and offline user mappings in release schematics'
         await assert.rejects(check(candidate), { stderr: diagnostic, stdout: '' });
     }
     const choice = { key: 'fixture-choice', label: 'Fixture choice', kind: 'choice' };
+    assert.equal(schematic.nodes.UdpStatelessSocket.legacy, true);
+    for (const key of ['direction', 'mode', 'ipv4', 'ipv6']) {
+        assert.equal(schematic.nodes.IpOverrider.fields.find(field => field.key === key).legacy, true);
+    }
+    for (const key of ['up', 'down', 'chance', 'only120']) {
+        assert.notEqual(schematic.nodes.IpOverrider.fields.find(field => field.key === key).legacy, true);
+    }
+    await rejects(document => { document.nodes.UdpStatelessSocket.legacy = 'yes'; }, /boolean/);
+    await rejects(document => document.nodes.Template.fields.push({
+        ...choice, choices: ['current'], legacy_choices: ['not-accepted'],
+    }), /Legacy options must be accepted choices or aliases/);
+    await rejects(document => document.nodes.Template.fields.push({
+        key: 'fixture-text', label: 'Fixture text', kind: 'text', legacy_aliases: ['unknown'],
+    }), /Legacy options must be accepted choices or aliases/);
     await rejects(document => document.nodes.Template.fields.push(choice), /choice field.*string option/);
     const nestedChoice = choices => document => document.nodes.Template.fields.push({
         key: 'fixture-object', label: 'Fixture object', kind: 'object', children: [{ ...choice, choices }],

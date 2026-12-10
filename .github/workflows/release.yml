@@ -129,6 +129,8 @@ jobs:
           docker exec --user wave-smoke "$smoke_container" timeout 30s bash -c '
             until systemctl show --property=Version >/dev/null 2>&1; do sleep 1; done
           '
+          docker exec "$smoke_container" bash release/smoke-installer-dependencies.sh
+          docker exec "$smoke_container" python3 -B release/test-config-storage-migration.py
           docker exec --user wave-smoke "$smoke_container" bash release/smoke.sh /assets "$tag"
           docker exec "$smoke_container" bash release/smoke.sh /assets "$tag"
           docker exec --user wave-smoke "$smoke_container" bash release/smoke-update.sh /assets "$tag"

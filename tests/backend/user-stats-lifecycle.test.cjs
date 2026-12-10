@@ -17,7 +17,7 @@ async function perform(socket, action, fields) {
 
 async function profile(fixture, socket, name, upload) {
     const { data } = await perform(socket, 'create_core_config', { name, add_auth_nodes: true });
-    const { id } = data.server.core.configs.find(config => config.name === name);
+    const { id, storage_id } = data.server.core.configs.find(config => config.name === name);
     const { result } = await perform(socket, 'get_core_config', { id });
     const auth = result.config.nodes.find(entry => entry.type === 'AuthenticationServer');
     await perform(socket, 'create_config_user', {
@@ -27,7 +27,7 @@ async function profile(fixture, socket, name, upload) {
     const saved = JSON.parse(await readFile(database, 'utf8'));
     saved.users[0].stats = { traffic: { u: String(upload) } };
     await writeFile(database, JSON.stringify(saved));
-    return { id, node: auth.name, name };
+    return { id, node: auth.name, name, storage_id };
 }
 
 async function setRoute(socket, target, path, port, enabled = true) {
@@ -273,7 +273,7 @@ test('an unsaved route releases its reserved socket and retains the current sett
     const target = await profile(fixture, socket, 'Write failure', 87);
     await setRoute(socket, target, '/existing', adminPort);
     const oldUrl = await copy(socket, target);
-    const directory = join(dirname(fixture.backend), 'configs', target.name);
+    const directory = join(dirname(fixture.backend), 'configs', target.storage_id);
     const file = join(directory, 'config.json');
     const before = await readFile(file, 'utf8');
     const keyBefore = JSON.parse(await readFile(fixture.database, 'utf8')).user_stats_key_v2;
@@ -307,7 +307,7 @@ test('worker startup failure preserves options and a stopped worker is reported 
     const adminPort = Number(new URL(fixture.origin).port);
     await setRoute(socket, target, '/healthy', adminPort);
     const healthy = await copy(socket, target);
-    const file = join(dirname(fixture.backend), 'configs', target.name, 'config.json');
+    const file = join(dirname(fixture.backend), 'configs', target.storage_id, 'config.json');
     const before = await readFile(file, 'utf8');
 
     for (const failure of ['fail-listener-worker', 'fail-listener-accept-worker']) {
@@ -353,7 +353,7 @@ test('stats use the bound port and an admin can pin it without restarting the au
     assert.equal(defaults.enabled, false);
     assert.equal(defaults.port, actualPort);
     await setRoute(socket, target, '/automatic');
-    const file = join(dirname(fixture.backend), 'configs', target.name, 'config.json');
+    const file = join(dirname(fixture.backend), 'configs', target.storage_id, 'config.json');
     const saved = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(saved.nodes.find(node => node.name === target.node)['panel-settings']['user-stats'].port, actualPort);
     assert.equal(JSON.parse(await readFile(fixture.database, 'utf8')).listen.port, 0);

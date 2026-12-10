@@ -114,6 +114,11 @@ An optional field with selectable options must declare a typed JSON `default`
 whenever omitting the field selects a fixed option. Use `"default": false`
 for a Boolean and a string from `choices` for a `choice` or `port` field.
 Wave shows a `port` field's special values as buttons below the input.
+For a `text` field that also accepts useful named values or runtime expressions,
+define `choices` as an array of verified strings. Wave displays the same
+shortcut buttons while still accepting arbitrary valid text. This also applies
+to nested destination fields. Do not list a context expression unless the
+release parser accepts it for that particular field.
 A mode like `"random"` can be a fixed default even when it produces a
 different value each time. Wave adds a muted `(default)` hint beside the
 matching option. Choosing it writes the value explicitly. Leaving the field
@@ -132,6 +137,30 @@ kinds include `text`, `boolean`, `number`, `string_list`, `array`, `text_or_list
 a graph-visible target. A `branch` carries traffic and a `reference` names
 a dependency. Review the corresponding examples in the bundled file for
 nested settings objects, arrays of routes, and conditional links.
+
+### Legacy compatibility
+
+Mark a deprecated or obsolete node with `"legacy": true` at the node level.
+The definition, ports, links, and validation rules remain in the schematic so
+existing and imported configurations can still be displayed and saved. Wave
+excludes the node from the library, search, and type picker; its settings dialog
+offers only Settings JSON.
+
+Mark legacy-only fields with `"legacy": true`, including nested descriptors.
+If a current field accepts obsolete spellings or values, record those in
+`legacy_aliases` (a subset of `aliases`) or `legacy_choices` (a subset of
+`choices`). These remain valid for existing JSON but are not exposed as guided
+fields or options. When a saved field uses a legacy alias or legacy option,
+edit it in Settings JSON. Other form edits preserve those values unchanged.
+Do not classify a current feature as obsolete merely because it has aliases;
+follow the release parser and documentation.
+
+For example, `IpOverrider` keeps its current `up` and `down` rule groups and
+shared `chance` and `only120` options. Its old top-level `direction`, `mode`,
+`ipv4`, and `ipv6` fields are JSON-only. `UdpStatelessSocket` is a legacy node.
+The TCP and UDP connector single-destination forms are documented as legacy;
+use their weighted `addresses` array in guided forms. `TcpUdpConnector`
+documents the direct address/port form as a current interface and retains it.
 
 ## Record core and integration behavior
 
@@ -268,8 +297,9 @@ switching away from and back to that release.
 The native Wave executable embeds the reviewed 1.6.0 schematic and seeds
 its cache from that copy on a fresh installation. For a cached schematic with
 the same release and source, Wave can also use its bundled dropdown defaults
-when the matching node and field omit them. Explicit cached defaults take
-precedence. To provision 1.6.0
+and text shortcuts when the matching node and field omit them. Wave also uses
+the bundled release's legacy presentation annotations when an older cached
+schematic omits them. Explicit cached metadata takes precedence. To provision 1.6.0
 offline, put the executable with execute permission at
 `waterwall_bin/1.6.0/Waterwall`. For another release, provide its reviewed
 schematic and its executable together in `waterwall_bin/<version>/`.

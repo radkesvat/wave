@@ -8,6 +8,7 @@
 
 #include <imgui_internal.h>
 
+#include <array>
 #include <format>
 #include <iterator>
 #include <utility>
@@ -112,6 +113,36 @@ bool can_stop(const Json& core)
     return supports(core, "lifecycle") && string_field(core, "state") == "running" &&
            !draft_operation_pending(core);
 }
+
+std::string_view panel_process_state(const PreviewSession& session)
+{
+    if (!session.ready()) {
+        // A disconnected browser cannot know whether the server is stopped.
+        return "unavailable";
+    }
+    return string_field(field(server_snapshot(session), "panel"), "state", "running");
+}
+
+std::string_view panel_process_unavailable(const PreviewSession& session)
+{
+    if (!session.ready()) {
+        return "The panel connection is unavailable.";
+    }
+    const auto& panel = field(server_snapshot(session), "panel");
+    if (!supports(panel, "lifecycle")) {
+        return "Panel lifecycle controls are unavailable on this backend.";
+    }
+    if (const auto reason = string_field(panel, "lifecycle_blocked"); !reason.empty()) {
+        return reason;
+    }
+    if (panel_process_state(session) != "running") {
+        return "Wave is stopping or restarting.";
+    }
+    return {};
+}
+
+constexpr char panel_start_external[] =
+    "A stopped panel must be started using the Wave terminal manager or its original launch command.";
 
 bool has_core_version(const Json& core, std::string_view version)
 {
@@ -227,11 +258,15 @@ void submit(PanelControlsState& state, PreviewSession& session, Json request)
     }
 }
 
-void submit_start(PanelControlsState& state, PreviewSession& session)
+void submit_start(PanelControlsState& state, PreviewSession& session, bool restart = false)
 {
-    submit(state, session, {{"action", "start_core"}});
+    if (state.request_id) {
+        return;
+    }
+    submit(state, session, {{"action", restart ? "restart_core" : "start_core"}});
     state.start_run.reset();
     state.awaiting_start_reply = state.request_id.has_value();
+    state.restart_audio = restart && state.awaiting_start_reply;
     play_core_startup_cue(state.awaiting_start_reply ? CoreStartupCue::start : CoreStartupCue::stop);
 }
 
@@ -263,6 +298,119 @@ float control_height(float minimum = 40.0f)
     return std::max(minimum, ImGui::GetFrameHeight());
 }
 
+constexpr float lifecycle_padding = 6.f;
+
+float lifecycle_height(float frame_height)
+{
+    return lifecycle_padding + ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemSpacing.y + frame_height;
+}
+
+enum class LifecycleIcon { play, pause, restart };
+
+bool lifecycle_icon_button(const char* label, LifecycleIcon icon, float width, float height, bool disabled,
+                           std::string_view reason = {})
+{
+    ImGui::BeginDisabled(disabled);
+    ImGui::PushID(label);
+    const bool pressed = theme::button("##lifecycle", {width, height});
+    if (ImGui::IsItemVisible()) {
+        auto* draw = ImGui::GetWindowDrawList();
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        const ImVec2 center{(min.x + max.x) * .5f, (min.y + max.y) * .5f};
+        const float u = std::min({(max.x - min.x) / 26.f, (max.y - min.y) / 26.f, ImGui::GetFontSize() / 16.f});
+        const auto at = [&](float x, float y) { return ImVec2{center.x + x * u, center.y + y * u}; };
+        const auto ink = ImGui::GetColorU32(disabled ? ImGuiCol_TextDisabled : ImGuiCol_Text);
+        switch (icon) {
+        case LifecycleIcon::play:
+            draw->AddTriangleFilled(at(-4, -7), at(8, 0), at(-4, 7), ink);
+            break;
+        case LifecycleIcon::pause:
+            draw->AddRectFilled(at(-6, -7), at(-2, 7), ink, u);
+            draw->AddRectFilled(at(2, -7), at(6, 7), ink, u);
+            break;
+        case LifecycleIcon::restart:
+            draw->PathArcTo(center, 7 * u, -IM_PI * .25f, IM_PI * 1.5f, 20);
+            draw->PathStroke(ink, ImDrawFlags_None, 2 * u);
+            draw->AddTriangleFilled(at(-1, -11), at(6, -7), at(-1, -3), ink);
+            break;
+        }
+        const auto flags = ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled;
+        if (ImGui::IsItemHovered(flags) || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused())) {
+            ImGui::BeginTooltip();
+            text(label);
+            if (!reason.empty()) {
+                help_text(reason);
+            }
+            ImGui::EndTooltip();
+        }
+    }
+    ImGui::PopID();
+    ImGui::EndDisabled();
+    return pressed;
+}
+
+// Keep the two small groups in the same window for keyboard navigation and
+// stacked-page scrolling. ImGui has no titled group box, so draw a rounded
+// outline with a gap in its top edge for the legend (and busy indicator).
+template<class Render>
+void lifecycle_group(const char* title, float width, float frame_height, bool busy, Render render)
+{
+    const auto origin = ImGui::GetCursorScreenPos();
+    const float height = lifecycle_height(frame_height);
+    const float inner = std::max(1.f, width - 2 * lifecycle_padding);
+    const float text_height = ImGui::GetTextLineHeight();
+    const float legend_x = origin.x + 2 * lifecycle_padding;
+    ImGui::BeginGroup();
+    ImGui::PushID(title);
+    ImGui::SetCursorScreenPos({legend_x, origin.y});
+    text(title);
+    if (busy) {
+        ImGui::SameLine();
+        draw_busy_spinner(text_height);
+    }
+    const float legend_end = ImGui::GetItemRectMax().x;
+    ImGui::SetCursorScreenPos({origin.x + lifecycle_padding,
+        origin.y + text_height + ImGui::GetStyle().ItemSpacing.y});
+    render(inner);
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos({origin.x, origin.y + height});
+    ImGui::Dummy({width, 0});
+    ImGui::EndGroup();
+
+    const float left = origin.x + .5f;
+    const float top = std::floor(origin.y + text_height * .5f) + .5f;
+    const float right = origin.x + width - .5f;
+    const float bottom = origin.y + height - .5f;
+    const float radius = std::clamp(theme::control_radius, 0.f,
+                                    std::max(0.f, (right - left) * .5f));
+    auto* draw = ImGui::GetWindowDrawList();
+    // Start just past the legend and go clockwise, leaving the title unobstructed.
+    draw->PathLineTo({std::min(legend_end + 4.f, right - radius), top});
+    draw->PathArcToFast({right - radius, top + radius}, radius, 9, 12);
+    draw->PathArcToFast({right - radius, bottom - radius}, radius, 0, 3);
+    draw->PathArcToFast({left + radius, bottom - radius}, radius, 3, 6);
+    draw->PathArcToFast({left + radius, top + radius}, radius, 6, 9);
+    draw->PathLineTo({std::max(legend_x - 4.f, left + radius), top});
+    draw->PathStroke(theme::packed(Color::divider), theme::border_width);
+}
+
+template<class Render>
+void lifecycle_row(float width, Render render)
+{
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float available = std::max(3.f, width - 2 * gap);
+    const float play = std::floor(available * .5f);
+    const float pause = std::floor((available - play) * .5f);
+    const std::array widths{play, pause, available - play - pause};
+    for (int i = 0; i < 3; ++i) {
+        if (i) {
+            ImGui::SameLine();
+        }
+        render(i, widths[i]);
+    }
+}
+
 struct ControlsLayout {
     float width;
     float frame_height;
@@ -270,7 +418,6 @@ struct ControlsLayout {
     bool has_catalog;
     bool reconnect;
     std::string_view core_state;
-    std::string state_label;
     std::string_view startup_error;
     std::string notice;
 
@@ -278,7 +425,7 @@ struct ControlsLayout {
         : width(width), frame_height(control_height(compact ? 32.0f : 40.0f)), has_core(core.is_object()),
           has_catalog(field(core, "available_versions").is_array()),
           reconnect(session.status() == PreviewStatus::unavailable), core_state(string_field(core, "state")),
-          state_label(core_state_label(core)), startup_error(string_field(core, "startup_error")),
+          startup_error(string_field(core, "startup_error")),
           notice(controls_notice(core, session))
     {
     }
@@ -298,10 +445,13 @@ struct ControlsLayout {
             }
         };
         if (has_core) {
-            line(state_label);
-            const int button_rows = show_install() ? 2 : 3;
-            height += button_rows * (frame_height + gap) + 2 * gap;
+            height += lifecycle_height(frame_height) + gap;
             line(startup_error);
+        }
+        // The panel has its own lifecycle, independent of the selected core.
+        height += lifecycle_height(frame_height) + gap;
+        if (has_core) {
+            height += frame_height + 2 * gap; // Backup and Restore.
         }
         if (has_catalog) {
             line(target_label);
@@ -432,7 +582,7 @@ void render_create(PanelControlsState& state, PreviewSession& session, const Jso
         return;
     }
     ImGui::TextUnformatted("Config name");
-    help_marker("Wave uses this name for the config folder. Use up to 64 UTF-8 bytes and leave out slashes.");
+    help_marker("Choose the visible configuration name. Wave assigns a separate immutable storage identifier.");
     ImGui::BeginDisabled(pending || unavailable);
     if (ImGui::IsWindowAppearing()) {
         ImGui::SetKeyboardFocusHere();
@@ -461,7 +611,7 @@ void render_create(PanelControlsState& state, PreviewSession& session, const Jso
     if (!name.empty() || state.config_name.front() == '\0') {
         wrapped("New configs start disabled.", Color::secondary_text);
     } else {
-        wrapped("Enter a valid filename of up to 64 bytes.", Color::error);
+        wrapped("Enter a valid config name of up to 64 bytes.", Color::error);
     }
     if (unavailable && !pending) {
         wrapped(session.ready() ? "Config creation is unavailable."
@@ -601,6 +751,18 @@ void render_confirmation(PanelControlsState& state, PreviewSession& session, con
             }
         }
         request = {{"action", "update_core"}, {"version", state.target_version}};
+    } else if (state.dialog == ControlsDialog::stop_panel || state.dialog == ControlsDialog::restart_panel) {
+        const bool restart = state.dialog == ControlsDialog::restart_panel;
+        title = restart ? "Restart panel###ServerPanelControlsDialog" : "Stop panel###ServerPanelControlsDialog";
+        label = restart ? "Restart panel" : "Stop panel";
+        question = restart
+            ? "Restart Wave? All panel connections will close and WaterWall traffic will be interrupted. "
+              "WaterWall resumes only according to the saved startup-resume setting. Reconnect after Wave starts; "
+              "an automatic panel port may change."
+            : "Stop Wave and its WaterWall process? All panel connections will close. "
+              "Start Wave again from its terminal manager or original launch command.";
+        unavailable = panel_process_unavailable(session);
+        request = {{"action", restart ? "restart_panel" : "stop_panel"}};
     } else {
         const bool restart = state.dialog == ControlsDialog::restart;
         title =
@@ -626,6 +788,9 @@ void render_confirmation(PanelControlsState& state, PreviewSession& session, con
     if (remove && state.remove_has_unsaved_changes) {
         wrapped(unsaved_config_warning, Color::warning);
     }
+    if (state.dialog == ControlsDialog::stop_panel || state.dialog == ControlsDialog::restart_panel) {
+        wrapped("Save any unsaved configuration edits before continuing.", Color::warning);
+    }
     if (state.dialog == ControlsDialog::update) {
         wrapped(update_notice, Color::secondary_text);
     }
@@ -640,7 +805,11 @@ void render_confirmation(PanelControlsState& state, PreviewSession& session, con
     if (action == 0 || (state.request_accepted.has_value() && !pending)) {
         close_dialog(state);
     } else if (action == 1) {
-        submit(state, session, std::move(request));
+        if (state.dialog == ControlsDialog::restart) {
+            submit_start(state, session, true);
+        } else {
+            submit(state, session, std::move(request));
+        }
     }
 }
 
@@ -674,7 +843,7 @@ std::string describe_restore_summary(const Json& reply)
         const bool replaces = std::ranges::any_of(
             replaced, [&](const Json& existing) { return string_value(existing) == name; });
         const auto change = replaces ? "Replace" : "Add";
-        summary += std::format("\n{} {} ({}).", change, name,
+        summary += std::format("\n{} {} ({}).", change, config_display_name(config),
                                bool_field(config, "enabled") ? "enabled" : "disabled");
     }
     for (const auto& name : array_field(reply, "removed_configs")) {
@@ -765,6 +934,7 @@ void cancel_core_startup_audio(PanelControlsState& state)
 {
     if (state.awaiting_start_reply || state.start_run) {
         state.awaiting_start_reply = false;
+        state.restart_audio = false;
         state.start_run.reset();
         play_core_startup_cue(CoreStartupCue::stop);
     }
@@ -780,6 +950,7 @@ void update_panel_controls(PanelControlsState& state, PreviewSession& session)
             if (reply->ok() && revision.is_number_unsigned()) {
                 state.start_run = revision.get<std::uint64_t>();
             } else {
+                state.restart_audio = false;
                 play_core_startup_cue(reply->status == PreviewReply::Status::rejected
                                           ? CoreStartupCue::failure
                                           : CoreStartupCue::stop);
@@ -792,14 +963,30 @@ void update_panel_controls(PanelControlsState& state, PreviewSession& session)
     const auto& core = field(server_snapshot(session), "core");
     if (state.start_run) {
         const auto status = string_field(core, "startup_status");
-        if (!session.ready() || field(core, "run_revision") != *state.start_run) {
+        const auto& revision = field(core, "run_revision");
+        const bool waiting_for_replacement = state.restart_audio && *state.start_run > 0 &&
+            revision == *state.start_run - 1 && string_field(core, "state") == "stopping";
+        const bool restart_failed = state.restart_audio &&
+            field(core, "restart_failed_run_revision") == *state.start_run;
+        if (!session.ready()) {
             cancel_core_startup_audio(state);
-        } else if (status != "pending") {
+        } else if (restart_failed) {
             state.start_run.reset();
-            const auto cue = status == "succeeded" ? CoreStartupCue::success
-                             : status == "failed"  ? CoreStartupCue::failure
-                                                   : CoreStartupCue::stop;
-            play_core_startup_cue(cue);
+            state.restart_audio = false;
+            play_core_startup_cue(CoreStartupCue::failure);
+        } else if (waiting_for_replacement) {
+            // The old run's startup result is unrelated to this restart.
+        } else if (revision != *state.start_run) {
+            cancel_core_startup_audio(state);
+        } else {
+            state.restart_audio = false;
+            if (status != "pending") {
+                state.start_run.reset();
+                const auto cue = status == "succeeded" ? CoreStartupCue::success
+                                 : status == "failed"  ? CoreStartupCue::failure
+                                                       : CoreStartupCue::stop;
+                play_core_startup_cue(cue);
+            }
         }
     }
     if (state.dialog != ControlsDialog::update && (state.target_version == string_field(core, "version") ||
@@ -820,7 +1007,7 @@ void render_create_config_menu(PanelControlsState& state, const PreviewSession& 
 }
 
 void render_config_header(PanelControlsState& state, PreviewSession& session, const Json& config,
-                          int config_id, bool dirty, bool narrow)
+                          int config_id, bool dirty, bool narrow, std::string_view name)
 {
     constexpr char delete_label[] = "Delete";
     const auto& style = ImGui::GetStyle();
@@ -828,7 +1015,6 @@ void render_config_header(PanelControlsState& state, PreviewSession& session, co
     const ImVec2 switch_hit{narrow ? 44.0f : 50.0f, height};
     const ImVec2 switch_track = narrow ? ImVec2{38, 22} : ImVec2{44, std::min(height - 2, 22.0f)};
     const float delete_width = std::max(view::button_width(delete_label), narrow ? 44.0f : 0.0f);
-    const auto name = string_field(config, "name");
     const auto start = ImGui::GetCursorScreenPos();
     const bool pending = config_action_pending(state, config_id);
     const float indicator = pending ? busy_spinner_width + style.ItemSpacing.x : 0;
@@ -875,7 +1061,7 @@ void render_config_header(PanelControlsState& state, PreviewSession& session, co
     ImGui::PopStyleColor();
     if (pressed_delete) {
         state.remove_id = config_id;
-        state.remove_name = name;
+        state.remove_name = config_display_name(config);
         state.remove_has_unsaved_changes = dirty;
         open_dialog(state, ControlsDialog::remove);
     }
@@ -906,7 +1092,8 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
     const ControlsLayout layout(session, core, width, compact);
     const bool lifecycle_busy = core_transition_pending(session);
     const bool backup_pending = backup_request_pending();
-    const bool disabled = !session.ready() || state.request_id.has_value() || backup_pending;
+    const bool disabled = !session.ready() || state.request_id.has_value() || backup_pending ||
+                          panel_process_state(session) != "running";
     const bool checking_core = session.ready() && bool_field(core, "checking_updates");
     const bool checking = session.ready() && update_check_pending(server, state.updates);
     const bool busy = state.dialog == ControlsDialog::none &&
@@ -917,47 +1104,54 @@ void render_panel_controls(PanelControlsState& state, PreviewSession& session, f
     const float secondary_width = button_space - primary_width;
     ImGui::BeginGroup();
     if (layout.has_core) {
-        if (busy) {
-            draw_busy_spinner(ImGui::GetTextLineHeight());
-            ImGui::SameLine();
-        }
-        const auto state_color = core_status_color(layout.core_state, Color::primary_text);
-        if (state_color != Color::primary_text &&
-            ImGui::CalcTextSize(layout.state_label.c_str()).x <= ImGui::GetContentRegionAvail().x) {
-            text(core_state_prefix);
-            ImGui::SameLine(0, 0);
-            wrapped(std::string_view(layout.state_label).substr(core_state_prefix.size()), state_color);
-        } else {
-            wrapped(layout.state_label, state_color);
-        }
-        const bool lifecycle_disabled = disabled || lifecycle_busy || !supports(core, "lifecycle");
-        if (layout.show_install()) {
-            const bool installing = layout.core_state == "installing";
-            if (layout.button("Install core", lifecycle_disabled || installing || checking_core)) {
-                submit(state, session, {{"action", "install_core"}});
+        lifecycle_group("Core", width, layout.frame_height, busy, [&](float inner) {
+            if (layout.show_install()) {
+                const bool install_disabled = disabled || lifecycle_busy || !supports(core, "lifecycle") || checking_core;
+                if (layout.button("Install core", install_disabled, inner)) {
+                    submit(state, session, {{"action", "install_core"}});
+                }
+                return;
             }
-        } else {
-            if (layout.button("Start core", start_unavailable(state, session, core) != nullptr,
-                              primary_width)) {
-                open_dialog(state, ControlsDialog::start);
-            }
-            ImGui::SameLine();
+            const auto* start_reason = start_unavailable(state, session, core);
             const bool stop_disabled = disabled || !can_stop(core);
-            const char* stop_label = ImGui::CalcTextSize("Stop core").x + 4 <= secondary_width
-                                         ? "Stop core###stop-core"
-                                         : "Stop###stop-core";
-            if (layout.button(stop_label, stop_disabled, secondary_width)) {
-                open_dialog(state, ControlsDialog::stop);
-            }
-            if (layout.button("Restart core", stop_disabled)) {
-                open_dialog(state, ControlsDialog::restart);
-            }
-        }
+            lifecycle_row(inner, [&](int i, float w) {
+                if (i == 0) {
+                    if (lifecycle_icon_button("Start core", LifecycleIcon::play, w, layout.frame_height,
+                                              disabled || start_reason != nullptr, start_reason ? start_reason : "")) {
+                        open_dialog(state, ControlsDialog::start);
+                    }
+                } else if (i == 1) {
+                    if (lifecycle_icon_button("Stop core", LifecycleIcon::pause, w, layout.frame_height, stop_disabled)) {
+                        open_dialog(state, ControlsDialog::stop);
+                    }
+                } else if (lifecycle_icon_button("Restart core", LifecycleIcon::restart, w, layout.frame_height,
+                                                 stop_disabled)) {
+                    open_dialog(state, ControlsDialog::restart);
+                }
+            });
+        });
         if (!layout.startup_error.empty()) {
             wrapped(layout.startup_error, Color::error);
         }
-        ImGui::Spacing();
     }
+    const auto panel_reason = panel_process_unavailable(session);
+    const bool panel_disabled = disabled || !panel_reason.empty();
+    lifecycle_group("Panel", width, layout.frame_height, false, [&](float inner) {
+        lifecycle_row(inner, [&](int i, float w) {
+            if (i == 0) {
+                lifecycle_icon_button("Start panel", LifecycleIcon::play, w, layout.frame_height, true,
+                    session.ready() ? "Wave is already running." : panel_start_external);
+            } else if (i == 1) {
+                if (lifecycle_icon_button("Stop panel", LifecycleIcon::pause, w, layout.frame_height,
+                                          panel_disabled, panel_reason)) {
+                    open_dialog(state, ControlsDialog::stop_panel);
+                }
+            } else if (lifecycle_icon_button("Restart panel", LifecycleIcon::restart, w, layout.frame_height,
+                                             panel_disabled, panel_reason)) {
+                open_dialog(state, ControlsDialog::restart_panel);
+            }
+        });
+    });
     draw_core_versions(state, session, core, layout, disabled);
     if (layout.has_core) {
         ImGui::Spacing();
@@ -1013,7 +1207,7 @@ void render_panel_control_dialog(PanelControlsState& state, PreviewSession& sess
                 update_config_nodes(nodes, session);
                 if (const auto* config = find_config(core, id);
                     nodes.dirty && !nodes.has_persistent_draft() && config) {
-                    state.start.drafts.emplace(id, string_field(*config, "name"));
+                    state.start.drafts.emplace(id, config_display_name(*config));
                 }
             }
             if (state.start.drafts.empty()) {
@@ -1038,6 +1232,8 @@ void render_panel_control_dialog(PanelControlsState& state, PreviewSession& sess
         break;
     case ControlsDialog::stop:
     case ControlsDialog::restart:
+    case ControlsDialog::stop_panel:
+    case ControlsDialog::restart_panel:
     case ControlsDialog::update:
     case ControlsDialog::remove:
         render_confirmation(state, session, core);
@@ -1131,6 +1327,13 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
             description += stop_before_update;
             description += ' ';
         }
+        description += "Core. Start core. Stop core. Restart core. ";
+        description += std::format("Panel. Wave panel {}. Start panel. Stop panel. Restart panel. ",
+                                   panel_process_state(session));
+        if (!session.ready()) {
+            description += panel_start_external;
+            description += ' ';
+        }
         const auto notice = controls_notice(core, session);
         if (!notice.empty()) {
             description += notice + ' ';
@@ -1161,6 +1364,14 @@ std::string describe_panel_controls(const PanelControlsState& state, const Previ
         break;
     case ControlsDialog::restart:
         description += "Confirm restart. ";
+        break;
+    case ControlsDialog::stop_panel:
+        description += "Confirm stop panel. All panel connections and WaterWall will stop. ";
+        description += panel_start_external;
+        description += ' ';
+        break;
+    case ControlsDialog::restart_panel:
+        description += "Confirm restart panel. All panel connections will close and WaterWall traffic will be interrupted. ";
         break;
     case ControlsDialog::update:
         description +=

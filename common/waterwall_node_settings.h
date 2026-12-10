@@ -52,6 +52,10 @@ struct Field {
     bool allow_random_port = false;
     bool string_alias_fallback = false;
     const nlohmann::json* default_value = nullptr;
+    // Compatibility metadata affects guided presentation, not saved JSON validation.
+    bool legacy = false;
+    std::span<const char* const> legacy_choices{};
+    std::span<const char* const> legacy_aliases{};
 };
 
 inline const char* field_key(const nlohmann::json& object, const Field& field)

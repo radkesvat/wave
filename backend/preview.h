@@ -47,10 +47,13 @@ struct UserStatsListeners {
     std::function<bool(int port)> serving;
 };
 
+enum class PanelProcessAction { none, stop, restart };
+
 struct PreviewRoutes {
     std::function<void(httplib::Server&, const std::string&)> configure;
     std::function<void(std::string)> finish_listener_restart;
     std::function<void()> request_shutdown;
+    std::function<PanelProcessAction()> take_process_action;
     UserStatsRoutes user_stats;
 };
 

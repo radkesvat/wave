@@ -84,7 +84,6 @@ struct ConfigNodesState {
     std::uint64_t run_revision = 0;
     std::string apply_stage;
     std::string startup_error;
-    std::string applied_feedback;
     std::string draft_error;
     nlohmann::json preflight;
     ConfigGraphChanges changes;

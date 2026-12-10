@@ -48,11 +48,38 @@ async function tlsApplyRow(page, afterFields) {
     return Math.floor((row[0] + row[1]) / 2);
 }
 
-async function lifecycleButton(page, action) {
+async function lifecycleButton(page, action, group = 'core') {
+    await page.mouse.move(8, 8);
+    await settleCanvas(page);
     const [title] = await verticalRuns(page, 510, 250, 650, [43, 39, 48], 14);
     assert.ok(title, 'Expected the Panel Controls title.');
-    const x = action === 'stop' ? 675 : 510;
-    await click(page, x, title[1] + (action === 'restart' ? 84 : 47));
+    const bands = await horizontalRuns(page, title[1] - 2, 400, 800, [43, 39, 48], 70);
+    const band = bands.find(([left, right]) => left <= 510 && right > 510);
+    assert.ok(band, 'Expected the full Panel Controls title band.');
+    const [left, right] = band;
+    const scanX = left + 22;
+    const scan = async (top, bottom) => [
+        ...await verticalRuns(page, scanX, top, bottom, buttonFace, 22),
+        ...await verticalRuns(page, scanX, top, bottom, disabledButtonFace, 22),
+    ].sort((a, b) => a[0] - b[0]);
+    const [coreRow] = await scan(title[1] + 8, title[1] + 93);
+    assert.ok(coreRow, 'Expected the core lifecycle button row.');
+    const row = group === 'panel' ? (await scan(coreRow[1] + 12, coreRow[1] + 92))[0] : coreRow;
+    assert.ok(row, 'Expected the selected lifecycle button row.');
+    // Scan below the icons to measure the button faces, including disabled buttons.
+    const faces = [
+        ...await horizontalRuns(page, row[1] - 4, left, right, buttonFace, 15),
+        ...await horizontalRuns(page, row[1] - 4, left, right, disabledButtonFace, 15),
+    ].sort((a, b) => a[0] - b[0]);
+    assert.equal(faces.length, action === 'install' ? 1 : 3, 'Expected one lifecycle row.');
+    if (action !== 'install') {
+        const [play, pause, restart] = faces.map(([start, end]) => end - start);
+        assert.ok(Math.abs(play - pause - restart) <= 5, 'Play occupies half of the row.');
+        assert.ok(Math.abs(pause - restart) <= 2, 'Pause and Restart share the remaining width.');
+    }
+    const col = action === 'stop' ? 1 : action === 'restart' ? 2 : 0;
+    const [start, end] = faces[col];
+    await click(page, (start + end) / 2, (row[0] + row[1]) / 2);
 }
 
 async function watchEmbeddedAudio(page) {
@@ -96,7 +123,7 @@ async function versionControls(page) {
     await settleCanvas(page);
     const [title] = await verticalRuns(page, 510, 250, 650, [43, 39, 48], 14);
     assert.ok(title, 'Expected the Panel Controls title.');
-    const [picker] = await verticalRuns(page, 590, title[1], title[1] + 230, [13, 11, 14], 20);
+    const [picker] = await verticalRuns(page, 590, title[1], title[1] + 280, [13, 11, 14], 20);
     assert.ok(picker, 'Expected a target core version picker.');
     const [check] = await verticalRuns(page, 490, picker[1], picker[1] + 45, buttonFace, 20);
     assert.ok(check, 'Expected the Check for updates button in Panel Controls.');
@@ -1160,8 +1187,8 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
     const responseWidth = 420;
     const pickerWidth = 737;
     const choices = /Did you donate to the project in the past 30 days\? No donation\. 1 USD\. 3 USD\. 5 USD\. 10 USD\. 15 USD\. 30 USD\. 50\+ USD\./;
-    const inlineChoices = page.getByRole('img', { name: choices });
-    const picker = page.getByRole('img', { name: /Change answer.*Cancel\./ });
+    const visibleChoices = page.getByRole('img', { name: choices });
+    const picker = page.getByRole('img', { name: /(?:Report donation|Change answer).*Cancel\./ });
     const reminder = page.getByRole('img', { name: /The sidebar badge will remind you in 30 days\./ });
     const modal = page.getByRole('img', { name: /Donation response/ });
     const nextReminder = page.getByRole('img', { name: /Next reminder/ });
@@ -1181,7 +1208,7 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
     };
     const expectSummary = async (label, date) => {
         await status(page, `Saved answer is ${label}.${date ? ` Next reminder ${date} (UTC).` : ''} Change answer.`);
-        assert.equal(await inlineChoices.count(), 0, 'A current answer hides the inline options.');
+        assert.equal(await visibleChoices.count(), 0, 'Choices are hidden outside the dialog.');
         assert.equal(await nextReminder.count(), date ? 1 : 0);
     };
     const choiceGrid = async ({ left, right, top, bottom }) => {
@@ -1195,9 +1222,14 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         assert.equal(cells.length, 8, 'All eight donation buttons are visible.');
         return { cells, rows };
     };
-    const openChangeAnswer = async (activate, left, scanTop) => {
+    const answerButton = async (left, scanTop) => {
         const [button] = await verticalRuns(page, left, scanTop, 580, buttonFace, 26);
-        assert.ok(button, 'Change answer is available below the summary.');
+        assert.ok(button, 'Expected a donation report or change-answer button.');
+        assert.ok(button[1] - button[0] < 48, 'Only the compact launcher appears on the page.');
+        return button;
+    };
+    const openChangeAnswer = async (activate, left, scanTop) => {
+        const button = await answerButton(left, scanTop);
         await activate(left, Math.floor((button[0] + button[1]) / 2));
         await picker.waitFor({ timeout });
         await status(page, choices);
@@ -1286,16 +1318,26 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         await waitForServerStatus(page);
         await expectBadge('no donation');
         await openView(page, 'About');
-        await status(page, choices);
+        await status(page, /Donations\. Report donation\. Donate link\./);
+        assert.equal(await visibleChoices.count(), 0, 'A fresh installation has no inline choices.');
+        assert.equal(await picker.count(), 0, 'About does not open a donation dialog automatically.');
         assert.equal(preview.actions.length, 0, 'Opening About leaves the question unanswered.');
         assert.deepEqual(await audioPlays(), [], 'Opening About is silent.');
 
         const contentLeft = 188;
-        const inline = await choiceGrid({ left: contentLeft, right: 1255, top: 113, bottom: 415 });
-        const lastRow = inline.rows.at(-1)[1];
-        await activateDonateLink(contentLeft, lastRow, lastRow + 30);
+        const firstButton = await answerButton(contentLeft + 5, 113);
+        await activateDonateLink(contentLeft, firstButton[1], firstButton[1] + 30);
         assert.deepEqual(await audioPlays(), [], 'Opening the donate link is silent.');
-        await respond({ key: '10', label: '10 USD', position: inline.cells[4], cat: 'cat_05',
+        await openChangeAnswer(clickAt, contentLeft + 5, 113);
+        const firstPicker = await modalChoices();
+        await confirmDialog(page, clickAt, pickerWidth, 30);
+        await picker.waitFor({ state: 'hidden', timeout });
+        await status(page, /Donations\. Report donation\. Donate link\./);
+        assert.equal(await visibleChoices.count(), 0);
+        assert.equal(preview.actions.length, 0, 'Cancelling the first report keeps it unanswered.');
+        assert.deepEqual(await audioPlays(), [], 'Opening and cancelling the first report is silent.');
+        await openChangeAnswer(clickAt, contentLeft + 5, 113);
+        await respond({ key: '10', label: '10 USD', position: firstPicker.cells[4], cat: 'cat_05',
             answeredAt: '2026-12-31T23:30:00Z', remindAt: '2027-01-30T23:30:00Z', date: '27/01/30' });
         await openChangeAnswer(clickAt, contentLeft + 5, 113);
         const desktopPicker = await modalChoices();
@@ -1333,9 +1375,16 @@ test('saves donation choices by mouse and touch and shows the 30-day reminder', 
         data.settings.donation.reminder_due = true;
         await preview.broadcast();
         await expectBadge('donation?');
-        await status(page, choices);
-        await status(page, 'Last answer was 50+ USD.');
+        await status(page, /Last answer was 50\+ USD\. Change answer\./);
+        assert.equal(await visibleChoices.count(), 0, 'A due reminder does not expose inline choices.');
+        assert.equal(await picker.count(), 0, 'A reminder does not open a dialog automatically.');
         assert.equal(await nextReminder.count(), 0);
+        await openChangeAnswer(tapAt, 19, 235 + donationSlotHeight);
+        await modalChoices(true);
+        await confirmDialog(page, tapAt, pickerWidth, 30);
+        await picker.waitFor({ state: 'hidden', timeout });
+        await status(page, /Last answer was 50\+ USD\. Change answer\./);
+        assert.equal(await visibleChoices.count(), 0, 'Cancelling the reminder keeps the choices hidden.');
         assert.equal(preview.actions.length, 4, 'The reminder does not submit an answer.');
         assert.equal((await audioPlays()).length, 1, 'Only the touch selection of a cat plays after the second reload.');
         assert.deepEqual(audioRequests, [], 'The browser plays embedded audio without requesting media.');
@@ -1650,6 +1699,58 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
     }
 });
 
+test('shows independent compact Core and Panel lifecycle controls', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const data = fixture('running');
+    const panel = data.server.panel;
+    const preview = await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await openView(page, 'Server Status');
+        await status(page, /Core\. Start core\. Stop core\. Restart core\. Panel\. Wave panel running\. Start panel\. Stop panel\. Restart panel\./);
+        await lifecycleButton(page, 'start', 'panel');
+        assert.equal(preview.actions.length, 0, 'Start panel is disabled while already running.');
+        await lifecycleButton(page, 'stop', 'panel');
+        await status(page, /Confirm stop panel\./);
+        assert.equal(preview.actions.length, 0, 'Stopping requires confirmation.');
+        await click(page, 670, (await dialogFrame(page)).bottom - 25);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        assert.equal(preview.actions.length, 0);
+        await lifecycleButton(page, 'restart', 'panel');
+        await status(page, /Confirm restart panel\./);
+        await confirmDialog(page, (x, y) => click(page, x, y));
+        const restart = await preview.action(0);
+        assertRequest(restart.request, { action: 'restart_panel' });
+        panel.state = 'restarting';
+        restart.reply({ feedback: 'Restarting Wave.', feedback_in_logs_only: true, level: 'info' });
+        await status(page, /Wave panel restarting/);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        await lifecycleButton(page, 'stop', 'panel');
+        assert.equal(preview.actions.length, 1, 'No competing lifecycle operation is allowed.');
+        panel.state = 'running';
+        panel.lifecycle_blocked = 'Wait for the current core or panel operation to finish.';
+        await preview.broadcast();
+        await status(page, /Wave panel running/);
+        await lifecycleButton(page, 'restart', 'panel');
+        assert.equal(preview.actions.length, 1, 'An unfinished core operation blocks a panel restart.');
+        delete panel.lifecycle_blocked;
+        await preview.broadcast();
+        await lifecycleButton(page, 'stop', 'panel');
+        await status(page, /Confirm stop panel\./);
+        await confirmDialog(page, (x, y) => click(page, x, y));
+        const stop = await preview.action(1);
+        assertRequest(stop.request, { action: 'stop_panel' });
+        panel.state = 'stopping';
+        stop.reply({ feedback: 'Stopping Wave.', feedback_in_logs_only: true, level: 'info' });
+        await status(page, /Wave panel stopping/);
+        await preview.disconnect();
+        await status(page, /Wave panel unavailable\..*A stopped panel must be started using the Wave terminal manager/);
+        assert.equal(preview.actions.length, 2);
+    } finally {
+        await page.close();
+    }
+});
+
 test('installs, retries, starts, restarts, and stops WaterWall from Server Status', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop });
     const data = fixture('missing');
@@ -1864,6 +1965,65 @@ test('plays embedded cues for WaterWall startup outcomes', async () => {
         assert.deepEqual((await plays()).slice(cancelled.playIndex),
             [{ clip: music, state: 'running' }],
             'Cancellation and an external startup play no additional cues.');
+        const restart = async () => {
+            const actionIndex = preview.actions.length;
+            const playIndex = (await plays()).length;
+            await lifecycleButton(page, 'restart');
+            await status(page, /Confirm restart\./);
+            assert.equal((await plays()).length, playIndex, 'Opening confirmation is silent.');
+            await confirmDialog(page, (x, y) => click(page, x, y));
+            const action = await preview.action(actionIndex);
+            assertRequest(action.request, { action: 'restart_core' });
+            await waitForPlays(playIndex + 1);
+            assert.deepEqual((await plays()).slice(playIndex), [{ clip: music, state: 'running' }]);
+            return { action, playIndex };
+        };
+
+        // Cancelling the confirmation never plays the restart cue.
+        const beforeCancel = (await plays()).length;
+        await lifecycleButton(page, 'restart');
+        await status(page, /Confirm restart\./);
+        await click(page, 670, (await dialogFrame(page)).bottom - 25);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+        assert.equal((await plays()).length, beforeCancel);
+
+        const restarted = await restart();
+        core.state = 'stopping';
+        restarted.action.reply({ result: { run_revision: 5 } });
+        await status(page, /WaterWall core stopping/);
+        await settleCanvas(page);
+        assert.equal((await plays()).length, restarted.playIndex + 1,
+            'The old process success does not confirm the replacement.');
+        core.run_revision = 5;
+        await setCore('starting', 'pending');
+        await setCore('running', 'pending');
+        await settleCanvas(page);
+        assert.equal((await plays()).length, restarted.playIndex + 1);
+        await setCore('running', 'succeeded');
+        await expectOutcome(restarted.playIndex, success);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+
+        const failedRestart = await restart();
+        core.state = 'stopping';
+        failedRestart.action.reply({ result: { run_revision: 6 } });
+        await status(page, /WaterWall core stopping/);
+        core.restart_failed_run_revision = 6;
+        core.error = 'Could not restart WaterWall. Configuration file is missing.';
+        await setCore('stopped', 'succeeded');
+        await expectOutcome(failedRestart.playIndex, failure);
+        await page.waitForFunction(() => !document.getElementById('panel-controls').inert);
+
+        delete core.error;
+        core.run_revision = 6;
+        await setCore('running', 'succeeded');
+        const crashedRestart = await restart();
+        core.state = 'stopping';
+        crashedRestart.action.reply({ result: { run_revision: 7 } });
+        await status(page, /WaterWall core stopping/);
+        core.run_revision = 7;
+        await setCore('starting', 'pending');
+        await setCore('stopped', 'failed');
+        await expectOutcome(crashedRestart.playIndex, failure);
         assert.deepEqual(audioRequests, [], 'The browser plays all three embedded cues without requesting media.');
     } finally {
         await page.close();

@@ -355,7 +355,7 @@ const view::Json* draft_recovery_config(const PreviewSession& session)
 
 std::string draft_recovery_message(const view::Json& config)
 {
-    return std::format("Configuration recovery available for {}.", view::string_field(config, "name"));
+    return std::format("Configuration recovery available for {}.", view::config_display_name(config));
 }
 
 void sync_configs(PanelState& state, PreviewSession& session)
@@ -367,7 +367,8 @@ void sync_configs(PanelState& state, PreviewSession& session)
         if (key.is_number_integer() && !name.empty()) {
             const auto id = key.get<std::uint64_t>();
             if (id > 0 && id <= std::numeric_limits<int>::max()) {
-                items.push_back({static_cast<int>(id), std::string(name)});
+                items.push_back({static_cast<int>(id), std::string(view::config_display_name(config)),
+                                 std::string(view::string_field(config, "storage_id", name))});
             }
         }
     }
@@ -390,7 +391,7 @@ void sync_configs(PanelState& state, PreviewSession& session)
         const auto previous = std::ranges::find(state.config_items, state.config_id, &PanelConfigItem::id);
         const auto selected = previous == state.config_items.end()
                                   ? items.end()
-                                  : std::ranges::find(items, previous->name, &PanelConfigItem::name);
+                                  : std::ranges::find(items, previous->storage_name, &PanelConfigItem::storage_name);
         if (selected == items.end()) {
             state.page = PanelPage::server;
             state.config_id = 0;
@@ -1072,7 +1073,8 @@ std::string describe_workspace_page(const PanelState& state, const PreviewSessio
         const auto workspace = state.workspaces.find(state.config_id);
         if (item != state.config_items.end() && workspace != state.workspaces.end()) {
             description =
-                std::format("Wave Config {}. {}", item->name, describe_config_workspace(workspace->second, session));
+                std::format("Wave Config {}. {}", config_workspace_name(workspace->second, item->name),
+                            describe_config_workspace(workspace->second, session));
             if (config_action_pending(state.panel_controls, state.config_id)) {
                 description += std::string(" ") + busy_description;
             }

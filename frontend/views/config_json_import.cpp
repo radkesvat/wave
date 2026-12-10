@@ -183,7 +183,6 @@ ConfigJsonImport parse_config_json_import(std::string_view text)
 
     const auto& spec = schematic_field(schematic_field(waterwall_schematic(), "config"), "import");
     const auto variables_key = schematic_text(schematic_field(spec, "variables_key"));
-    const auto commit_key = schematic_text(schematic_field(spec, "commit_key"));
     bool removed_comments = false;
     std::string uncommented;
     if (schematic_field(spec, "line_comments") == true) {
@@ -221,8 +220,7 @@ ConfigJsonImport parse_config_json_import(std::string_view text)
     result.needs_confirmation = removed_comments;
     if (document.is_object()) {
         const bool removed_variables = !variables_key.empty() && document.erase(variables_key) != 0;
-        const bool removed_commits = !commit_key.empty() && document.erase(commit_key) != 0;
-        result.needs_confirmation |= removed_variables || removed_commits;
+        result.needs_confirmation |= removed_variables;
     }
     result.document = std::move(document);
     return result;

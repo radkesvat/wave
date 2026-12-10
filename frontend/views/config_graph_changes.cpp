@@ -267,6 +267,9 @@ ConfigGraphChanges describe_graph_changes(const nlohmann::json& running, const n
     changed_members(running, draft, [&](std::string_view key) {
         if (key == "panel-settings") {
             changes.layout.emplace_back("Configuration canvas options changed.");
+        } else if (key == "name") {
+            changes.runtime.push_back(std::format("Configuration name changed from “{}” to “{}”.",
+                                                  string_field(running, "name"), string_field(draft, "name")));
         } else if (key != "nodes") {
             changes.runtime.push_back(std::format("Configuration setting “{}” changed.", key));
         }

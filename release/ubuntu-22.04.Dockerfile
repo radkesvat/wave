@@ -40,7 +40,7 @@ RUN if [ -s /tmp/wave-apt-mirrors.txt ]; then \
     fi \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        acl curl dbus gcc libc6-dev libssl3 libstdc++6 python3 sudo systemd zip \
+        acl curl dbus gcc libc6-dev libssl3 libstdc++6 python3 sudo systemd unzip zip \
     && rm -rf /var/lib/apt/lists/* /etc/apt/apt-mirrors.txt /tmp/wave-apt-mirrors.txt \
     && useradd --create-home --shell /bin/bash wave-smoke \
     && printf 'wave-smoke ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/wave-smoke \

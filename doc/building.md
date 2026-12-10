@@ -314,7 +314,9 @@ Select **Donate** in this section or in the **No donation** response to open the
 project's support page. Each donation answer schedules a reminder
 for 30 days after you save it. The saved choice shows the next reminder date in
 `YY/MM/DD` (UTC). **No donation** clears the reminder. **Change answer** opens
-the choices in a dialog. When a reminder is due, the choices return to the page.
+the choices in a dialog. Before the first answer, **Report donation** opens
+the same dialog. The choices never appear inline, even when a reminder is due;
+the user opens the dialog voluntarily. Cancelling leaves the answer unchanged.
 
 Wave stores the answer and timestamp as plain JSON in `wave-db.json` under `donation`.
 Set `answer` to `no`, `1`, `3`, `5`, `10`, `15`, `30`, or `50_plus` as a string.
@@ -559,9 +561,11 @@ Wave uses the following directories beside `wave-backend`.
   schematic for the current Linux architecture. Automatic installation
   requires `curl` and `unzip` on `PATH` and access to GitHub.
 - `configs/` starts empty. The **Create config** menu item creates
-  `configs/<name>/config.json` with a WaterWall configuration skeleton.
-  Select its name in the sidebar to add nodes. Wave stores config names
-  and enabled flags in `wave-db.json` under `core_configs`.
+  `configs/cfg-<32 random hexadecimal digits>/config.json` with a WaterWall
+  configuration skeleton. The editable JSON `name` is the sidebar label, not a
+  filename. Wave stores stable numeric IDs, immutable directory identifiers
+  (in the registry's `name` field), and enabled flags under `core_configs`
+  in `wave-db.json`.
 
 On startup, Wave creates the runtime release directories as needed. Existing
 version-folder schematics take priority. For missing schematics, Wave tries
@@ -604,8 +608,13 @@ defaults and the out-of-order receive buffer limit under **Settings → Core**.
 [WaterWall 1.6.1 upgrade notes](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.1)
 [WaterWall 1.6.2 release](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.2)
 
-In Panel Controls, **Start core** shares a row with **Stop core**, and **Backup**
-shares a row with **Restore**. The left button in each pair gets twice the width.
+Panel Controls contains separate **Core** and **Panel** groups with titles
+embedded in their borders and a compact row of play (start), pause (stop), and
+restart icons. Play occupies half of the available button width, and Pause and
+Restart each occupy a quarter. Button availability reflects the process state; WaterWall status
+is shown in the page header instead of repeated inside the groups.
+Hover or focus an icon for its action label. The pause icon stops the
+process rather than suspending it. **Backup** and **Restore** still share a row.
 The desktop grid uses shorter rows, and the stacked layout gives touch controls
 more height. **Start core** is available after installation while WaterWall is
 stopped. If this browser tab has unsaved node edits, Wave names the affected
@@ -613,10 +622,12 @@ configs and offers **Start core**, **Save and start core**, and **Cancel**.
 **Start core** uses the last saved enabled configs and keeps the unsaved edits
 in the current browser tab. **Save and start core** waits for those edits to
 save successfully. Persistent running-config drafts have their own apply flow.
-When the browser submits **Start core**, it plays Unreal Engine's original
-compile start cue. The tab plays the success cue once Wave confirms WaterWall
-has stayed up for 1.5 seconds, or the failure cue if Wave rejects the launch
-or the process exits before confirmation. Stopping WaterWall during startup
+When the browser submits **Start core** or confirms **Restart core**, it plays
+Unreal Engine's original compile start cue. For a restart, the old process
+stopping does not count as a startup outcome. The tab plays the success cue
+once Wave confirms the new WaterWall process has stayed up for 1.5 seconds,
+or the failure cue if Wave rejects the launch or the process exits before
+confirmation. Stopping WaterWall during startup
 cancels the result cue. The three Epic Games Hot Reload cues are embedded in
  the WebAssembly build. `CompileStart_Cue`,
 `CompileSuccess_Cue`, and `CompileFailed_Cue` originate in
@@ -628,6 +639,20 @@ settings and enabled configs. If the executable is removed while WaterWall is
 running, stop it to reinstall.
 Packaged systemd installations launch WaterWall as root, which can bind
 privileged ports.
+
+**Stop panel** gracefully stops Wave and its WaterWall process, disconnecting all
+browsers. **Restart panel** performs the same graceful shutdown and re-executes
+the running Wave executable with its original arguments, reloading the saved
+panel settings. Both actions require confirmation and are unavailable during
+a conflicting core or panel operation or unresolved draft recovery. Save edits
+before continuing. WaterWall is resumed on the next Wave startup according to
+the saved startup-resume preference and launch record.
+
+A fully stopped Wave cannot receive a request from its web UI, so the Panel
+start icon is disabled while connected and cannot start a disconnected server.
+Use the terminal manager (for example, 'wave start') or the original backend
+launch command to start it again. After restarting, reconnect in the browser;
+an automatically assigned panel port may have changed.
 
 **Resume WaterWall when Wave starts** under **Settings → Panel → WaterWall startup**
 is on by default for new installations. When enabled, Wave automatically attempts
@@ -693,7 +718,7 @@ then save the form before starting WaterWall. Saving replaces the previous
 
 For deployments using `waterwall_config/` from an earlier build, enter the
 core settings in the form, create an entry for each config, and copy each node
-JSON into its new `configs/<name>/config.json`. Wave leaves the old directory
+JSON into its new `configs/<storage-id>/config.json`. Wave leaves the old directory
 in place.
 
 The top-bar **Menu** provides **Create config** on every workspace page.
@@ -755,7 +780,15 @@ Select **Apply and restart** when you can interrupt the named configs. Wave
 rechecks the plan, stops the shared process, and starts it with the draft in
 place of the previous graph for that config. The restart uses the same set of
 active configs and effective core settings as the previous run. Wave watches
-the new process for five seconds and reports startup errors in **Logs**.
+the new process for five seconds. Restart progress and the result appear in
+**Logs**, without adding a status banner above the graph.
+
+If the draft's configuration is no longer active (including when WaterWall
+is stopped), **Review and apply** compares Saved and Draft. **Apply draft**
+validates and publishes the draft to the saved file without starting or
+restarting WaterWall. Other active configurations keep running. A draft based
+on a changed saved file remains available but cannot overwrite that file
+without resolving the revision conflict.
 
 If the new process exits during startup, use **Return to previous
 configuration** to restore the previous graph and restart WaterWall. You can
@@ -764,6 +797,14 @@ available for correction. Recovery restores the config file and uses the
 current user databases and traffic records.
 
 #### Nodes and AuthenticationServer users
+
+Deprecated WaterWall nodes are not available in the node library or search.
+Existing legacy nodes imported through JSON remain on the graph; their settings
+open directly in **Settings JSON**, without a Fields tab. Legacy-only settings,
+aliases, and option values on current nodes are also edited in Settings JSON.
+Changing other fields preserves their original values. Use the current
+replacement nodes and settings for new configurations.
+
 
 Select a config in the sidebar and open the **Nodes** tab. Use the graph's
 **Nodes** menu to add, edit, or delete nodes from the selected schematic.
@@ -826,23 +867,35 @@ changes. Choose **Config → View saved JSON** to see
 the saved configuration in read-only **Text** mode. Select formatted JSON
 directly, or use **Copy JSON** to copy the full saved configuration.
 Wave writes coordinates and each node's custom JSON preference into its
-`panel-settings` object. WaterWall ignores that object.
+`panel-settings` object. WaterWall ignores that object. Imports receive an
+initial automatic layout for any missing coordinates, which is saved with the
+graph. For older files without coordinates, Wave records the displayed layout
+before the first graph edit. Deleting, adding, or reconnecting nodes preserves
+the positions of the other nodes, including existing explicit coordinates and
+panel metadata. Opening a configuration or its JSON without editing does not
+write layout changes.
 
 Use **Config → Edit JSON** to edit the current draft in **Text**, which also
 accepts a pasted `config.json` or JSON array of nodes. Both dialogs offer
 **Level 2**, **Level 3**, and **Level 4** in **Text** and **Tree** to fold
 containers at the chosen depth, counting the root as level 1. Press
 **Ctrl+Shift+Space** to move keyboard focus between the JSON editor and the
-dialog controls. **Apply nodes**
-replaces the draft's nodes and keeps the destination config's top-level
-settings. Review the graph, then select **Save**. For imported AuthenticationServer
+dialog controls. **Apply JSON** replaces the entire draft document when a
+configuration object is pasted, including its `name`, versions, author,
+commits, and any other top-level metadata. Omitted top-level properties are
+removed. A bare array replaces only the nodes and retains the other settings. A name-only edit enables **Save** just like a graph edit. The Nodes
+header previews the edited name, and the sidebar shows the saved name after
+saving (or applying a running-config draft). Wave retains the original registry
+ID and storage folder, so a rename does not move user databases or other files.
+Explicit WaterWall API grants that refer to the old configuration name must be
+updated separately. Review the graph, then select **Save**. For imported AuthenticationServer
 nodes, Wave keeps any existing local user database and assigns a local database
 path to each new node.
 
-Pasted configs with WaterWall variables, `//` comments, or top-level `commits`
-metadata require confirmation. **Resolve and save** replaces unquoted `$name$`
-references with their JSON values, discards the variable definitions, comments,
-and commits metadata, and saves the imported nodes as plain JSON. The graph
+Pasted configs with WaterWall variables or `//` comments require confirmation.
+**Resolve and save** replaces unquoted `$name$` references with their JSON
+values and removes the variable definitions and comments. All other top-level
+fields, including commits metadata, are preserved. The graph
 updates after the save succeeds. Paste and expansion are limited to 1 MiB each.
 
 Wave edits JSON config files up to 256 KiB. If another browser or a local
@@ -856,7 +909,7 @@ it starts.
 
 Saving an **AuthenticationServer** adds one users tab with the node's name.
 While WaterWall is stopped, Wave uses the private JSON file under
-`configs/<name>/` and validates the current file each time an operator opens the
+`configs/<storage-id>/` and validates the current file each time an operator opens the
 roster, including when another operator already has it open. **Refresh from
 disk** picks up external edits while the tab is open. Saved rosters have no timed
 reads. Committed Wave edits also update active viewers of that file. Wave sets the node's
@@ -1144,15 +1197,22 @@ The `server.core` object reports the selected WaterWall `version`, `state`,
 `available_versions` from the local cache, its highest `latest_version`, and
 whether it is newer than the selected version in `update_available`.
 While a run is active, `run_revision` identifies the launched set of graphs.
-An accepted `start_core` reply returns `result.run_revision`. Snapshots report
-`startup_status` for that run as `pending`, `succeeded`, `failed`, or `cancelled`.
+An accepted `start_core` reply returns `result.run_revision`. An accepted
+`restart_core` reply returns the expected replacement run revision. If its
+deferred launch fails before creating the new run, the snapshot reports that
+expected revision in `restart_failed_run_revision`. Snapshots report
+`startup_status` for the actual run as `pending`, `succeeded`, `failed`, or `cancelled`.
 The outcome persists until the next launch or core replacement. A core with no
 launch yet reports `idle`.
 It also reports `checking_updates` and any `update_check_error`. While Wave
 installs another version, `update_target` identifies it. A failed update reports
 `update_error`. The object also reports
 any installer or process `error`, `configs`, and the `lifecycle` and `configs`
-capability flags.
+capability flags. Config registry rows in workspace snapshots expose the saved
+JSON `name` as the visible label and a stable numeric `id`. For opaque storage
+directories (or older directories with a differing JSON name), the snapshot
+also exposes `storage_id`. The persisted registry's `name` is the immutable
+storage key; the visible name is derived from the config file.
 
 Workspace snapshots include a top-level `schematic_revision`. The first
 snapshot on a connection and the first snapshot after a switch also carry
@@ -1191,7 +1251,7 @@ connection closes, Server Status shows the last snapshot and offers to reconnect
 | `save_core_config` | Config `id`, edited `config` object, and last loaded `revision` |
 | `save_core_config_draft` | Config `id`, edited `config`, the running or saved graph's `base_revision`, and the last draft `revision` (null to create). Returns the same result as `get_core_config`. |
 | `discard_core_config_draft` | Config `id` and the current draft `revision` |
-| `preflight_core_config_draft` | Config `id` and the current draft `revision`. The result reports `affected_configs`, `checks`, and a `token` when the plan can be applied. |
+| `preflight_core_config_draft` | Config `id` and the current draft `revision`. The result reports `apply_mode` (`restart` for a live restart or `save` for an inactive config), `affected_configs`, `checks`, and a `token` when the plan can be applied. |
 | `apply_core_config_draft` | Config `id` and the preflight `token` |
 | `recover_core_config_draft` | Config `id` with recovery available |
 | `set_core_config_enabled` | Config `id` and boolean `enabled` |

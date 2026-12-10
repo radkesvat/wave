@@ -103,6 +103,21 @@ std::string ConfigWorkspaceTab::label() const
     return {};
 }
 
+std::string_view config_workspace_name(const ConfigWorkspaceState& state, std::string_view saved_name)
+{
+    // Preview the edited name on the Nodes tab, but keep the sidebar and other
+    // tabs tied to the last saved/applied configuration.
+    const auto& nodes = state.nodes;
+    if (state.selected.kind == TabKind::nodes &&
+        (nodes.dirty || (nodes.has_persistent_draft() && nodes.show_draft))) {
+        const auto name = view::string_field(nodes.draft, "name");
+        if (!name.empty()) {
+            return name;
+        }
+    }
+    return saved_name;
+}
+
 void sync_config_workspace(ConfigWorkspaceState& state, PreviewSession& session, const view::Json& config,
                            bool visible)
 {
@@ -123,7 +138,8 @@ ConfigUsersState* render_config_workspace(ConfigWorkspaceState& state, PanelCont
 {
     sync_config_workspace(state, session, config, true);
     state.nodes.viewport = {};
-    render_config_header(controls, session, config, config_id, state.nodes.dirty, narrow);
+    render_config_header(controls, session, config, config_id, state.nodes.dirty, narrow,
+                         config_workspace_name(state, view::config_display_name(config)));
     ImGui::PushID(config_id);
     if (!theme::begin_tab_bar("Config tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
         ImGui::PopID();

@@ -22,6 +22,7 @@ struct WaterWallSchematic {
     struct Node {
         std::vector<node_settings::Field> fields;
         std::vector<NodeLinkField> links;
+        bool legacy = false;
     };
 
     explicit WaterWallSchematic(nlohmann::json document) : data(std::move(document))
@@ -98,7 +99,7 @@ Kind field_kind(std::string_view name)
     return static_cast<Kind>(found - kinds.begin());
 }
 
-const Json& bundled_nodes_for_defaults(const Json& document)
+const Json& bundled_nodes_for_fields(const Json& document)
 {
     static const auto bundled = Json::parse(bundled_waterwall_schematic_json);
     static const Json empty;
@@ -160,15 +161,44 @@ std::vector<Field> fields(WaterWallSchematic& source, const Json& definitions, c
         require(std::isfinite(field.minimum) && std::isfinite(field.maximum) &&
                     field.minimum <= field.maximum,
                 "Invalid node field bounds.");
-        if (const auto choices = item.find("choices"); choices != item.end()) {
-            require(choices->is_array(), "Expected an array of field choices.");
+        const auto& reference = matching_field(reference_fields, item);
+        const auto load_choices = [&](const Json& choices) -> std::span<const char* const> {
+            require(choices.is_array(), "Expected an array of field choices.");
             auto& values = source.choice_lists.emplace_back();
-            std::ranges::transform(*choices, std::back_inserter(values), text);
-            field.choices = values;
+            std::ranges::transform(choices, std::back_inserter(values), text);
+            return values;
+        };
+        if (const auto choices = item.find("choices"); choices != item.end()) {
+            field.choices = load_choices(*choices);
+        } else if (field.kind == Kind::text && schematic_field(reference, "choices").is_array()) {
+            // Older caches of the bundled release omit these optional shortcuts.
+            field.choices = load_choices(reference.at("choices"));
         }
         require(field.kind != Kind::choice || !field.choices.empty(),
                 "A choice field must define at least one string option.");
-        const auto& reference = matching_field(reference_fields, item);
+        field.legacy = item.value("legacy", schematic_field(reference, "legacy") == true);
+        const auto legacy_options = [&](const char* key, std::span<const char* const> accepted) {
+            const bool explicit_options = item.contains(key);
+            const auto& options = schematic_field(explicit_options ? item : reference, key);
+            if (!explicit_options && options.is_null()) {
+                return std::span<const char* const>{};
+            }
+            require(options.is_array(), "Expected an array of legacy options.");
+            auto& values = source.choice_lists.emplace_back();
+            for (const auto& option : options) {
+                const auto* name = text(option);
+                const bool present = std::ranges::any_of(accepted, [&](const char* candidate) {
+                    return candidate && std::string_view(candidate) == name;
+                });
+                require(present || !explicit_options, "Legacy options must be accepted choices or aliases.");
+                if (present) {
+                    values.push_back(name);
+                }
+            }
+            return std::span<const char* const>{values};
+        };
+        field.legacy_choices = legacy_options("legacy_choices", field.choices);
+        field.legacy_aliases = legacy_options("legacy_aliases", field.aliases);
         if (const auto fallback = item.find("default"); fallback != item.end()) {
             require(valid_default(field, *fallback),
                     "Invalid default for node field " + std::string(field.key) + '.');
@@ -288,7 +318,7 @@ std::shared_ptr<const WaterWallSchematic> prepare_waterwall_schematic(Json docum
     validate_metadata(document);
     auto next = std::make_shared<WaterWallSchematic>(std::move(document));
     const auto& definitions = next->data.at("nodes");
-    const auto& reference_nodes = bundled_nodes_for_defaults(next->data);
+    const auto& reference_nodes = bundled_nodes_for_fields(next->data);
     require(definitions.is_object() && !definitions.empty(), "Expected a nonempty object of node types.");
     for (const auto& [name, definition] : definitions.items()) {
         require(!name.empty() && name.size() <= 128 && name.find('\0') == std::string::npos,
@@ -313,11 +343,15 @@ std::shared_ptr<const WaterWallSchematic> prepare_waterwall_schematic(Json docum
                 optional_text(*next_field, "label");
                 optional_text(*next_field, "hint");
             }
-            next->types.push_back(name);
-            const auto& reference = schematic_field(schematic_field(reference_nodes, name), "fields");
+            const auto& reference_node = schematic_field(reference_nodes, name);
+            const bool legacy = definition.value("legacy", schematic_field(reference_node, "legacy") == true);
+            if (!legacy) {
+                next->types.push_back(name);
+            }
+            const auto& reference = schematic_field(reference_node, "fields");
             next->nodes.emplace(name,
                                 WaterWallSchematic::Node{fields(*next, definition.at("fields"), reference),
-                                                         links(definition.at("links"), definitions)});
+                                                         links(definition.at("links"), definitions), legacy});
         } catch (const std::exception& error) {
             throw std::runtime_error(name + ": " + error.what());
         }
@@ -378,6 +412,16 @@ std::span<const std::string_view> waterwall_node_types()
 const Json& waterwall_node(std::string_view type)
 {
     return schematic_field(schematic_field(waterwall_schematic(), "nodes"), type);
+}
+
+bool waterwall_node_is_legacy(std::string_view type)
+{
+    if (active) {
+        if (const auto node = active->nodes.find(type); node != active->nodes.end()) {
+            return node->second.legacy;
+        }
+    }
+    return false;
 }
 
 std::span<const NodeLinkField> node_link_fields(std::string_view type)

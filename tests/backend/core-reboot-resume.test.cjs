@@ -74,9 +74,11 @@ async function rebootFixture(t) {
         }
         return startWave();
     }
+    const storage = new Map();
     async function createConfig(name, enabled = true, nodes = [sink]) {
         const created = coreState(await perform('create_core_config', { name }));
-        const { id } = created.configs.find(row => row.name === name);
+        const { id, storage_id } = created.configs.find(row => row.name === name);
+        storage.set(name, storage_id);
         const { result: { config, revision } } = await perform('get_core_config', { id });
         await perform('save_core_config', { id, config: { ...config, nodes }, revision });
         if (enabled) await perform('set_core_config_enabled', { id, enabled });
@@ -92,7 +94,7 @@ async function rebootFixture(t) {
         for (;;) {
             const record = await launchRecord();
             if (record && isDeepStrictEqual(record.settings, settings) &&
-                isDeepStrictEqual(record.configs.map(config => config.name), launched.configNames)) {
+                isDeepStrictEqual(record.configs.map(config => config.name), launched.configNames.map(name => storage.get(name)))) {
                 return launched;
             }
             assert.ok(Date.now() < deadline, 'Expected Wave to remember the healthy WaterWall launch.');
@@ -114,7 +116,7 @@ async function rebootFixture(t) {
         assert.deepEqual(JSON.parse(await readFile(core.processFile, 'utf8')), lastLaunch);
     }
     const getConfig = async id => (await perform('get_core_config', { id })).result;
-    const file = name => join(core.configDir, name, 'config.json');
+    const file = name => join(core.configDir, storage.get(name), 'config.json');
     return { core, initial, fixture, file, getConfig, perform, createConfig, startCore, stopCore,
         restartWave, assertKeptStopped, setResume, bootOutcome, watch, send, launchRecord, resumeRecord };
 }

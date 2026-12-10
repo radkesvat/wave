@@ -27,6 +27,21 @@ Update the relevant document when an in-scope change alters a documented
 contract. Use evidence from the code, tests, and documentation to resolve
 questions about existing behavior. Report conflicts or gaps that affect the task.
 
+### WaterWall legacy compatibility
+
+- Do not offer deprecated or obsolete WaterWall node types in the node library,
+  search, replacement picker, or other guided creation UI. Keep their schematic
+  definitions and graph metadata for compatibility with existing/imported JSON.
+- Existing legacy nodes must open in Settings JSON only; never expose their
+  structured settings or a switch that enables the Fields editor.
+- Do not expose legacy settings, deprecated aliases, or compatibility-only
+  option values in guided forms, including nested fields and shortcut buttons.
+  Keep accepted legacy JSON values intact when editing other settings; never
+  silently remove, rename, or migrate them.
+- Audit each release's source and documentation, use the canonical supported
+  settings in new forms, and mark legacy nodes and fields in the release
+  schematics. See [WaterWall schematics](doc/waterwall-schematics.md).
+
 ## 2. Repository Map And Reference Material
 
 | Path | Purpose |

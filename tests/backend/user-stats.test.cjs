@@ -434,7 +434,7 @@ test('saved stats verify cross-config database identity without changing file pe
     const otherName = 'Legacy stats profile';
     const created = await apply(socket, 'create_core_config', { name: otherName });
     const otherId = created.data.server.core.configs.find(config => config.name === otherName).id;
-    const otherConfig = join(root, 'configs', otherName, 'config.json');
+    const otherConfig = join(root, 'configs', created.data.server.core.configs.find(config => config.id === otherId).storage_id, 'config.json');
     const configure = path => writeFile(otherConfig, JSON.stringify({ name: otherName, nodes: [
         { type: 'AuthenticationServer', name: 'Legacy accounts', settings: { 'db-path': path } },
     ] }));

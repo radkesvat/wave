@@ -8,7 +8,9 @@ Ubuntu 22.04. Use that runtime baseline or a compatible system with glibc
 For older packages, see the installation guide at their release tag.
 The installer uses Bash, `curl`, Python 3.9 or later, and `flock`. Run it as
 root or as a regular user with `sudo` access. The installer registers Wave
-as a root systemd service.
+as a root systemd service. If `unzip` is missing, the installer installs it
+with the system's APT, DNF, YUM, Zypper, or Pacman package manager so Wave
+can download and unpack WaterWall. On other systems, install it manually.
 [Installation command](../README.md#install)
 
 ## Install an instance
@@ -83,7 +85,8 @@ The installer also accepts flags for automated or offline use. Download the
 release's `install.sh`, `SHA256SUMS`, and the ZIP for your architecture to the
 same directory. Use the installer attached to the release you want. Replace
 `TAG` with that release's tag. The installer verifies the ZIP before extracting
-it. Wave uses `unzip` for automatic WaterWall downloads. You can also provision
+it. For a completely offline installation, install `unzip` beforehand so the
+installer does not need to access package repositories. You can also provision
 WaterWall offline.
 [WaterWall versions and offline provisioning](building.md#panel-controls-and-versioning)
 
@@ -145,6 +148,32 @@ Wave stops the panel, saves the instance and its systemd files and command
 link in a private recovery ZIP, and replaces the old release files. The
 update carries over saved settings, configs, and the panel address. If the
 new panel fails to start, the manager restores the previous release.
+
+### Configuration storage migration (0.0.23 and older)
+
+When updating from Wave 0.0.23 or earlier (including beta releases) to a
+release newer than 0.0.23, Wave automatically migrates registered config
+folders to immutable random identifiers (`configs/cfg-<32 hex digits>/`).
+There is no additional confirmation. The migration runs after the ordinary
+update confirmation and recovery ZIP creation, while WaterWall and Wave are
+stopped. For an older installed updater, the new service launcher performs
+the same migration before starting the backend.
+
+The migration preserves config names and metadata, IDs, enabled flags, saved
+drafts, account databases, auxiliary files and permissions. It rewrites known
+path-valued JSON references to moved directories, updates matching saved draft
+and resume revisions, and leaves unregistered folders alone. It refuses to
+guess how to migrate malformed JSON or unresolved draft/restore recovery.
+Paths referenced by external scripts and previously issued signed User Stats
+links may need to be updated or regenerated.
+
+Any migration error fails the update. Read the migration error and
+`wave logs panel`, resolve the reported problem manually, and retry the update.
+The old release and its original files are restored automatically when the
+update rolls back. The recovery ZIP remains available; use `wave revert` when
+its selected recovery ZIP is the intended pre-update snapshot. Do not revert
+an unrelated earlier update. Keep the printed recovery ZIP if manual recovery
+is needed.
 
 Open the panel and check the update. To return to the previous release, run
 `wave revert` and confirm. This restores the pre-update snapshot, including

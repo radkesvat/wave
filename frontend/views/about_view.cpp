@@ -16,8 +16,10 @@ namespace {
 constexpr char question[] = "Did you donate to the project in the past 30 days?";
 constexpr char donate_label[] = "Donate";
 constexpr char donation_url[] = "https://radkesvat-support.vercel.app/#support";
+constexpr char report_donation[] = "Report donation";
 constexpr char change_answer[] = "Change answer";
-constexpr char chooser_title[] = "Change answer###About donation";
+constexpr char report_title[] = "Report donation###About donation";
+constexpr char change_title[] = "Change answer###About donation";
 constexpr char response_title[] = "Donation response###About donation";
 constexpr char project_is_free[] = "The project is free.";
 constexpr char no_problem[] = "No problem";
@@ -43,6 +45,16 @@ SavedDonation saved_donation(const PreviewSession& session)
     const auto answer = view::string_field(record, "answer");
     return {find_donation_choice(answer), view::string_field(record, "next_reminder_at"),
             view::bool_field(record, "reminder_due", true)};
+}
+
+const char* answer_button(const SavedDonation& donation)
+{
+    return donation.choice ? change_answer : report_donation;
+}
+
+const char* answer_title(const SavedDonation& donation)
+{
+    return donation.choice ? change_title : report_title;
 }
 
 std::string saved_answer(const SavedDonation& donation)
@@ -193,7 +205,8 @@ void submit_donation(AboutViewState& state, PreviewSession& session, const Donat
     state.donation_request = session.submit({{"action", "apply_donation"}, {"answer", choice.key}}, 5000);
 }
 
-void render_donation_popup(AboutViewState& state, PreviewSession& session, bool enabled)
+void render_donation_popup(AboutViewState& state, PreviewSession& session, const SavedDonation& donation,
+                           bool enabled)
 {
     if (!ImGui::IsPopupOpen(response_title)) {
         state.choosing_answer = false;
@@ -205,7 +218,7 @@ void render_donation_popup(AboutViewState& state, PreviewSession& session, bool 
         return;
     }
 
-    Dialog chooser(chooser_title, chooser_dialog_width, {{"Cancel"}});
+    Dialog chooser(answer_title(donation), chooser_dialog_width, {{"Cancel"}});
     if (!chooser) {
         return;
     }
@@ -244,24 +257,20 @@ void render_donations(AboutViewState& state, PreviewSession& session)
     const bool enabled = session.ready() && !state.donation_request;
     if (donation.show_summary()) {
         render_donation_summary(donation);
-        ImGui::BeginDisabled(!enabled);
-        if (theme::button(change_answer, {0, std::max(40.0f, ImGui::GetFrameHeight() + 6)})) {
-            state.choosing_answer = true;
-            ImGui::OpenPopup(chooser_title);
-        }
-        ImGui::EndDisabled();
-    } else {
-        if (const auto* selected = render_donation_choices(enabled, 44, 124)) {
-            submit_donation(state, session, *selected);
-            ImGui::OpenPopup(response_title);
-        }
-        if (donation.choice) {
-            view::wrapped(saved_answer(donation), theme::Color::secondary_text);
-        }
+    } else if (donation.choice) {
+        view::wrapped(saved_answer(donation), theme::Color::secondary_text);
     }
 
+    // Reporting a donation is always opt-in, including before the first answer
+    // and when a reminder is due. Only the dialog contains the answer choices.
+    ImGui::BeginDisabled(!enabled);
+    if (theme::button(answer_button(donation), {0, std::max(40.0f, ImGui::GetFrameHeight() + 6)})) {
+        state.choosing_answer = true;
+        ImGui::OpenPopup(answer_title(donation));
+    }
+    ImGui::EndDisabled();
     ImGui::TextLinkOpenURL(donate_label, donation_url);
-    render_donation_popup(state, session, enabled);
+    render_donation_popup(state, session, donation, enabled);
     ImGui::Spacing();
 }
 
@@ -310,19 +319,16 @@ std::string describe_about(const AboutViewState& state, const PreviewSession& se
         if (const auto date = next_reminder(donation.next_reminder_at); !date.empty()) {
             description += ' ' + date;
         }
-        description += std::format(" {}.", change_answer);
+    } else if (donation.choice) {
+        description += ' ' + saved_answer(donation);
     }
-    if (!donation.show_summary() || state.choosing_answer) {
+    description += std::format(" {}.", answer_button(donation));
+    if (state.choosing_answer) {
         description += std::format(" {}", question);
         for (const auto& choice : donation_choices) {
             description += std::format(" {}.", choice.label);
         }
-        if (!donation.show_summary() && donation.choice) {
-            description += ' ' + saved_answer(donation);
-        }
-        if (state.choosing_answer) {
-            description += " Cancel.";
-        }
+        description += " Cancel.";
     }
     const bool declined = state.submitted && !state.submitted->is_donation();
     if (state.submitted) {

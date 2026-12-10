@@ -314,6 +314,7 @@ test('persists draft edits, reviews and confirms the shared restart, and offers 
         try {
             const preview = await open(reopened, descriptor(saved(changed, 'edited-draft')));
             await status(reopened, /Draft version.*Draft saved/);
+            const graphTopBeforeApply = await graphCanvasTop(reopened);
             await clickDraftControl(reopened, 518);
             const plan = {
                 token: 'review-plan',
@@ -365,14 +366,42 @@ test('persists draft edits, reviews and confirms the shared restart, and offers 
             const apply = await preview.action(4);
             assertRequest(apply.request, { action: 'apply_core_config_draft', id: row.id, token: 'review-plan' });
             data.server.core.draft_apply = { id: row.id, state: 'restarting' };
-            apply.reply();
-            await status(reopened, /Restarting WaterWall and checking startup/);
+            const progress = 'Restarting WaterWall to apply the draft for ' + name + '.';
+            apply.reply({ feedback: progress, feedback_in_logs_only: true, level: 'info' });
+            await expectLoggedOnce(reopened, progress);
+            const duringRestart = await preview.action(5);
+            assertRequest(duringRestart.request, { action: 'get_core_config', id: row.id });
+            duringRestart.reply({ result: descriptor(saved(changed, 'edited-draft')) });
+            await settleCanvas(reopened);
+            assert.doesNotMatch(await reopened.locator('#canvas').getAttribute('aria-label'),
+                /Restarting WaterWall and checking startup/);
+            assert.equal(await graphCanvasTop(reopened), graphTopBeforeApply,
+                'Restart progress must not shift the graph.');
+
+            delete data.server.core.draft_apply;
+            delete row.has_draft;
+            data.server.core.run_revision = 2;
+            const success = 'WaterWall is running the applied draft for ' + name + '.';
+            data.logs.push({ source: 'panel', ts: '09:41:04', level: 'success', message: success });
+            await preview.broadcast();
+            const afterApply = await preview.action(6);
+            assertRequest(afterApply.request, { action: 'get_core_config', id: row.id });
+            afterApply.reply({ result: { config: changed, revision: 'applied-revision', editable: false, draft: null } });
+            await status(reopened, /Running version\. Running and Draft version switch\./);
+            await expectLoggedOnce(reopened, success);
+            await settleCanvas(reopened);
+            assert.doesNotMatch(await reopened.locator('#canvas').getAttribute('aria-label'),
+                /Draft applied\. WaterWall stayed running after restart/);
+            assert.equal(await graphCanvasTop(reopened), graphTopBeforeApply,
+                'A successful apply must not add vertical space above the graph.');
         } finally {
             await reopened.close();
         }
 
         data.server.core.state = 'stopped';
         for (const config of data.server.core.configs) config.active = false;
+        // Open a separate failed-draft scenario after the successful apply above.
+        row.has_draft = true;
         const startupFailure = 'WaterWall exited during draft startup.';
         data.server.core.draft_apply = { id: row.id, state: 'recovery_available', error: startupFailure };
         const recovering = await newPage();
@@ -396,12 +425,73 @@ test('persists draft edits, reviews and confirms the shared restart, and offers 
             const recover = await preview.action(1);
             assertRequest(recover.request, { action: 'recover_core_config_draft', id: row.id });
             data.server.core.draft_apply.state = 'recovering';
-            recover.reply();
-            await status(recovering, /Returning to the previous configuration\./);
+            recover.reply({ feedback: 'Starting WaterWall.', feedback_in_logs_only: true, level: 'info' });
+            await expectLoggedOnce(recovering, 'Starting WaterWall.');
+            await settleCanvas(recovering);
+            assert.doesNotMatch(await recovering.locator('#canvas').getAttribute('aria-label'),
+                /Returning to the previous configuration\./);
         } finally {
             await recovering.close();
         }
     });
+
+test('reviews and applies a pending draft after the core stops without restarting it', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const data = fixture('running');
+    const [row] = data.server.core.configs;
+    row.has_draft = true;
+    const running = { name: row.name, nodes: [{ name: 'Running sink', type: 'BlackHole' }] };
+    const changed = { ...running, nodes: [{ name: 'Edited sink', type: 'BlackHole' }] };
+    const baseline = { config: running, revision: 'running-revision', editable: false,
+        draft: { config: changed, base_revision: 'running-revision', revision: 'current-draft' } };
+    const preview = await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await page.getByRole('link', { name: row.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const initial = await preview.action(0);
+        assertRequest(initial.request, { action: 'get_core_config', id: row.id });
+        initial.reply({ result: baseline });
+        await status(page, /Draft version.*Running and Draft version switch.*Draft saved/);
+
+        data.server.core.configs.push({ id: 2, name: 'New config', active: false, enabled: false });
+        row.active = false;
+        data.server.core.state = 'stopped';
+        await preview.broadcast();
+        const refreshed = await preview.action(1);
+        assertRequest(refreshed.request, { action: 'get_core_config', id: row.id });
+        refreshed.reply({ result: { ...baseline, editable: true } });
+        await status(page, /Draft version.*Saved and Draft version switch.*Draft saved/);
+        await clickDraftControl(page, 518);
+        const preflight = await preview.action(2);
+        assertRequest(preflight.request, {
+            action: 'preflight_core_config_draft', id: row.id, revision: 'current-draft',
+        });
+        preflight.reply({ result: { apply_mode: 'save', token: 'save-only-token', affected_configs: [],
+            checks: [{ id: 'inactive', label: 'Configuration can be saved without restarting WaterWall', status: 'passed' }] } });
+        await status(page, /Applying this draft saves the configuration without starting or restarting WaterWall\. Apply draft\./);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /interrupts these configurations/);
+        await confirmDialog(page, (x, y) => click(page, x, y), 640);
+        const apply = await preview.action(3);
+        assertRequest(apply.request, { action: 'apply_core_config_draft', id: row.id, token: 'save-only-token' });
+        delete row.has_draft;
+        const feedback = 'Applied the draft for ' + row.name + ' without restarting WaterWall.';
+        apply.reply({ feedback, feedback_in_logs_only: true, level: 'success' });
+        const afterApply = await preview.action(4);
+        assertRequest(afterApply.request, { action: 'get_core_config', id: row.id });
+        afterApply.reply({ result: { config: changed, revision: 'applied', editable: true, draft: null } });
+        await page.getByRole('img', { name: /Review draft\./ }).waitFor({ state: 'hidden', timeout });
+        await expectLoggedOnce(page, feedback);
+        await page.waitForFunction(() => {
+            const description = document.getElementById('canvas').getAttribute('aria-label');
+            return /Nodes\. 1 node\./.test(description) &&
+                !/Draft available|Operation in progress/.test(description);
+        }, undefined, { timeout });
+        assert.equal(preview.actions.length, 5);
+    } finally {
+        await page.close();
+    }
+});
 
 test('switches graph versions and discards a draft only after confirmation', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
@@ -1313,15 +1403,17 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
         await saveGraphChanges(page);
         const saved = await preview.action(1);
         const nodes = [savedInlet, authNode, ...branchNodes('upstream')];
-        assertRequest(saved.request, { action: 'save_core_config', id: 7, revision: 'loaded', config: { ...config, nodes } });
+        const imported = { name: 'Different profile', author: 'Imported', 'config-version': 8 };
+        assertRequest(saved.request, { action: 'save_core_config', id: 7, revision: 'loaded', config: { ...imported, nodes } });
         const document = {
-            ...config,
+            ...imported,
             nodes: [savedInlet, {
                 ...authNode,
                 settings: { ...authNode.settings, 'db-path': 'configs/Lab graph/auth-0123456789abcdef0123456789abcdef.json' },
             }, ...branchNodes('upstream')],
         };
-        saved.reply({ feedback: 'Saved Lab graph.', feedback_in_logs_only: true,
+        Object.assign(data.server.core.configs[0], { name: document.name, storage_id: config.name });
+        saved.reply({ feedback: 'Saved Different profile.', feedback_in_logs_only: true,
             result: { config: {
                 ...document,
                 nodes: document.nodes.map(node => node.type !== 'AuthenticationServer' ? node : {
@@ -1331,7 +1423,7 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
                     } },
                 }),
             }, revision: 'saved', editable: true } });
-        await status(page, /Latest log: Saved Lab graph\./);
+        await status(page, /Wave Config Different profile\..*Latest log: Saved Different profile\./);
         await saveGraphChanges(page);
         assert.equal(preview.actions.length, 2, 'Save becomes idle again after acknowledgement.');
 
@@ -1893,6 +1985,179 @@ test('opens legacy non-object node settings in JSON and saves the repaired objec
     }
 });
 
+async function openFixtureNodeSettings(page, type, settings, schematic, view = "Fields") {
+    const data = fixture('stopped');
+    const config = { name: 'Node settings fixture', nodes: [
+        { name: 'connector', type, settings, 'panel-settings': { x: 28, y: 42 } },
+    ] };
+    data.server.core.version = schematic.version;
+    data.server.core.available_versions = [schematic.version];
+    data.server.core.configs = [{ id: 8, name: config.name, enabled: false, active: false }];
+    const preview = await mockPreview(page, data, undefined, schematic);
+    await page.goto(workspace.url);
+    await page.getByRole('link', { name: config.name, exact: true }).focus();
+    await page.keyboard.press('Enter');
+    const loaded = await preview.action(0);
+    loaded.reply({ result: { config, revision: 'connector', editable: true } });
+    await status(page, /Node settings fixture\. Nodes tab\. Nodes\. 1 node\./);
+    await page.mouse.dblclick(270, (await graphCanvasTop(page)) + 70, { delay: 40 });
+    await status(page, new RegExp('Editing type ' + type + '\\. ' + view + ' view\\.'));
+    return { preview, config };
+}
+
+async function addressShortcutButtons(page, input, nextInput) {
+    // Locate the small shortcut row between this input and the following port input.
+    const [left, right] = (await horizontalRuns(page, input[0] + 5, 310, 1160, [13, 11, 14], 100))
+        .find(([start, end]) => start <= 820 && end > 820);
+    const [row] = await verticalRuns(page, left + 6, input[1], nextInput[0], [69, 64, 79], 5);
+    assert.ok(row, 'Expected text shortcut buttons directly below the address input.');
+    const y = row[0] + 2;
+    const buttons = await horizontalRuns(page, y, left, right, [69, 64, 79], 35);
+    assert.equal(buttons.length, 2, 'Expected separate source and destination context address buttons.');
+    return buttons.map(([start, end]) => ({ x: (start + end) / 2, y: (row[0] + row[1]) / 2 }));
+}
+
+for (const version of ['1.6.0', '1.6.2']) {
+    test('inserts connector address shortcuts without restricting typed text on ' + version, async () => {
+        const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
+        const schematic = version === '1.6.0' ? structuredClone(workspace.waterwallSchematic)
+            : JSON.parse(await readFile(require('node:path').join(__dirname, '../../backend/schematics/waterwall-1.6.2.json'), 'utf8'),
+                (_key, value, context) => Number.isInteger(value) && !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)
+                    ? BigInt(context.source) : value);
+        const type = 'TcpUdpConnector';
+        if (version === '1.6.0') {
+            // Existing caches of the bundled release do not yet have text choices.
+            delete schematic.nodes[type].fields.find(field => field.key === 'address').choices;
+        }
+        try {
+            const original = { address: 'example.org', port: 443, 'imported-extra': true };
+            const { preview, config } = await openFixtureNodeSettings(page, type, original, schematic);
+            const inputs = async () => {
+                const { top, bottom } = await dialogFrame(page, 0);
+                return verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+            };
+            const choose = async index => {
+                const [address, port] = await inputs();
+                const buttons = await addressShortcutButtons(page, address, port);
+                await click(page, buttons[index].x, buttons[index].y);
+            };
+            await choose(0);
+            assert.deepEqual(await readNodeSettings(page), { ...original, address: 'src_context->address' });
+            await nodeSettingsTab(page, 'Fields');
+            await choose(1);
+            assert.deepEqual(await readNodeSettings(page), { ...original, address: 'dest_context->address' });
+            await nodeSettingsTab(page, 'Fields');
+            const [address] = await inputs();
+            await replaceText(page, 820, (address[0] + address[1]) / 2, '192.0.2.50');
+            assert.deepEqual(await readNodeSettings(page), { ...original, address: '192.0.2.50' });
+            await nodeSettingsTab(page, 'Fields');
+            await choose(1);
+            await submitNodeSettings(page);
+            await status(page, /Selected connector\. Type .*Unsaved changes\./);
+            await saveGraphChanges(page);
+            const save = await preview.action(1);
+            assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+                ...config, nodes: [{ ...config.nodes[0], settings: { ...original, address: 'dest_context->address' } }],
+            } });
+        } finally {
+            await page.close();
+        }
+    });
+}
+
+test('inserts address shortcuts inside a weighted destination without changing other fields', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    try {
+        const original = {
+            addresses: [{ address: 'example.org', port: 443, weight: 2 }],
+            'imported-extra': true,
+        };
+        const { preview, config } = await openFixtureNodeSettings(page, 'UdpConnector', original, workspace.waterwallSchematic);
+        const { top, bottom } = await dialogFrame(page, 0);
+        const inputs = () => verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+        const [weighted] = await verticalRuns(page, 820, top + 125, bottom - 50, [43, 39, 48], 24);
+        assert.ok(weighted, 'Expected Weighted destinations as the first current connector setting.');
+        await click(page, 820, (weighted[0] + weighted[1]) / 2);
+        const [address, nestedPort] = await inputs();
+        assert.ok(nestedPort, 'Expected the weighted destination address and port inputs.');
+        const buttons = await addressShortcutButtons(page, address, nestedPort);
+        await click(page, buttons[1].x, buttons[1].y);
+        const changed = { ...original, addresses: [{ ...original.addresses[0], address: 'dest_context->address' }] };
+        assert.deepEqual(await readNodeSettings(page), changed);
+        await submitNodeSettings(page);
+        await status(page, /Selected connector\. Type UdpConnector\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const save = await preview.action(1);
+        assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: changed }],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
+test('excludes a legacy node from the picker and permits only JSON settings edits', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    try {
+        // Older bundled schematics must get the same presentation policy.
+        const schematic = structuredClone(workspace.waterwallSchematic);
+        delete schematic.nodes.UdpStatelessSocket.legacy;
+        const original = { 'listen-address': '127.0.0.1', 'listen-port': 8443, verbose: false };
+        const { preview, config } = await openFixtureNodeSettings(page, 'UdpStatelessSocket', original, schematic, 'Settings JSON');
+        await status(page, /This legacy node is editable only through Settings JSON/);
+        const { top } = await dialogFrame(page, 0);
+        // The first and only tab must remain JSON; the legacy Fields tab is not available.
+        await click(page, 493, top + 97);
+        await status(page, /Editing type UdpStatelessSocket\. Settings JSON view\./);
+        assert.deepEqual(await readNodeSettings(page), original);
+        await backToNodeLibrary(page);
+        const library = await libraryFrame(page);
+        await replaceText(page, 833, library.top + 48, 'UdpStatelessSocket');
+        await status(page, /Search results\. 0 types\./);
+        await returnToNodeSettings(page);
+        await status(page, /This legacy node is editable only through Settings JSON/);
+        const changed = { ...original, 'listen-port': 9443 };
+        await replaceNodeJson(page, JSON.stringify(changed));
+        await submitNodeSettings(page);
+        await status(page, /Selected connector\. Type UdpStatelessSocket\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const save = await preview.action(1);
+        assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: changed,
+                'panel-settings': { ...config.nodes[0]['panel-settings'], 'custom-json': true } }],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
+test('hides IpOverrider legacy fields while preserving their values during guided edits', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    try {
+        const schematic = structuredClone(workspace.waterwallSchematic);
+        const fields = schematic.nodes.IpOverrider.fields;
+        for (const field of fields) delete field.legacy; // Exercise old-cache metadata fallback.
+        const original = { direction: 'up', mode: 'source-ip', ipv4: '192.0.2.10', chance: 100, only120: false };
+        const { preview, config } = await openFixtureNodeSettings(page, 'IpOverrider', original, schematic);
+        const { top, bottom } = await dialogFrame(page, 0);
+        const inputs = await verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+        assert.equal(inputs.length, 2, 'Only the current Chance and Preserve final eight IPv6 bits inputs remain; up/down are collapsed.');
+        const [chance] = inputs;
+        await replaceText(page, 820, (chance[0] + chance[1]) / 2, '75');
+        const changed = { ...original, chance: 75 };
+        assert.deepEqual(await readNodeSettings(page), changed);
+        await submitNodeSettings(page);
+        await status(page, /Selected connector\. Type IpOverrider\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const save = await preview.action(1);
+        assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: changed }],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
 test('marks defaults from an older 1.6.0 schematic and preserves imported node settings', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
     const data = fixture('stopped');
@@ -2012,6 +2277,58 @@ test('marks defaults from an older 1.6.0 schematic and preserves imported node s
     }
 });
 
+test('saves name-only and complete top-level JSON edits without changing config identity', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    const data = fixture('stopped');
+    const storage_id = 'cfg-' + 'a'.repeat(32);
+    const config = { name: 'Old name', author: 'Original', 'config-version': 1,
+        remove_me: 'obsolete', nodes: [{ name: 'sink', type: 'BlackHole', 'panel-settings': { x: 26, y: 26 } }] };
+    const row = { id: 8, name: config.name, storage_id, enabled: false, active: false };
+    data.server.core.configs = [row];
+    const preview = await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await page.getByRole('link', { name: config.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const loaded = await preview.action(0);
+        loaded.reply({ result: { config, revision: 'original', editable: true } });
+        await status(page, /Wave Config Old name\. Nodes tab\. Nodes\. 1 node\./);
+        await openConfigJsonEditor(page);
+        const renamed = { ...config, name: 'New name' };
+        await pasteConfigJson(page, JSON.stringify(renamed));
+        await status(page, /Wave Config New name\..*Unsaved changes/);
+        assert.equal(await page.getByRole('link', { name: 'Old name', exact: true }).count(), 1);
+        await saveGraphChanges(page);
+        const first = await preview.action(1);
+        assertRequest(first.request, { action: 'save_core_config', id: 8, revision: 'original', config: renamed });
+        row.name = renamed.name;
+        first.reply({ result: { config: renamed, revision: 'renamed', editable: true } });
+        await page.getByRole('link', { name: 'New name', exact: true }).waitFor({ timeout });
+        await status(page, /Wave Config New name\. Nodes tab\. Nodes\. 1 node\./);
+
+        const complete = { name: 'New name', author: 'Updated', 'config-version': 9,
+            'core-minimum-version': 2, commits: [{ message: 'Retain this' }], metadata: { arbitrary: [1, 'value'] },
+            nodes: renamed.nodes };
+        await openConfigJsonEditor(page);
+        await pasteConfigJson(page, JSON.stringify(complete));
+        await status(page, /Unsaved changes/);
+        await saveGraphChanges(page);
+        const second = await preview.action(2);
+        assertRequest(second.request, { action: 'save_core_config', id: 8, revision: 'renamed', config: complete });
+        second.reply({ result: { config: complete, revision: 'metadata', editable: true } });
+        await page.waitForFunction(() => !/Unsaved changes|Operation in progress/.test(
+            document.getElementById('canvas').getAttribute('aria-label')));
+        // A node-only import retains all top-level settings.
+        await openConfigJsonEditor(page);
+        await pasteConfigJson(page, JSON.stringify(complete.nodes));
+        await page.locator('#wave-json-editor').waitFor({ state: 'hidden', timeout });
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes/);
+        assert.equal(preview.actions.length, 3);
+    } finally {
+        await page.close();
+    }
+});
+
 test('reviews a WaterWall import with variables or comments before saving', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
     const data = fixture('stopped');
@@ -2022,7 +2339,7 @@ test('reviews a WaterWall import with variables or comments before saving', asyn
     data.server.core.configs = [{ id: 8, name: config.name, enabled: false, active: false }];
     const preview = await mockPreview(page, data);
     const activate = (x, y) => click(page, x, y);
-    const review = /Resolve and save configuration\..*replaces variables with their values and discards variable definitions, comments, and commits metadata\./;
+    const review = /Resolve and save configuration\..*replaces variables with their values and discards variable definitions and comments\./;
     try {
         await page.goto(workspace.url);
         await page.getByRole('link', { name: config.name, exact: true }).focus();
@@ -2069,22 +2386,125 @@ test('reviews a WaterWall import with variables or comments before saving', asyn
         await confirmDialog(page, activate, 500);
         const saved = await preview.action(1);
         const document = {
-            ...config,
+            name: 'Source fixture', author: 'Source metadata', commits: [{ message: 'Fixture metadata' }],
             nodes: [
-                { name: 'dummy-in', type: 'TcpListener', settings: { address: '192.0.2.10', port: 31870 }, next: 'dummy-out' },
-                { name: 'dummy-out', type: 'BlackHole', settings: { marker: 'literal // $fixture_port$' } },
+                { name: 'dummy-in', type: 'TcpListener', settings: { address: '192.0.2.10', port: 31870 },
+                    next: 'dummy-out', 'panel-settings': { x: 26, y: 26 } },
+                { name: 'dummy-out', type: 'BlackHole', settings: { marker: 'literal // $fixture_port$' },
+                    'panel-settings': { x: 231, y: 26 } },
             ],
         };
         assertRequest(saved.request, { action: 'save_core_config', id: 8, revision: 'before-import', config: document });
         await status(page, /Wave Config Import fixture\..*1 node\..*Operation in progress\./);
         await page.locator('#wave-json-editor').waitFor({ state: 'hidden', timeout });
-        saved.reply({ feedback: 'Saved Import fixture.', feedback_in_logs_only: true,
+        Object.assign(data.server.core.configs[0], { name: document.name, storage_id: config.name });
+        saved.reply({ feedback: 'Saved Source fixture.', feedback_in_logs_only: true,
             result: { config: document, revision: 'after-import', editable: true } });
-        await status(page, /Wave Config Import fixture\..*2 nodes\..*Latest log: Saved Import fixture\./);
+        await status(page, /Wave Config Source fixture\..*2 nodes\..*Latest log: Saved Source fixture\./);
     } finally {
         await page.close();
     }
 });
+
+for (const imported of [true, false]) {
+    test((imported ? 'persists imported' : 'freezes existing unpositioned') +
+        ' node positions before graph connections or deletions change', async () => {
+        const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
+        const data = fixture('stopped');
+        const nodes = [
+            { name: 'inlet', type: 'TcpListener', next: 'middle', settings: { address: '127.0.0.1', port: 8443 } },
+            { name: 'middle', type: 'LoggerTunnel', next: 'outlet' },
+            { name: 'outlet', type: 'BlackHole' },
+            { name: 'second inlet', type: 'TcpListener', next: 'second outlet', settings: { address: '127.0.0.1', port: 9443 } },
+            { name: 'second outlet', type: 'BlackHole', 'panel-settings': { x: 290, marker: 'keep' } },
+        ];
+        const positioned = nodes.map((node, i) => ({
+            ...node, 'panel-settings': {
+                x: [26, 231, 436, 26, 290][i], y: i < 3 ? 26 : 114, ...node['panel-settings'],
+            },
+        }));
+        const config = { name: 'Stable layout fixture', nodes: imported ? [] : nodes };
+        data.server.core.configs = [{ id: 8, name: config.name, enabled: false, active: false }];
+        const preview = await mockPreview(page, data);
+        const point = async (position, output = false) => {
+            const { left, top } = await graphCanvasBounds(page);
+            return { x: left + position.x + (output ? 148 : 74), y: top + position.y + 29 };
+        };
+        const activateNode = async index => {
+            const { x, y } = await point(positioned[index]['panel-settings']);
+            await click(page, x, y);
+            await status(page, new RegExp('Selected ' + nodes[index].name + '\\. Type ' + nodes[index].type));
+        };
+        let requestIndex = 1;
+        let revision = 'loaded';
+        try {
+            await page.goto(workspace.url);
+            await page.getByRole('link', { name: config.name, exact: true }).focus();
+            await page.keyboard.press('Enter');
+            const loaded = await preview.action(0);
+            loaded.reply({ result: { config, revision, editable: true } });
+            await status(page, new RegExp('Nodes tab\\. Nodes\\. ' + config.nodes.length + ' nodes\\.'));
+
+            if (imported) {
+                await openConfigJsonEditor(page);
+                await pasteConfigJson(page, JSON.stringify(nodes));
+                await status(page, /5 nodes\..*Unsaved changes/);
+                await saveGraphChanges(page);
+                const save = await preview.action(requestIndex++);
+                assertRequest(save.request, { action: 'save_core_config', id: 8, revision,
+                    config: { ...config, nodes: positioned } });
+                revision = 'imported';
+                save.reply({ result: { config: save.request.config, revision, editable: true } });
+                await page.waitForFunction(() => !/Unsaved changes|Operation in progress/.test(
+                    document.getElementById('canvas').getAttribute('aria-label')));
+            } else {
+                // Simply inspecting and applying unchanged JSON must not write an old file.
+                await openConfigJsonEditor(page);
+                await confirmDialog(page, (x, y) => click(page, x, y), 740);
+                await page.locator('#wave-json-editor').waitFor({ state: 'hidden', timeout });
+                await settleCanvas(page);
+                assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Unsaved changes/);
+                assert.equal(preview.actions.length, 1);
+            }
+
+            // Deleting the middle of the first chain would previously recalculate the
+            // columns and rows of all unpositioned nodes.
+            await activateNode(1);
+            await graphMenuItem(page, 'nodes', 2);
+            await status(page, /Delete node\./);
+            await confirmDialog(page, (x, y) => click(page, x, y), 460);
+            await status(page, /4 nodes\..*Unsaved changes/);
+            for (const index of [0, 2, 3, 4]) await activateNode(index);
+
+            const source = await point(positioned[0]['panel-settings'], true);
+            await click(page, source.x, source.y);
+            const target = await point(positioned[2]['panel-settings']);
+            await click(page, target.x, target.y);
+            await status(page, /Selected inlet\. Type TcpListener\. Next outlet\./);
+            for (const index of [0, 2, 3, 4]) await activateNode(index);
+
+            await saveGraphChanges(page);
+            const save = await preview.action(requestIndex++);
+            const finalNodes = [
+                { ...positioned[0], next: 'outlet' }, ...positioned.slice(2),
+            ];
+            const saved = { ...config, nodes: finalNodes };
+            assertRequest(save.request, { action: 'save_core_config', id: 8, revision, config: saved });
+            save.reply({ result: { config: saved, revision: 'edited', editable: true } });
+            await page.waitForFunction(() => !/Unsaved changes|Operation in progress/.test(
+                document.getElementById('canvas').getAttribute('aria-label')));
+            await graphMenuItem(page, 'config', 2);
+            const reload = await preview.action(requestIndex++);
+            assertRequest(reload.request, { action: 'get_core_config', id: 8 });
+            reload.reply({ result: { config: saved, revision: 'edited', editable: true } });
+            await page.waitForFunction(() => !document.getElementById('canvas').getAttribute('aria-label')
+                .includes('Operation in progress'));
+            for (const index of [0, 2, 3, 4]) await activateNode(index);
+        } finally {
+            await page.close();
+        }
+    });
+}
 
 test('wires a packet adapter and prevents a downstream adapter from starting a new connection', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });

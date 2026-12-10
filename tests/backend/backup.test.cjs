@@ -275,12 +275,12 @@ test('restores the ZIP version, saved core settings, config bytes and referenced
     const name = 'Office workspace';
     const created = await requestPreview(socket, 'create_core_config', { name, add_auth_nodes: true });
     assert.equal(created.ok, true, created.feedback);
-    const [{ id }] = created.data.server.core.configs;
+    const [{ id, storage_id }] = created.data.server.core.configs;
     const enabled = await requestPreview(socket, 'set_core_config_enabled', { id, enabled: true });
     assert.equal(enabled.ok, true, enabled.feedback);
     const { result: { config } } = await requestPreview(socket, 'get_core_config', { id });
     const databasePath = config.nodes.find(node => node.type === 'AuthenticationServer').settings['db-path'];
-    const configPath = join('configs', name, 'config.json');
+    const configPath = join('configs', storage_id, 'config.json');
     const sourceDirectory = dirname(source.backend);
     const configBytes = await readFile(join(sourceDirectory, configPath));
     const userBytes = Buffer.from(`{\n "users": [{"id": 9007199254740993, "password": "fixture-secret",` +
@@ -288,7 +288,7 @@ test('restores the ZIP version, saved core settings, config bytes and referenced
     const recoveryBytes = Buffer.from('{"users":[{"id":"12","password":"older-fixture-secret"}]}\n');
     await writeFile(join(sourceDirectory, databasePath), userBytes);
     await writeFile(join(sourceDirectory, `${databasePath}.backup`), recoveryBytes, { mode: 0o600 });
-    await writeFile(join(sourceDirectory, 'configs', name, 'local-note.txt'), 'Source auxiliary file');
+    await writeFile(join(sourceDirectory, 'configs', storage_id, 'local-note.txt'), 'Source auxiliary file');
 
     const download = await call(source, '/api/backup', { session: sourceSession });
     assert.equal(download.status, 200, download.ok ? undefined : (await download.json()).error);
@@ -310,19 +310,26 @@ test('restores the ZIP version, saved core settings, config bytes and referenced
 
     const destination = await authFixture(t, undefined, { encrypted: false, basePath: '/destination' });
     await seedCore(destination.backend, { executable: true });
+    const destinationDirectory = dirname(destination.backend);
+    const initialDestination = JSON.parse(await readFile(destination.database, 'utf8'));
+    await mkdir(join(destinationDirectory, 'configs', storage_id), { mode: 0o700 });
+    await writeFile(join(destinationDirectory, configPath),
+        JSON.stringify({ name, 'config-version': 1, 'core-minimum-version': 0, nodes: [] }), { mode: 0o600 });
+    await writeFile(destination.database, JSON.stringify({
+        ...initialDestination, core_configs: [{ id, name: storage_id, enabled: false }],
+    }));
     await destination.start();
     const destinationSession = await fixtureSession(destination);
     const destinationView = await openPreview(t, destination.origin, destinationSession, destination.basePath);
-    const old = await requestPreview(destinationView.socket, 'create_core_config', { name });
-    assert.equal(old.ok, true, old.feedback);
+    const destinationConfig = destinationView.initial.server.core.configs[0];
     const extraName = 'Only on destination';
     const extra = await requestPreview(destinationView.socket, 'create_core_config', { name: extraName });
     assert.equal(extra.ok, true, extra.feedback);
-    const destinationDirectory = dirname(destination.backend);
-    const extraPath = join(destinationDirectory, 'configs', extraName, 'config.json');
+    const extraStorage = extra.data.server.core.configs.find(row => row.name === extraName).storage_id;
+    const extraPath = join(destinationDirectory, 'configs', extraStorage, 'config.json');
     const extraBytes = await readFile(extraPath);
     const originalConfig = await readFile(join(destinationDirectory, configPath));
-    const localNote = join(destinationDirectory, 'configs', name, 'retained-note.txt');
+    const localNote = join(destinationDirectory, 'configs', storage_id, 'retained-note.txt');
     await writeFile(localNote, 'Destination auxiliary file');
     const otherSession = await fixtureSession(destination, { setup: false });
     const stored = await readFile(destination.database, 'utf8');
@@ -335,7 +342,6 @@ test('restores the ZIP version, saved core settings, config bytes and referenced
 
     await provisionRelease(destination);
     const stale = await readReply(await prepare(destination, destinationSession, archive), true);
-    const [destinationConfig] = old.data.server.core.configs;
     const changeEnabled = enabled => requestPreview(destinationView.socket, 'set_core_config_enabled', {
         id: destinationConfig.id, enabled,
     });
@@ -390,8 +396,8 @@ test('restores the ZIP version, saved core settings, config bytes and referenced
     assert.equal(proposal.waterwall_version, archiveVersion);
     assert.equal(proposal.current_waterwall_version, '1.6.0');
     assert.equal(proposal.panel_settings, undefined);
-    assert.deepEqual(proposal.configs.map(({ name, enabled }) => ({ name, enabled })), [{ name, enabled: true }]);
-    assert.deepEqual(proposal.replaced_configs, [name]);
+    assert.deepEqual(proposal.configs.map(({ name, display_name, enabled }) => ({ name, display_name, enabled })), [{ name: storage_id, display_name: name, enabled: true }]);
+    assert.deepEqual(proposal.replaced_configs, [storage_id]);
     assert.deepEqual(proposal.removed_configs, [extraName]);
     assert.ok(proposal.missing_dependencies.some(message => message.includes('custom-hosts.fixture')));
     assert.ok(typeof proposal.token === 'string' && proposal.token.length > 0);
@@ -422,7 +428,7 @@ test('restores the ZIP version, saved core settings, config bytes and referenced
         assert.deepEqual(await readFile(restored), expected);
         assert.equal((await stat(restored)).mode & 0o777, 0o600);
     }
-    await assert.rejects(stat(join(destinationDirectory, 'configs', name, 'local-note.txt')), { code: 'ENOENT' });
+    await assert.rejects(stat(join(destinationDirectory, 'configs', storage_id, 'local-note.txt')), { code: 'ENOENT' });
     assert.equal(await readFile(localNote, 'utf8'), 'Destination auxiliary file');
     assert.deepEqual(await readFile(extraPath), extraBytes);
 
@@ -434,7 +440,7 @@ test('restores the ZIP version, saved core settings, config bytes and referenced
     assert.equal(after['panel-base-path'], before['panel-base-path']);
     assert.equal(after.waterwall_version, archiveVersion);
     assert.deepEqual(after.core_settings, settings);
-    assert.deepEqual(after.core_configs, [{ id, name, enabled: true }]);
+    assert.deepEqual(after.core_configs, [{ id, name: storage_id, enabled: true }]);
     await destination.stop();
     await destination.start();
     const reopened = await openPreview(t, destination.origin, destinationSession, destination.basePath);
@@ -934,14 +940,14 @@ test('preserves stats options, rotates the signing key on commit, and keeps heal
     const targets = [];
     for (const [name, path] of [['Stats one', '/account/one'], ['Stats two', '/account/two']]) {
         const created = await perform('create_core_config', { name, add_auth_nodes: true });
-        const { id } = created.data.server.core.configs.find(config => config.name === name);
+        const { id, storage_id } = created.data.server.core.configs.find(config => config.name === name);
         const loaded = await perform('get_core_config', { id });
         const node = loaded.result.config.nodes.find(node => node.type === 'AuthenticationServer').name;
         await perform('create_config_user', { config_id: id, node,
             user: { id: userId, password: `synthetic password for ${name}` } });
         const pathReply = await setStatsPath(socket, id, node, path);
         assert.equal(pathReply.ok, true, pathReply.feedback);
-        targets.push({ id, node, path, file: `configs/${name}/config.json` });
+        targets.push({ id, node, path, file: `configs/${storage_id}/config.json` });
     }
     const copy = async target => (await perform('user_stats_copy_url', {
         config_id: target.id, node: target.node, user_id: userId,
@@ -1029,15 +1035,15 @@ test('preserves stats options, rotates the signing key on commit, and keeps heal
 test('migrates legacy options and grants without rewriting a saved draft', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     const name = 'Legacy stats';
-    const file = join(dirname(fixture.backend), 'configs', name, 'config.json');
-    const draftFile = join(dirname(file), '.wave-draft.json');
     const legacy = { 'base-path': '/legacy-stats', 'node-id': '2'.repeat(32) };
     await fixture.start();
     let session = await fixtureSession(fixture);
     let { socket } = await openPreview(t, fixture.origin, session);
     const created = await requestPreview(socket, 'create_core_config', { name, add_auth_nodes: true });
     assert.equal(created.ok, true, created.feedback);
-    const { id } = created.data.server.core.configs.find(config => config.name === name);
+    const { id, storage_id } = created.data.server.core.configs.find(config => config.name === name);
+    const file = join(dirname(fixture.backend), 'configs', storage_id, 'config.json');
+    const draftFile = join(dirname(file), '.wave-draft.json');
     const graph = JSON.parse(await readFile(file, 'utf8'));
     const auth = graph.nodes.find(node => node.type === 'AuthenticationServer');
     const node = auth.name;
@@ -1156,7 +1162,7 @@ test('round trips disabled drafts retained across a release switch and warns bef
     // The next sampler pass checks the release catalog again after a version change.
     await nextPreviewSnapshot(socket, frame => !frame.data.server.core.checking_updates);
 
-    const path = join(dirname(fixture.backend), 'configs', name, 'config.json');
+    const path = join(dirname(fixture.backend), 'configs', created.data.server.core.configs[0].storage_id, 'config.json');
     const before = await readFile(path);
     const download = await call(fixture, '/api/backup', { session });
     assert.equal(download.status, 200, download.ok ? undefined : (await download.json()).error);

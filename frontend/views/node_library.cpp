@@ -31,7 +31,6 @@ std::vector<NodeLibraryCategory> known_families()
              pair("TcpUdp", "TCP / UDP", "Handle both protocols at one endpoint.", "Listener", "Connector"),
              single("TunDevice", "TUN device", "Read and write IP packets on a virtual interface."),
              single("RawSocket", "Raw socket", "Read and write IP packets through a raw socket."),
-             single("UdpStatelessSocket", "Stateless UDP socket", "Share a bound UDP socket across peers."),
          }},
         {"Proxies",
          {

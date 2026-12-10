@@ -33,6 +33,7 @@ struct ConfigWorkspaceState {
     std::optional<ConfigWorkspaceTab> requested;
 };
 
+std::string_view config_workspace_name(const ConfigWorkspaceState& state, std::string_view saved_name);
 void sync_config_workspace(ConfigWorkspaceState& state, PreviewSession& session,
                            const nlohmann::json& config, bool visible);
 ConfigUsersState* render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& controls,

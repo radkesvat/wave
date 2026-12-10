@@ -59,7 +59,7 @@
       "line_comments": true,
       "variables_key": "variables",
       "commit_key": "commits",
-      "confirm_notice": "Wave replaces variables with their values and discards variable definitions, comments, and commits metadata. Saving replaces this config’s nodes."
+      "confirm_notice": "Wave replaces variables with their values and discards variable definitions and comments. Other configuration fields are preserved."
     },
     "live_users": {
       "api_node": "APIServer",
@@ -1909,6 +1909,7 @@
           "required": true
         },
         {
+          "choices": ["dest_context->address"],
           "hint": "IPv4, hostname or dest_context->address.",
           "key": "target-address",
           "kind": "text",
@@ -3387,7 +3388,8 @@
           "label": "Header data",
           "maximum": 65535.0,
           "minimum": 0.0,
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->src_ctx->port", "line->src_ctx->protocol", "line->dest_ctx->protocol"]
         },
         {
           "hint": "32 hexadecimal digits. Available when data is line-mark.",
@@ -3430,7 +3432,8 @@
           "label": "Override",
           "maximum": 65535.0,
           "minimum": 0.0,
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->port", "line->dest_ctx->protocol"]
         }
       ],
       "links": [],
@@ -3548,17 +3551,19 @@
         {
           "case_insensitive": true,
           "choices": ["single", "split", "classic", "legacy", "half-duplex", "dual", "dual-connection"],
-          "hint": "Defaults to single unless the legacy http1-split setting is true.",
+          "hint": "Choose single or split transport. Single is the default when no transport override is supplied.",
           "key": "http1-mode",
           "kind": "choice",
-          "label": "HTTP/1.1 transport"
+          "label": "HTTP/1.1 transport",
+          "legacy_choices": ["classic", "legacy", "half-duplex", "dual", "dual-connection"]
         },
         {
           "default": false,
           "hint": "Used when HTTP/1.1 transport is omitted.",
           "key": "http1-split",
           "kind": "boolean",
-          "label": "Enable split transport (legacy)"
+          "label": "Enable split transport (legacy)",
+          "legacy": true
         },
         {
           "children": [
@@ -3850,6 +3855,7 @@
           "label": "HTTP proxy mode"
         },
         {
+          "choices": ["dest_context->address"],
           "hint": "IP, hostname, or dest_context->address. 1–255 bytes.",
           "key": "target-address",
           "kind": "text",
@@ -4361,17 +4367,19 @@
         {
           "case_insensitive": true,
           "choices": ["single", "split", "classic", "legacy", "half-duplex", "dual", "dual-connection"],
-          "hint": "Defaults to single unless the legacy http1-split setting is true.",
+          "hint": "Choose single or split transport. Single is the default when no transport override is supplied.",
           "key": "http1-mode",
           "kind": "choice",
-          "label": "HTTP/1.1 transport"
+          "label": "HTTP/1.1 transport",
+          "legacy_choices": ["classic", "legacy", "half-duplex", "dual", "dual-connection"]
         },
         {
           "default": false,
           "hint": "Used when HTTP/1.1 transport is omitted.",
           "key": "http1-split",
           "kind": "boolean",
-          "label": "Enable split transport (legacy)"
+          "label": "Enable split transport (legacy)",
+          "legacy": true
         },
         {
           "children": [
@@ -4668,7 +4676,8 @@
           "kind": "integer",
           "label": "TCP replacement protocol number",
           "maximum": 255.0,
-          "minimum": 0.0
+          "minimum": 0.0,
+          "legacy_aliases": ["protoswap"]
         },
         {
           "key": "protoswap-udp",
@@ -5374,24 +5383,28 @@
           "hint": "Required in the legacy form. Omit when using upstream or downstream rule objects.",
           "key": "direction",
           "kind": "choice",
-          "label": "Legacy direction"
+          "label": "Legacy direction",
+          "legacy": true
         },
         {
           "choices": ["source-ip", "dest-ip"],
           "hint": "Required in the legacy form. Omit when using upstream or downstream rule objects.",
           "key": "mode",
           "kind": "choice",
-          "label": "Legacy address mode"
+          "label": "Legacy address mode",
+          "legacy": true
         },
         {
           "key": "ipv4",
           "kind": "text_or_list",
-          "label": "IPv4 replacement"
+          "label": "IPv4 replacement",
+          "legacy": true
         },
         {
           "key": "ipv6",
           "kind": "text",
-          "label": "IPv6 replacement"
+          "label": "IPv6 replacement",
+          "legacy": true
         },
         {
           "key": "chance",
@@ -6171,7 +6184,8 @@
           "default": false,
           "key": "tls_record_header",
           "kind": "boolean",
-          "label": "Use TLS record header"
+          "label": "Use TLS record header",
+          "legacy_aliases": ["tls_header"]
         }
       ],
       "links": [],
@@ -6217,7 +6231,8 @@
           "default": false,
           "key": "tls_record_header",
           "kind": "boolean",
-          "label": "Use TLS record header"
+          "label": "Use TLS record header",
+          "legacy_aliases": ["tls_header"]
         }
       ],
       "links": [],
@@ -6561,7 +6576,8 @@
           "hint": "Use a boolean or an object with enabled, address, network, netmask, port, ttl and cache-size.",
           "key": "fake-dns",
           "kind": "json",
-          "label": "Fake DNS"
+          "label": "Fake DNS",
+          "legacy_aliases": ["mapdns", "fake_dns"]
         }
       ],
       "links": [],
@@ -7174,7 +7190,8 @@
           "aliases": ["listen-ips", "capture-ip"],
           "key": "capture-ips",
           "kind": "text_or_list",
-          "label": "IPv4 capture ranges"
+          "label": "IPv4 capture ranges",
+          "legacy_aliases": ["listen-ips"]
         },
         {
           "choices": ["source-ip"],
@@ -7784,7 +7801,8 @@
           "kind": "integer",
           "label": "Sniffing attempts",
           "maximum": 1024.0,
-          "minimum": 1.0
+          "minimum": 1.0,
+          "legacy_aliases": ["sniffing-counter"]
         },
         {
           "case_insensitive": true,
@@ -8456,21 +8474,24 @@
       "fields": [
         {
           "aliases": ["address", "target"],
+          "choices": ["dest_context->address", "line->dest_ctx->address"],
           "hint": "IP, hostname, or destination context.",
           "key": "target-address",
           "kind": "text",
           "label": "Target address",
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->address"]
         },
         {
           "choices": ["dest_context->port", "line->dest_ctx->port"],
-          "hint": "Integer 1–65535 or dest_context->port / line->dest_ctx->port.",
+          "hint": "Integer 1–65535 or dest_context->port.",
           "key": "port",
           "kind": "port",
           "label": "Target port",
           "maximum": 65535.0,
           "minimum": 1.0,
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->port"]
         },
         {
           "aliases": ["proto"],
@@ -8480,7 +8501,8 @@
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
-          "label": "Target protocol"
+          "label": "Target protocol",
+          "legacy_choices": ["line->dest_ctx->protocol"]
         },
         {
           "children": [
@@ -9203,10 +9225,12 @@
     "TcpConnector": {
       "fields": [
         {
+          "choices": ["src_context->address", "dest_context->address"],
           "hint": "Address, hostname, src_context->address or dest_context->address.",
           "key": "address",
           "kind": "text",
-          "label": "Destination address"
+          "label": "Destination address",
+          "legacy": true
         },
         {
           "choices": ["src_context->port", "dest_context->port"],
@@ -9215,12 +9239,14 @@
           "kind": "port",
           "label": "Destination port",
           "maximum": 65535.0,
-          "minimum": 1.0
+          "minimum": 1.0,
+          "legacy": true
         },
         {
           "aliases": ["adresses", "destinations"],
           "children": [
             {
+              "choices": ["src_context->address", "dest_context->address"],
               "hint": "Address, hostname, src_context->address or dest_context->address.",
               "key": "address",
               "kind": "text",
@@ -9313,7 +9339,8 @@
           "hint": "Use this list or a single destination address and port.",
           "key": "addresses",
           "kind": "object_list",
-          "label": "Weighted destinations"
+          "label": "Weighted destinations",
+          "legacy_aliases": ["adresses", "destinations"]
         },
         {
           "children": [
@@ -9637,6 +9664,7 @@
     "TcpUdpConnector": {
       "fields": [
         {
+          "choices": ["src_context->address", "dest_context->address"],
           "hint": "Address, hostname, src_context->address or dest_context->address.",
           "key": "address",
           "kind": "text",
@@ -9655,6 +9683,7 @@
           "aliases": ["adresses", "destinations"],
           "children": [
             {
+              "choices": ["src_context->address", "dest_context->address"],
               "hint": "Address, hostname, src_context->address or dest_context->address.",
               "key": "address",
               "kind": "text",
@@ -9747,7 +9776,8 @@
           "hint": "Use this list or a single destination address and port.",
           "key": "addresses",
           "kind": "object_list",
-          "label": "Weighted destinations"
+          "label": "Weighted destinations",
+          "legacy_aliases": ["adresses", "destinations"]
         },
         {
           "children": [
@@ -10786,7 +10816,8 @@
           "hint": "Prefer select-alpns.",
           "key": "alpns",
           "kind": "array",
-          "label": "Selected ALPN protocols (legacy)"
+          "label": "Selected ALPN protocols (legacy)",
+          "legacy": true
         },
         {
           "case_insensitive": true,
@@ -11266,21 +11297,24 @@
         },
         {
           "aliases": ["address", "target"],
+          "choices": ["dest_context->address", "line->dest_ctx->address"],
           "hint": "IP, hostname, or destination context.",
           "key": "target-address",
           "kind": "text",
           "label": "Target address",
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->address"]
         },
         {
           "choices": ["dest_context->port", "line->dest_ctx->port"],
-          "hint": "Integer 1–65535 or dest_context->port / line->dest_ctx->port.",
+          "hint": "Integer 1–65535 or dest_context->port.",
           "key": "port",
           "kind": "port",
           "label": "Target port",
           "maximum": 65535.0,
           "minimum": 1.0,
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->port"]
         },
         {
           "aliases": ["proto"],
@@ -11290,7 +11324,8 @@
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
-          "label": "Target protocol"
+          "label": "Target protocol",
+          "legacy_choices": ["line->dest_ctx->protocol"]
         },
         {
           "hint": "Default 400.",
@@ -11688,6 +11723,7 @@
           "label": "Enable the system route"
         },
         {
+          "choices": ["off", "main", "auto"],
           "hint": "Use off, main, auto or a platform route-table name.",
           "key": "route-table",
           "kind": "text",
@@ -11759,10 +11795,12 @@
     "UdpConnector": {
       "fields": [
         {
+          "choices": ["src_context->address", "dest_context->address"],
           "hint": "Address, hostname, src_context->address or dest_context->address.",
           "key": "address",
           "kind": "text",
-          "label": "Destination address"
+          "label": "Destination address",
+          "legacy": true
         },
         {
           "allow_random_port": true,
@@ -11772,12 +11810,14 @@
           "kind": "port",
           "label": "Destination port",
           "maximum": 65535.0,
-          "minimum": 1.0
+          "minimum": 1.0,
+          "legacy": true
         },
         {
           "aliases": ["adresses", "destinations"],
           "children": [
             {
+              "choices": ["src_context->address", "dest_context->address"],
               "hint": "Address, hostname, src_context->address or dest_context->address.",
               "key": "address",
               "kind": "text",
@@ -11806,7 +11846,8 @@
           "hint": "Use this list or a single destination address and port.",
           "key": "addresses",
           "kind": "object_list",
-          "label": "Weighted destinations"
+          "label": "Weighted destinations",
+          "legacy_aliases": ["adresses", "destinations"]
         },
         {
           "children": [
@@ -12135,6 +12176,7 @@
       "graph_rules": []
     },
     "UdpStatelessSocket": {
+      "legacy": true,
       "fields": [
         {
           "hint": "IP address to bind.",
@@ -12377,21 +12419,24 @@
         },
         {
           "aliases": ["address", "target"],
+          "choices": ["dest_context->address", "line->dest_ctx->address"],
           "hint": "IP, hostname, or destination context.",
           "key": "target-address",
           "kind": "text",
           "label": "Target address",
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->address"]
         },
         {
           "choices": ["dest_context->port", "line->dest_ctx->port"],
-          "hint": "Integer 1–65535 or dest_context->port / line->dest_ctx->port.",
+          "hint": "Integer 1–65535 or dest_context->port.",
           "key": "port",
           "kind": "port",
           "label": "Target port",
           "maximum": 65535.0,
           "minimum": 1.0,
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->port"]
         },
         {
           "aliases": ["proto"],
@@ -12401,7 +12446,8 @@
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
-          "label": "Target protocol"
+          "label": "Target protocol",
+          "legacy_choices": ["line->dest_ctx->protocol"]
         },
         {
           "hint": "Default 400.",
@@ -12700,21 +12746,24 @@
         },
         {
           "aliases": ["address", "target"],
+          "choices": ["dest_context->address", "line->dest_ctx->address"],
           "hint": "IP, hostname, or destination context.",
           "key": "target-address",
           "kind": "text",
           "label": "Target address",
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->address"]
         },
         {
           "choices": ["dest_context->port", "line->dest_ctx->port"],
-          "hint": "Integer 1–65535 or dest_context->port / line->dest_ctx->port.",
+          "hint": "Integer 1–65535 or dest_context->port.",
           "key": "port",
           "kind": "port",
           "label": "Target port",
           "maximum": 65535.0,
           "minimum": 1.0,
-          "required": true
+          "required": true,
+          "legacy_choices": ["line->dest_ctx->port"]
         },
         {
           "aliases": ["proto"],
@@ -12724,7 +12773,8 @@
           "hint": "Default TCP.",
           "key": "protocol",
           "kind": "choice",
-          "label": "Target protocol"
+          "label": "Target protocol",
+          "legacy_choices": ["line->dest_ctx->protocol"]
         },
         {
           "hint": "Default 400.",
@@ -13376,7 +13426,8 @@
           "hint": "Connection mode only. Boolean or fake DNS settings object.",
           "key": "fake-dns",
           "kind": "json",
-          "label": "Fake DNS"
+          "label": "Fake DNS",
+          "legacy_aliases": ["mapdns", "fake_dns"]
         },
         {
           "choices": ["stream", "datagram"],

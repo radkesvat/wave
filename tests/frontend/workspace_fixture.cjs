@@ -203,7 +203,8 @@ function fixture(coreState = 'running') {
             uptime_minutes: 1599, upload_rate: 2, download_rate: 6, upload_total: 12.5, download_total: 55.8,
             cpu_history: [15, 35, 25], memory_history: [1, 6, 4], upload_history: [1, 2, 2],
             download_history: [8, 4, 6],
-            panel: { checking_updates: false, update_check_generation: 0, update_available: false },
+            panel: { state: 'running', capabilities: { lifecycle: true }, checking_updates: false,
+                update_check_generation: 0, update_available: false },
             core: {
                 state: coreState, version: '1.6.0', available_versions: ['1.6.0'],
                 checking_updates: false, latest_version: '1.6.0', update_available: false,

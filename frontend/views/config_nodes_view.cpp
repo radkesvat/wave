@@ -231,6 +231,43 @@ std::vector<ImVec2> positions(const Json& list, const std::vector<Link>& edges)
     return result;
 }
 
+bool missing_node_position(const Json& node)
+{
+    if (!node.is_object()) {
+        return false;
+    }
+    const auto layout = node.find("panel-settings");
+    return layout == node.end() ||
+           (layout->is_object() && (!layout->contains("x") || !layout->contains("y")));
+}
+
+void record_node_positions(Json& list)
+{
+    if (std::ranges::none_of(list, missing_node_position)) {
+        return;
+    }
+    // Capture the displayed automatic layout before changing the graph topology.
+    // Once a node has coordinates, deleting or reconnecting its neighbors must
+    // not move it. Preserve explicit axes and other panel metadata.
+    const auto layout = positions(list, links(list));
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        auto& node = list[i];
+        if (!missing_node_position(node)) {
+            continue;
+        }
+        auto& panel = node["panel-settings"];
+        if (panel.is_null()) {
+            panel = Json::object();
+        }
+        if (!panel.contains("x")) {
+            panel["x"] = layout[i].x;
+        }
+        if (!panel.contains("y")) {
+            panel["y"] = layout[i].y;
+        }
+    }
+}
+
 void change(State& state)
 {
     state.dirty = true;
@@ -240,6 +277,7 @@ void change(State& state)
 
 void move_node(State& state, std::size_t index, ImVec2 position, float dx, float dy)
 {
+    record_node_positions(state.draft["nodes"]);
     auto& layout = state.draft["nodes"][index]["panel-settings"];
     if (!layout.is_object()) {
         layout = Json::object();
@@ -294,6 +332,7 @@ void connect(State& state, std::size_t source, std::size_t target)
         state.error = "This connection would make a circular chain.";
         return;
     }
+    record_node_positions(state.draft["nodes"]);
     state.draft["nodes"][source]["next"] = name_of(nodes(state)[target]);
     state.selected = source;
     change(state);
@@ -397,19 +436,6 @@ void sync_draft_status(State& state, const PreviewSession& session)
          (active && run_revision != state.run_revision) || restart_affected != state.restart_affected ||
          (stage != previous_stage && (stage.empty() || stage == "recovery_available")))) {
         state.refresh_needed = true;
-    }
-    if (stage != previous_stage) {
-        state.applied_feedback.clear();
-        if (stage.empty() && active) {
-            if (previous_stage == "recovering") {
-                state.applied_feedback = "WaterWall restarted with the previous configuration.";
-            } else if ((previous_stage == "checking_startup" || previous_stage == "restarting") &&
-                       !has_draft) {
-                state.applied_feedback = "Draft applied. WaterWall stayed running after restart.";
-            }
-        }
-    } else if (!active) {
-        state.applied_feedback.clear();
     }
     state.active = active;
     state.registry_has_draft = has_draft;
@@ -652,7 +678,10 @@ const Json& import_schematic()
 
 std::string_view import_notice()
 {
-    return string_field(import_schematic(), "confirm_notice", "Saving replaces this config’s nodes.");
+    // Keep the wording consistent with the complete-document importer, even when
+    // an older cached schematic still describes the former node-only import.
+    return "Wave replaces variables with their values and discards variable definitions and comments. "
+           "Other configuration fields are preserved.";
 }
 
 const char* title(State::Dialog dialog)
@@ -694,7 +723,8 @@ void begin_node_settings(State& state, const Json& settings = nullptr, bool cust
 {
     state.settings_text = settings.is_null() ? "{}" : settings.dump(2);
     state.custom_json = custom_json;
-    state.settings_json_view = custom_json || !waterwall_node(state.node_type).is_object() ||
+    state.settings_json_view = custom_json || waterwall_node_is_legacy(state.node_type) ||
+                               !waterwall_node(state.node_type).is_object() ||
                                (!settings.is_null() && !settings.is_object());
     state.settings_error.clear();
     state.setting_structure_errors.clear();
@@ -733,7 +763,10 @@ void open_dialog(State& state, State::Dialog dialog)
     } else if (dialog == State::Dialog::json) {
         state.json_text = editable_config(showing_base(state) ? state.base : state.saved).dump(2);
     } else if (dialog == State::Dialog::edit_json) {
-        state.json_text = editable_config(state.draft).dump(2);
+        auto config = editable_config(state.draft);
+        // Include positions in the editable JSON without marking a viewed graph dirty.
+        record_node_positions(config["nodes"]);
+        state.json_text = config.dump(2);
         state.import_config = {};
     } else if (dialog == State::Dialog::confirm_import) {
         state.reply.reset();
@@ -844,7 +877,7 @@ bool apply_node(State& state, bool adding)
     if (!state.error.empty()) {
         return false;
     }
-    if (!state.custom_json) {
+    if (!state.custom_json && !waterwall_node_is_legacy(state.node_type)) {
         if (!state.invalid_setting_inputs.empty()) {
             return false;
         }
@@ -859,6 +892,7 @@ bool apply_node(State& state, bool adding)
         state.error = "This connection would make a circular chain.";
         return false;
     }
+    record_node_positions(list);
     const auto previous_name = current ? std::string(name_of(list[*current])) : std::string{};
     auto& node = adding ? list.emplace_back(Json::object()) : list[*current];
     const auto previous_settings = node.find("settings");
@@ -927,6 +961,12 @@ bool apply_config_json(State& state)
         return false;
     }
 
+    const auto name = string_field(document, "name");
+    if (document.is_object() && !valid_core_node_name(name)) {
+        state.error = "Enter a valid configuration name of up to 128 bytes.";
+        return false;
+    }
+
     std::set<std::string_view> names;
     std::set<std::string_view> local_database_paths;
     for (const auto& node : array_field(state.saved, "nodes")) {
@@ -959,18 +999,26 @@ bool apply_config_json(State& state)
         remove_user_stats_settings(node);
     }
 
-    auto draft = editable_config(state.draft);
-    if (!needs_confirmation && imported == array_field(draft, "nodes")) {
-        return true;
+    auto previous = editable_config(state.draft);
+    record_node_positions(previous["nodes"]);
+    record_node_positions(imported);
+    const bool nodes_changed = imported != array_field(previous, "nodes");
+    // A complete config.json is an edit of the complete document. A bare nodes
+    // array is the explicit node-only import form.
+    Json draft;
+    if (document.is_object()) {
+        draft = std::move(document);
+    } else {
+        draft = previous;
+        draft["nodes"] = std::move(document);
     }
-    draft["nodes"] = std::move(imported);
     if (needs_confirmation) {
-        const auto& import = import_schematic();
-        for (auto key : {string_field(import, "variables_key"), string_field(import, "commit_key")}) {
-            if (!key.empty()) {
-                draft.erase(std::string(key));
-            }
+        if (const auto key = string_field(import_schematic(), "variables_key"); !key.empty()) {
+            draft.erase(std::string(key));
         }
+    }
+    if (!needs_confirmation && draft == previous) {
+        return true;
     }
     if (draft.dump(2).size() + 1 > max_core_config_bytes) {
         state.error = "Wave can save configs up to 256 KiB.";
@@ -981,7 +1029,9 @@ bool apply_config_json(State& state)
         return true;
     }
     state.draft = std::move(draft);
-    reset_graph_view(state);
+    if (nodes_changed) {
+        reset_graph_view(state);
+    }
     change(state);
     state.dirty = state.draft != editable_config(state.saved);
     return true;
@@ -1099,6 +1149,23 @@ std::string setting_help(const spec::Field& setting, std::string_view key)
 
 constexpr char setting_default_hint[] = "(default)";
 
+bool legacy_setting_choice(const spec::Field& setting, const Json& value)
+{
+    if (setting.legacy_choices.empty() || !value.is_string()) {
+        return false;
+    }
+    auto legacy = setting;
+    legacy.choices = setting.legacy_choices;
+    return spec::detail::choice_value(value, legacy);
+}
+
+bool legacy_setting_alias(const spec::Field& setting, const Json& settings)
+{
+    return std::ranges::any_of(setting.legacy_aliases, [&](const char* alias) {
+        return settings.contains(alias);
+    });
+}
+
 bool select_setting_option(const char* label, bool selected, bool is_default)
 {
     if (!is_default) {
@@ -1144,7 +1211,7 @@ bool edit_setting_choice(Json& settings, const spec::Field& setting, const char*
     if (!omitted) {
         preview = stored->is_null() && setting.nullable ? "Null" : "Invalid value";
         for (std::size_t i = 0; i < options.size(); ++i) {
-            if (matches_option(*stored, i)) {
+            if (!legacy_setting_choice(setting, option_value(i)) && matches_option(*stored, i)) {
                 preview = options[i];
                 break;
             }
@@ -1169,6 +1236,9 @@ bool edit_setting_choice(Json& settings, const spec::Field& setting, const char*
         changed = true;
     }
     for (std::size_t i = 0; i < options.size(); ++i) {
+        if (legacy_setting_choice(setting, option_value(i))) {
+            continue;
+        }
         const bool is_default = fallback && matches_option(*fallback, i);
         if (select_setting_option(options[i], matches_option(field(settings, key), i), is_default)) {
             settings[key] = option_value(i);
@@ -1220,6 +1290,9 @@ const char* choose_special_value(const spec::Field& setting)
     float previous_right = right;
     const char* chosen = nullptr;
     for (const auto* option : setting.choices) {
+        if (legacy_setting_choice(setting, Json(option))) {
+            continue;
+        }
         const bool is_default = setting.default_value && *setting.default_value == option;
         const float label_width = ImGui::CalcTextSize(option, nullptr, true).x;
         const float full_width = label_width + 2 * padding.x + (is_default ? hint_width : 0);
@@ -1286,6 +1359,8 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
         state.invalid_setting_inputs.erase(path);
         if (input.empty()) {
             changed = settings.erase(key) != 0;
+        } else if (legacy_setting_choice(setting, Json(input))) {
+            state.invalid_setting_inputs[path] = {std::move(input), "Edit this compatibility value in Settings JSON."};
         } else if (plain_text) {
             settings[key] = input;
             changed = true;
@@ -1305,7 +1380,7 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
         settings[key] = std::move(selected);
         changed = true;
     };
-    if (setting.kind == port && !setting.choices.empty()) {
+    if ((plain_text || setting.kind == port) && !setting.choices.empty()) {
         if (const auto* option = choose_special_value(setting)) {
             assign(option);
         }
@@ -1672,6 +1747,10 @@ bool edit_setting_fields(State& state, Json& settings, bool adding, std::span<co
     };
     bool previous_group = false;
     for (const auto& setting : fields) {
+        if (setting.legacy || legacy_setting_alias(setting, settings) ||
+            legacy_setting_choice(setting, field(settings, spec::field_key(settings, setting)))) {
+            continue;
+        }
         const bool group = (setting.kind == object && !setting.children.empty()) ||
                            setting.kind == object_list || setting.kind == string_list;
         if (group || previous_group) {
@@ -1779,6 +1858,11 @@ void draw_node_error_box(std::string_view errors, bool compact, float scale)
 void draw_node_settings_tabs(State& state, bool compact, float inset)
 {
     constexpr std::array labels{"Fields", "Settings JSON"};
+    const bool legacy = waterwall_node_is_legacy(state.node_type);
+    const std::size_t first = legacy ? 1 : 0;
+    if (legacy) {
+        state.settings_json_view = true;
+    }
     const float height = compact ? 40.f : ImGui::GetFrameHeight();
     const auto origin = ImGui::GetCursorScreenPos();
     const float top = origin.y;
@@ -1806,8 +1890,8 @@ void draw_node_settings_tabs(State& state, bool compact, float inset)
     std::array<ImRect, labels.size()> bounds;
     std::array<bool, labels.size()> hovered;
     std::array<int, labels.size() + 1> label_vertices;
-    for (std::size_t i = 0; i < labels.size(); ++i) {
-        if (i != 0) {
+    for (std::size_t i = first; i < labels.size(); ++i) {
+        if (i != first) {
             ImGui::SameLine();
         }
         const auto* label = labels[i];
@@ -1822,11 +1906,13 @@ void draw_node_settings_tabs(State& state, bool compact, float inset)
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(3);
 
-    const std::size_t inactive = state.settings_json_view ? 0 : 1;
-    theme::dim_tab_label(*draw, label_vertices[inactive], label_vertices[inactive + 1]);
+    if (!legacy) {
+        const std::size_t inactive = state.settings_json_view ? 0 : 1;
+        theme::dim_tab_label(*draw, label_vertices[inactive], label_vertices[inactive + 1]);
+    }
     layers.SetCurrentChannel(draw, 0);
     draw->PushClipRect({draw->GetClipRectMin().x, top}, {draw->GetClipRectMax().x, bottom}, true);
-    for (std::size_t i = 0; i < labels.size(); ++i) {
+    for (std::size_t i = first; i < labels.size(); ++i) {
         theme::draw_tab(*draw, bounds[i].Min, bounds[i].Max, (i != 0) == state.settings_json_view, hovered[i],
                         Color::toolbar);
     }
@@ -1857,7 +1943,9 @@ void node_settings_controls(State& state, bool adding, Json& settings, const std
                                                  {}, child_flags, window_flags);
     ImGui::PopStyleVar(2);
     if (show_contents) {
-        if (state.settings_json_view || state.custom_json) {
+        if (waterwall_node_is_legacy(state.node_type)) {
+            wrapped("This legacy node is editable only through Settings JSON.", Color::secondary_text);
+        } else if (state.settings_json_view || state.custom_json) {
             if (ImGui::Checkbox("Custom JSON", &state.custom_json)) {
                 state.error.clear();
                 if (!state.custom_json && !settings_error.empty()) {
@@ -2147,14 +2235,15 @@ void render_draft_dialog(State& state, PreviewSession& session)
     const bool can_submit = !pending && session.ready();
     if (state.dialog == State::Dialog::review_draft) {
         const bool current = can_submit && !state.refresh_needed;
+        const bool save_only = field(state.preflight, "apply_mode") == "save";
         const bool can_apply =
-            current && state.active && field(core_status(session), "draft_apply").is_null() &&
-            field(state.preflight, "token").is_string() &&
-            !array_field(state.preflight, "affected_configs").empty() && state.base != state.saved;
+            current && field(core_status(session), "draft_apply").is_null() &&
+            field(state.preflight, "token").is_string() && state.base != state.saved &&
+            (save_only ? !state.active : state.active && !array_field(state.preflight, "affected_configs").empty());
         Dialog popup(review_draft_title, 640,
                      {{"Cancel", pending && state.operation == State::Request::apply},
                       {"Run checks again", !current},
-                      {"Apply and restart", !can_apply}},
+                      {state.active ? "Apply and restart" : "Apply draft", !can_apply}},
                      {.busy = pending});
         if (!popup) {
             return;
@@ -2186,7 +2275,10 @@ void render_draft_dialog(State& state, PreviewSession& session)
             }
         }
         const auto& affected = array_field(state.preflight, "affected_configs");
-        if (!affected.empty()) {
+        if (save_only) {
+            ImGui::Separator();
+            wrapped("Applying this draft saves the configuration without starting or restarting WaterWall.");
+        } else if (!affected.empty()) {
             ImGui::Separator();
             wrapped("Applying this draft restarts the shared WaterWall process and interrupts these "
                     "configurations.",
@@ -2311,10 +2403,10 @@ void render_dialog(State& state, PreviewSession& session, bool reload_finished)
         bool confirm_import = false;
         {
             Dialog popup(edit_json_title, 740,
-                         {{"Cancel"}, {"Apply nodes", !state.graph_editable || !config_json_editor_ready()}});
+                         {{"Cancel"}, {"Apply JSON", !state.graph_editable || !config_json_editor_ready()}});
             if (popup) {
-                wrapped("Use Text mode to paste a config.json or nodes array. Applying replaces the draft "
-                        "nodes.");
+                wrapped("Use Text mode to paste a config.json or nodes array. Applying a config.json replaces "
+                        "the complete configuration; an array replaces only its nodes.");
                 draw_config_json_editor(state.json_text, !state.graph_editable);
                 if (!state.error.empty()) {
                     wrapped(state.error, Color::error);
@@ -2392,6 +2484,7 @@ void render_dialog(State& state, PreviewSession& session, bool reload_finished)
     }
     const auto action = popup.footer();
     if (action == 1) {
+        record_node_positions(list);
         for (auto& entry : list) {
             if (!name.empty() && string_field(entry, "next") == name) {
                 entry.erase("next");
@@ -2707,15 +2800,6 @@ void render_recovery_notice(State& state, PreviewSession& session, bool narrow)
             open_dialog(state, State::Dialog::recover_draft);
         }
         ImGui::EndDisabled();
-    } else if (!state.apply_stage.empty()) {
-        wrapped(state.apply_stage == "recovering" ? "Returning to the previous configuration…"
-                                                  : "Restarting WaterWall and checking startup…",
-                Color::warning);
-        if (!state.startup_error.empty()) {
-            wrapped(state.startup_error, Color::warning);
-        }
-    } else if (!state.applied_feedback.empty()) {
-        wrapped(state.applied_feedback, Color::success);
     }
 }
 
@@ -2931,6 +3015,9 @@ void update_config_nodes(ConfigNodesState& state, PreviewSession& session)
     }
     if (result->ok()) {
         if (workflow) {
+            if (operation == apply && field(state.preflight, "apply_mode") == "save") {
+                state.refresh_needed = true;
+            }
             if (operation == discard_draft) {
                 state.draft_base_revision = {};
                 select_graph_version(state, false);
@@ -3150,11 +3237,6 @@ std::string describe_config_nodes(const ConfigNodesState& state)
     }
     if (state.apply_stage == "recovery_available") {
         description += std::format(" {} {}.", state.startup_error, recover_draft_title);
-    } else if (!state.apply_stage.empty()) {
-        description += state.apply_stage == "recovering" ? " Returning to the previous configuration."
-                                                         : " Restarting WaterWall and checking startup.";
-    } else if (!state.applied_feedback.empty()) {
-        description += ' ' + state.applied_feedback;
     }
     if (state.selected && *state.selected < count) {
         const auto& node = list[*state.selected];
@@ -3210,7 +3292,10 @@ std::string describe_config_nodes(const ConfigNodesState& state)
                 }
             }
             const auto& affected = array_field(state.preflight, "affected_configs");
-            if (!affected.empty()) {
+            if (field(state.preflight, "apply_mode") == "save") {
+                description += " Applying this draft saves the configuration without starting or restarting WaterWall.";
+                description += " Apply draft.";
+            } else if (!affected.empty()) {
                 description += " Applying this draft restarts the shared WaterWall process and interrupts "
                                "these configurations.";
                 for (const auto& config : affected) {
@@ -3229,6 +3314,9 @@ std::string describe_config_nodes(const ConfigNodesState& state)
         }
         if (!state.type_picker && (state.dialog == State::Dialog::add || state.dialog == State::Dialog::edit)) {
             description += state.settings_json_view ? " Settings JSON view." : " Fields view.";
+            if (waterwall_node_is_legacy(state.node_type)) {
+                description += " This legacy node is editable only through Settings JSON.";
+            }
         }
     }
     if (state.dirty && !state.has_persistent_draft()) {

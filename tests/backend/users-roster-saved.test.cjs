@@ -150,7 +150,7 @@ test('streams a complete saved roster and reconciles edits across sessions and d
     });
     assert.equal(saved.ok, true, saved.feedback);
     const graph = saved.result.config;
-    const graphFile = join(dirname(fixture.backend), 'configs', profile.name, 'config.json');
+    const graphFile = join(dirname(fixture.backend), 'configs', profile.storage_id, 'config.json');
     const staffFile = join(dirname(fixture.backend), graph.nodes[0].settings['db-path']);
     const otherFile = join(dirname(fixture.backend), graph.nodes[2].settings['db-path']);
     // Configs imported from disk can bind multiple nodes to one file.
@@ -333,7 +333,7 @@ test('validates saved entry and recovers shared file loss and temporary config e
     assert.equal(saved.ok, true, saved.feedback);
     const graph = saved.result.config;
     const directory = dirname(fixture.backend);
-    const graphFile = join(directory, 'configs', name, 'config.json');
+    const graphFile = join(directory, 'configs', profile.storage_id, 'config.json');
     const staffFile = join(directory, graph.nodes[0].settings['db-path']);
     const otherFile = join(directory, graph.nodes[1].settings['db-path']);
     const initialGraph = await readFile(graphFile, 'utf8');
@@ -501,7 +501,7 @@ test('keeps a saved binding through a malformed node list and removes it for a v
     const created = await requestPreview(socket, 'create_core_config', { name });
     const profile = reply => reply.data.server.core.configs.find(row => row.name === name);
     const id = profile(created).id;
-    const graphFile = join(dirname(fixture.backend), 'configs', name, 'config.json');
+    const graphFile = join(dirname(fixture.backend), 'configs', profile(created).storage_id, 'config.json');
     const open = () => requestPreview(socket, 'get_core_config', { id });
     const save = (config, revision) => requestPreview(socket, 'save_core_config', { id, revision, config });
     const { result } = await open();

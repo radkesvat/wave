@@ -47,6 +47,7 @@ struct PanelNavigationItem {
 struct PanelConfigItem {
     int id;
     std::string name;
+    std::string storage_name;
 
     bool operator==(const PanelConfigItem&) const = default;
 };

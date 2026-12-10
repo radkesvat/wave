@@ -23,6 +23,9 @@
 #include <string_view>
 #include <system_error>
 
+#include <cerrno>
+#include <unistd.h>
+
 namespace {
 
 std::atomic<bool> termination_requested = false;
@@ -203,6 +206,7 @@ int main(int argc, char* argv[])
     }
 
     wave::PreviewRoutes preview;
+    auto process_action = wave::PanelProcessAction::none;
     try {
         if (std::signal(SIGTERM, request_termination) == SIG_ERR) {
             throw std::runtime_error("Could not install the Wave shutdown signal handler.");
@@ -247,6 +251,10 @@ int main(int argc, char* argv[])
         publish_active_listener({});
         listeners.start();
         while (!termination_requested.load(std::memory_order_relaxed)) {
+            process_action = preview.take_process_action();
+            if (process_action != wave::PanelProcessAction::none) {
+                break;
+            }
             if (listeners.failed()) {
                 throw std::runtime_error("Could not serve requests on the active panel listener.");
             }
@@ -254,10 +262,29 @@ int main(int argc, char* argv[])
                 listeners.activate_restart(std::move(*restart), publish_active_listener);
             }
         }
+        // The managed readiness record must not advertise this listener during
+        // a self-restart (which retains the service's main PID).
+        if (!options.ready_file.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove(options.ready_file, ignored);
+        }
         preview.request_shutdown();
         listeners.stop();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+    // Destroy the preview and join its workers (including graceful WaterWall
+    // shutdown), then release the database lock before replacing the process.
+    preview = {};
+    store.reset();
+    database.reset();
+    if (process_action == wave::PanelProcessAction::restart &&
+        !termination_requested.load(std::memory_order_relaxed)) {
+        // Re-execute only this executable with its original arguments, never a
+        // user-supplied command. This works under systemd and for a manual launch.
+        ::execv("/proc/self/exe", argv);
+        std::cerr << "Could not restart Wave: " << std::system_category().message(errno) << '\n';
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

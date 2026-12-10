@@ -115,6 +115,30 @@ release_install_candidate() {
         chmod 0600 -- "$candidate/.wave-run/revert-archive"
 }
 
+release_migrate_config_storage() {
+    # Only migrate when crossing the storage-format boundary.
+    if ! release_newer "$target" v0.0.23 || release_newer "v$current" v0.0.23; then
+        return 0
+    fi
+    if python3 -I "$candidate/.wave-run/update-archive" migrate-config-storage \
+        "$candidate" "$target" --from-version "v$current" --runtime-instance "$instance_dir"; then
+        return 0
+    fi
+    # Keep a reference to this attempt's recovery ZIP, not an earlier update's.
+    # The original instance is still untouched apart from this recovery pointer.
+    local recovery_pointer
+    recovery_pointer=$(mktemp -- "$state_dir/.revert-archive.XXXXXXXX") || return 1
+    if printf '%s\n' "$backup_dir/backup.zip" > "$recovery_pointer" &&
+        chmod 0600 -- "$recovery_pointer" &&
+        mv -fT -- "$recovery_pointer" "$state_dir/revert-archive"; then
+        fail "Configuration migration failed. Update aborted. Review the error above, repair the configuration storage manually and retry, or run $instance_name revert."
+    else
+        rm -f -- "$recovery_pointer"
+        fail "Configuration migration failed. Update aborted. Review the error above and retain $backup_dir/backup.zip for recovery."
+    fi
+    return 1
+}
+
 release_operation() (
     local operation=$1 version=latest from_dir='' target current old_archive
     local transaction='' candidate package archive_tool backup_dir='' original_identity database_fd=''
@@ -212,7 +236,7 @@ release_operation() (
     fi
     check_shared_metrics || return 1
     if [[ $operation == update ]]; then
-        release_backup && release_install_candidate || return 1
+        release_backup && release_install_candidate && release_migrate_config_storage || return 1
     fi
     if has_mounts; then
         fail "Unmount filesystems under $instance_dir before $operation."
