@@ -2261,10 +2261,15 @@ test('marks defaults from an older 1.6.0 schematic and preserves imported node s
         await saveGraphChanges(page);
         const saved = await preview.action(1);
         assertRequest(saved.request, { action: 'save_core_config', id: 10, revision: 'before-form', config: {
-            ...config, nodes: [{
-                ...resolver, next: 'other', settings: customSettings,
-                'panel-settings': { ...resolver['panel-settings'], 'custom-json': true },
-            }, ...nodes.slice(1)],
+            ...config,
+            nodes: [
+                {
+                    ...resolver, next: 'other', settings: customSettings,
+                    'panel-settings': { ...resolver['panel-settings'], 'custom-json': true },
+                },
+                { ...nodes[1], 'panel-settings': { x: 231, y: 26 } },
+                { ...nodes[2], 'panel-settings': { x: 26, y: 114 } },
+            ],
         } });
         saved.reply();
         const schematic = structuredClone(workspace.waterwallSchematic);
