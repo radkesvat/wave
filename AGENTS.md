@@ -38,6 +38,18 @@ questions about existing behavior. Report conflicts or gaps that affect the task
   option values in guided forms, including nested fields and shortcut buttons.
   Keep accepted legacy JSON values intact when editing other settings; never
   silently remove, rename, or migrate them.
+- Primary address and port fields on current listener and connector nodes are
+  current, always-visible controls in Wave. This explicit product policy overrides
+  upstream documentation that calls the TCP/UDP single-destination form legacy,
+  pending its correction, and older cached schematic annotations. Keep all other
+  legacy settings, deprecated aliases, and legacy nodes hidden. See
+  [listener and connector endpoint fields](doc/waterwall-schematics.md#listener-and-connector-endpoint-fields).
+- Show equivalent current option values once in every guided node form, including
+  nested fields and shortcut buttons. Group their accepted names with schematic
+  `choice_aliases`, explain them in a `?` hover hint, and preserve existing JSON
+  spellings during unrelated edits. Verify equivalence against the exact release
+  parser; keep legacy-only values hidden. See
+  [WaterWall schematics](doc/waterwall-schematics.md#equivalent-option-names).
 - Audit each release's source and documentation, use the canonical supported
   settings in new forms, and mark legacy nodes and fields in the release
   schematics. See [WaterWall schematics](doc/waterwall-schematics.md).

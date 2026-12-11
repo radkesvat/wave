@@ -2005,6 +2005,161 @@ async function openFixtureNodeSettings(page, type, settings, schematic, view = "
     return { preview, config };
 }
 
+test('groups SpeedLimit option aliases without rewriting imported settings', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    try {
+        const schematic = structuredClone(workspace.waterwallSchematic);
+        // Existing cached 1.6.0 schematics inherit the reviewed alias presentation metadata.
+        delete schematic.nodes.SpeedLimit.fields.find(field => field.key === 'limit-mode').choice_aliases;
+        const original = { 'limit-mode': 'per-line', 'work-mode': 'pause', 'bytes-per-sec': 1024 };
+        const { preview, config } = await openFixtureNodeSettings(page, 'SpeedLimit', original, schematic);
+        const inputs = async () => {
+            const { top, bottom } = await dialogFrame(page, 0);
+            return verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+        };
+        let [scope, , rateInput] = await inputs();
+        const [left, right] = (await horizontalRuns(page, rateInput[0] + 5, 400, 1100, [13, 11, 14], 100))
+            .find(([start, end]) => start <= 820 && end > 820);
+        await page.mouse.move(right - 10, (scope[0] + scope[1]) / 2);
+        await status(page, /Aliases: per-line/);
+        assert.deepEqual(await readNodeSettings(page), original, 'Inspecting alias help leaves the imported spelling intact.');
+        await nodeSettingsTab(page, 'Fields');
+
+        [scope] = await inputs();
+        await click(page, 820, (scope[0] + scope[1]) / 2);
+        await page.mouse.move(right - 44, scope[1] + 64);
+        await status(page, /Aliases: all-lines/);
+        await click(page, right - 44, scope[1] + 64);
+        await page.mouse.move(8, 8);
+        await status(page, /Aliases: all-lines/);
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Escape');
+        assert.deepEqual(await readNodeSettings(page), original, 'Clicking another option’s help does not select it.');
+        await nodeSettingsTab(page, 'Fields');
+
+        const chooseScope = async offset => {
+            [scope] = await inputs();
+            await click(page, 820, (scope[0] + scope[1]) / 2);
+            await click(page, left + 20, scope[1] + offset);
+        };
+        await chooseScope(42); // Unset, per-connection.
+        assert.deepEqual(await readNodeSettings(page), original, 'Selecting the current meaning does not rewrite an alias.');
+        await nodeSettingsTab(page, 'Fields');
+        const [, , rate] = await inputs();
+        await replaceText(page, 820, (rate[0] + rate[1]) / 2, '2048');
+        assert.deepEqual(await readNodeSettings(page), { ...original, 'bytes-per-sec': 2048 },
+            'Editing a different field preserves the exact imported alias.');
+        await nodeSettingsTab(page, 'Fields');
+
+        await chooseScope(64); // all-connections, with per-line omitted from the menu.
+        assert.equal((await readNodeSettings(page))['limit-mode'], 'all-connections');
+        await nodeSettingsTab(page, 'Fields');
+        await chooseScope(87); // per-worker, with all-lines also omitted.
+        assert.equal((await readNodeSettings(page))['limit-mode'], 'per-worker');
+        await nodeSettingsTab(page, 'Fields');
+        await chooseScope(42);
+        const changed = { ...original, 'limit-mode': 'per-connection', 'bytes-per-sec': 2048 };
+        assert.deepEqual(await readNodeSettings(page), changed, 'Changing meaning writes only the canonical option.');
+        await submitNodeSettings(page);
+        await status(page, /Selected connector\. Type SpeedLimit\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const save = await preview.action(1);
+        assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: changed }],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
+test('groups aliases in nested choices and text and port shortcuts', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    try {
+        const schematic = structuredClone(workspace.waterwallSchematic);
+        schematic.nodes.BlackHole.fields = [{
+            key: 'profile', kind: 'object', label: 'Alias fixture', children: [
+                { key: 'mode', kind: 'choice', label: 'Mode', choices: ['passive', 'drop', 'active', 'close'],
+                    choice_aliases: { passive: ['drop'], active: ['close'] }, case_insensitive: true, default: 'DROP' },
+                { key: 'address', kind: 'text', label: 'Address', choices: ['original', 'original-alias', 'other'],
+                    choice_aliases: { original: ['original-alias'] } },
+                { key: 'port', kind: 'port', label: 'Port', choices: ['random', 'RANDOM'],
+                    choice_aliases: { random: ['RANDOM'] }, default: 'RANDOM', minimum: 0, maximum: 65535 },
+                { key: 'count', kind: 'integer', label: 'Count' },
+            ],
+        }];
+        const original = { profile: { mode: 'dRoP', address: 'original-alias', port: 'RANDOM', count: 3 } };
+        const { preview, config } = await openFixtureNodeSettings(page, 'BlackHole', original, schematic);
+        const { top, bottom } = await dialogFrame(page, 0);
+        const [group] = await verticalRuns(page, 820, top + 125, bottom - 50, [43, 39, 48], 24);
+        assert.ok(group, 'Expected the nested settings group.');
+        await click(page, 820, (group[0] + group[1]) / 2);
+        const inputs = () => verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+        const shortcuts = async (input, following, count) => {
+            const [left, right] = (await horizontalRuns(page, input[0] + 5, 400, 1100, [13, 11, 14], 100))
+                .find(([start, end]) => start <= 820 && end > 820);
+            const [row] = await verticalRuns(page, left + 6, input[1], following[0], [69, 64, 79], 5);
+            assert.ok(row, 'Expected canonical shortcut buttons below the input.');
+            const buttons = await horizontalRuns(page, row[0], left, right, [69, 64, 79], 25);
+            assert.equal(buttons.length, count, 'Aliases do not create extra shortcut buttons.');
+            return buttons.map(([start, end]) => ({ x: (start + end) / 2, y: (row[0] + row[1]) / 2 }));
+        };
+        let [mode, address, port, count] = await inputs();
+        const [left, right] = (await horizontalRuns(page, address[0] + 5, 400, 1100, [13, 11, 14], 100))
+            .find(([start, end]) => start <= 820 && end > 820);
+        await page.mouse.move(right - 10, (mode[0] + mode[1]) / 2);
+        await status(page, /Aliases: drop/);
+        await page.mouse.move(8, 8);
+        await settleCanvas(page);
+        const textButtons = await shortcuts(address, port, 2);
+        await click(page, textButtons[0].x, textButtons[0].y);
+        const [portButton] = await shortcuts(port, count, 1);
+        await click(page, portButton.x, portButton.y);
+        await replaceText(page, 820, (count[0] + count[1]) / 2, '4');
+        const retained = { profile: { ...original.profile, count: 4 } };
+        assert.deepEqual(await readNodeSettings(page), retained,
+            'Nested edits and the selected shortcuts preserve case variants and aliases.');
+        await nodeSettingsTab(page, 'Fields');
+
+        [mode, address, port, count] = await inputs();
+        await replaceText(page, 820, (port[0] + port[1]) / 2, 'invalid-port');
+        await status(page, /Invalid setting profile\/port\./);
+        const [repairPort] = await shortcuts(port, count, 1);
+        await click(page, repairPort.x, repairPort.y);
+        await status(page, /Editing type BlackHole\. Fields view\.(?!.*Invalid setting)/);
+        assert.deepEqual(await readNodeSettings(page), retained,
+            'The selected shortcut clears invalid input without rewriting a saved alias.');
+        await nodeSettingsTab(page, 'Fields');
+        [mode, address, port, count] = await inputs();
+        await click(page, 820, (mode[0] + mode[1]) / 2);
+        const defaultHint = await horizontalRuns(page, mode[1] + 42, left + 60, left + 160, [171, 167, 186]);
+        assert.ok(defaultHint.length, 'The canonical choice carries the default hint even when the default is an alias.');
+        await click(page, left + 20, mode[1] + 19); // Unset keeps the default implicit.
+        const omitted = { profile: { ...retained.profile } };
+        delete omitted.profile.mode;
+        assert.deepEqual(await readNodeSettings(page), omitted);
+        await nodeSettingsTab(page, 'Fields');
+        [mode, address, port, count] = await inputs();
+        await click(page, 820, (mode[0] + mode[1]) / 2);
+        await click(page, left + 20, mode[1] + 42); // Explicit canonical passive.
+        const [, otherAddress] = await shortcuts(address, port, 2);
+        await click(page, otherAddress.x, otherAddress.y);
+        await replaceText(page, 820, (port[0] + port[1]) / 2, '443');
+        const [randomPort] = await shortcuts(port, count, 1);
+        await click(page, randomPort.x, randomPort.y);
+        const changed = { profile: { mode: 'passive', address: 'other', port: 'random', count: 4 } };
+        assert.deepEqual(await readNodeSettings(page), changed);
+        await submitNodeSettings(page);
+        await status(page, /Selected connector\. Type BlackHole\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const save = await preview.action(1);
+        assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: changed }],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
 async function addressShortcutButtons(page, input, nextInput) {
     // Locate the small shortcut row between this input and the following port input.
     const [left, right] = (await horizontalRuns(page, input[0] + 5, 310, 1160, [13, 11, 14], 100))
@@ -2018,6 +2173,43 @@ async function addressShortcutButtons(page, input, nextInput) {
 }
 
 for (const version of ['1.6.0', '1.6.2']) {
+    for (const type of ['TcpConnector', 'UdpConnector']) {
+        test('edits direct ' + type + ' destinations despite cached legacy metadata on ' + version, async () => {
+            const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
+            const schematic = version === '1.6.0' ? structuredClone(workspace.waterwallSchematic)
+                : JSON.parse(await readFile(require('node:path').join(__dirname, '../../backend/schematics/waterwall-1.6.2.json'), 'utf8'),
+                    (_key, value, context) => Number.isInteger(value) && !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)
+                        ? BigInt(context.source) : value);
+            for (const key of ['address', 'port']) {
+                // Older cached schematics explicitly hid these essential endpoint controls.
+                schematic.nodes[type].fields.find(field => field.key === key).legacy = true;
+            }
+            try {
+                const original = { address: 'example.org', port: 443, interface: 'eth0',
+                    'imported-extra': { keep: [1, true, 'unchanged'] } };
+                const { preview, config } = await openFixtureNodeSettings(page, type, original, schematic);
+                const { top, bottom } = await dialogFrame(page, 0);
+                const [address, port] = await verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+                assert.ok(address && port, 'The direct destination address and port inputs are visible.');
+                await addressShortcutButtons(page, address, port);
+                await replaceText(page, 820, (address[0] + address[1]) / 2, '192.0.2.50');
+                await replaceText(page, 820, (port[0] + port[1]) / 2, '8443');
+                const changed = { ...original, address: '192.0.2.50', port: 8443 };
+                assert.deepEqual(await readNodeSettings(page), changed,
+                    'Direct edits preserve unrelated settings and do not create a weighted destination list.');
+                await submitNodeSettings(page);
+                await status(page, /Selected connector\. Type .*Unsaved changes\./);
+                await saveGraphChanges(page);
+                const save = await preview.action(1);
+                assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+                    ...config, nodes: [{ ...config.nodes[0], settings: changed }],
+                } });
+            } finally {
+                await page.close();
+            }
+        });
+    }
+
     test('inserts connector address shortcuts without restricting typed text on ' + version, async () => {
         const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
         const schematic = version === '1.6.0' ? structuredClone(workspace.waterwallSchematic)
@@ -2065,6 +2257,41 @@ for (const version of ['1.6.0', '1.6.2']) {
     });
 }
 
+test('keeps listener endpoint fields editable despite cached legacy metadata', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
+    try {
+        const schematic = JSON.parse(await readFile(require('node:path').join(__dirname, '../../backend/schematics/waterwall-1.6.2.json'), 'utf8'),
+            (_key, value, context) => Number.isInteger(value) && !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)
+                ? BigInt(context.source) : value);
+        for (const key of ['address', 'port', 'port-range']) {
+            schematic.nodes.TcpListener.fields.find(field => field.key === key).legacy = true;
+        }
+        const original = { address: '127.0.0.1', port: 8080, interface: 'lo', 'imported-extra': { keep: true } };
+        const { preview, config } = await openFixtureNodeSettings(page, 'TcpListener', original, schematic);
+        const { top, bottom } = await dialogFrame(page, 0);
+        const [address, port, range] = await verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
+        assert.ok(address && port && range, 'The listener address, port and port range inputs are visible.');
+        await replaceText(page, 820, (address[0] + address[1]) / 2, '0.0.0.0');
+        await replaceText(page, 820, (port[0] + port[1]) / 2, '[8080, 8443]');
+        assert.deepEqual(await readNodeSettings(page), { ...original, address: '0.0.0.0', port: [8080, 8443] });
+        await nodeSettingsTab(page, 'Fields');
+        await replaceText(page, 820, (port[0] + port[1]) / 2, '');
+        await replaceText(page, 820, (range[0] + range[1]) / 2, '[9000, 9002]');
+        const changed = { ...original, address: '0.0.0.0', 'port-range': [9000, 9002] };
+        delete changed.port;
+        assert.deepEqual(await readNodeSettings(page), changed);
+        await submitNodeSettings(page);
+        await status(page, /Selected connector\. Type TcpListener\. Unsaved changes\./);
+        await saveGraphChanges(page);
+        const save = await preview.action(1);
+        assertRequest(save.request, { action: 'save_core_config', id: 8, revision: 'connector', config: {
+            ...config, nodes: [{ ...config.nodes[0], settings: changed }],
+        } });
+    } finally {
+        await page.close();
+    }
+});
+
 test('inserts address shortcuts inside a weighted destination without changing other fields', async () => {
     const page = await workspace.browser.newPage({ viewport: coreDesktop, permissions: ['clipboard-read', 'clipboard-write'] });
     try {
@@ -2072,13 +2299,17 @@ test('inserts address shortcuts inside a weighted destination without changing o
             addresses: [{ address: 'example.org', port: 443, weight: 2 }],
             'imported-extra': true,
         };
-        const { preview, config } = await openFixtureNodeSettings(page, 'UdpConnector', original, workspace.waterwallSchematic);
+        const schematic = structuredClone(workspace.waterwallSchematic);
+        const destinations = schematic.nodes.UdpConnector.fields.find(field => field.key === 'addresses');
+        for (const key of ['address', 'port']) {
+            destinations.children.find(field => field.key === key).legacy = true;
+        }
+        const { preview, config } = await openFixtureNodeSettings(page, 'UdpConnector', original, schematic);
         const { top, bottom } = await dialogFrame(page, 0);
-        const inputs = () => verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
         const [weighted] = await verticalRuns(page, 820, top + 125, bottom - 50, [43, 39, 48], 24);
-        assert.ok(weighted, 'Expected Weighted destinations as the first current connector setting.');
+        assert.ok(weighted, 'Expected Weighted destinations below the direct endpoint fields.');
         await click(page, 820, (weighted[0] + weighted[1]) / 2);
-        const [address, nestedPort] = await inputs();
+        const [address, nestedPort] = await verticalRuns(page, 820, weighted[1], bottom - 50, [13, 11, 14], 18);
         assert.ok(nestedPort, 'Expected the weighted destination address and port inputs.');
         const buttons = await addressShortcutButtons(page, address, nestedPort);
         await click(page, buttons[1].x, buttons[1].y);

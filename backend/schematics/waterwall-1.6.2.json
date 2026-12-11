@@ -1674,6 +1674,10 @@
       "fields": [
         {
           "case_insensitive": true,
+          "choice_aliases": {
+            "passive": ["drop", "packet-drop", "silent", "calm"],
+            "active": ["close", "aggressive", "kill", "kill-connection"]
+          },
           "choices": [
             "passive",
             "drop",
@@ -3382,6 +3386,9 @@
     "HeaderClient": {
       "fields": [
         {
+          "choice_aliases": {
+            "proxy-protocol-v2": ["proxy-protocol"]
+          },
           "choices": [
             "src_context->port",
             "line->src_ctx->port",
@@ -3670,6 +3677,12 @@
             },
             {
               "case_insensitive": true,
+              "choice_aliases": {
+                "query": ["query-parameter", "query-param", "param"],
+                "header": ["http-header"],
+                "cookie": ["cookies"],
+                "path": ["path-segment", "path-template"]
+              },
               "choices": [
                 "query",
                 "header",
@@ -3697,6 +3710,12 @@
             },
             {
               "case_insensitive": true,
+              "choice_aliases": {
+                "query": ["query-parameter", "query-param", "param"],
+                "header": ["http-header"],
+                "cookie": ["cookies"],
+                "path": ["path-segment", "path-template"]
+              },
               "choices": [
                 "query",
                 "header",
@@ -3754,6 +3773,12 @@
             },
             {
               "case_insensitive": true,
+              "choice_aliases": {
+                "query": ["query-parameter", "query-param", "param"],
+                "header": ["http-header"],
+                "cookie": ["cookies"],
+                "path": ["path-segment", "path-template"]
+              },
               "choices": [
                 "query",
                 "header",
@@ -4486,6 +4511,12 @@
             },
             {
               "case_insensitive": true,
+              "choice_aliases": {
+                "query": ["query-parameter", "query-param", "param"],
+                "header": ["http-header"],
+                "cookie": ["cookies"],
+                "path": ["path-segment", "path-template"]
+              },
               "choices": [
                 "query",
                 "header",
@@ -4513,6 +4544,12 @@
             },
             {
               "case_insensitive": true,
+              "choice_aliases": {
+                "query": ["query-parameter", "query-param", "param"],
+                "header": ["http-header"],
+                "cookie": ["cookies"],
+                "path": ["path-segment", "path-template"]
+              },
               "choices": [
                 "query",
                 "header",
@@ -4570,6 +4607,12 @@
             },
             {
               "case_insensitive": true,
+              "choice_aliases": {
+                "query": ["query-parameter", "query-param", "param"],
+                "header": ["http-header"],
+                "cookie": ["cookies"],
+                "path": ["path-segment", "path-template"]
+              },
               "choices": [
                 "query",
                 "header",
@@ -4928,6 +4971,9 @@
           "minimum": 0.0
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -4949,6 +4995,9 @@
           "label": "Upstream ACK flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -4970,6 +5019,9 @@
           "label": "Upstream CWR flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -4991,6 +5043,9 @@
           "label": "Upstream ECE flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5012,6 +5067,9 @@
           "label": "Upstream FIN flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5033,6 +5091,9 @@
           "label": "Upstream PSH flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5054,6 +5115,9 @@
           "label": "Upstream RST flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5075,6 +5139,9 @@
           "label": "Upstream SYN flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5096,6 +5163,9 @@
           "label": "Upstream URG flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5117,6 +5187,9 @@
           "label": "Downstream ACK flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5138,6 +5211,9 @@
           "label": "Downstream CWR flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5159,6 +5235,9 @@
           "label": "Downstream ECE flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5180,6 +5259,9 @@
           "label": "Downstream FIN flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5201,6 +5283,9 @@
           "label": "Downstream PSH flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5222,6 +5307,9 @@
           "label": "Downstream RST flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -5243,6 +5331,9 @@
           "label": "Downstream SYN flag"
         },
         {
+          "choice_aliases": {
+            "toggle": ["flip", "switch"]
+          },
           "choices": [
             "off",
             "on",
@@ -6430,6 +6521,12 @@
           "required": true
         },
         {
+          "choice_aliases": {
+            "UDP": ["udp"],
+            "TCP": ["tcp"],
+            "ICMP": ["icmp"],
+            "ALL": ["all"]
+          },
           "choices": ["UDP", "TCP", "ICMP", "ALL", "udp", "tcp", "icmp", "all"],
           "key": "protocol-number",
           "kind": "choice",
@@ -6458,6 +6555,9 @@
           "minimum": 0.0
         },
         {
+          "choice_aliases": {
+            "random": ["RANDOM"]
+          },
           "choices": ["random", "RANDOM"],
           "hint": "Required for TCP, UDP and ALL.",
           "key": "src-port",
@@ -6887,6 +6987,9 @@
     "PingClient": {
       "fields": [
         {
+          "choice_aliases": {
+            "echo-request": ["echo"]
+          },
           "choices": [
             "echo-reply", "destination-unreachable", "source-quench", "redirect", "alternate-host-address",
             "echo-request", "echo", "router-advertisement", "router-solicitation", "time-exceeded",
@@ -7291,6 +7394,9 @@
     "PingServer": {
       "fields": [
         {
+          "choice_aliases": {
+            "echo-request": ["echo"]
+          },
           "choices": [
             "echo-reply", "destination-unreachable", "source-quench", "redirect", "alternate-host-address",
             "echo-request", "echo", "router-advertisement", "router-solicitation", "time-exceeded",
@@ -8229,6 +8335,10 @@
         {
           "aliases": ["method"],
           "case_insensitive": true,
+          "choice_aliases": {
+            "chacha20-poly1305": ["chacha20poly1305"],
+            "aes-gcm": ["aes256gcm", "aes-256-gcm"]
+          },
           "choices": ["chacha20-poly1305", "aes-gcm", "chacha20poly1305", "aes256gcm", "aes-256-gcm"],
           "default": "chacha20-poly1305",
           "hint": "Default chacha20-poly1305.",
@@ -8515,6 +8625,10 @@
         {
           "aliases": ["method"],
           "case_insensitive": true,
+          "choice_aliases": {
+            "chacha20-poly1305": ["chacha20poly1305"],
+            "aes-gcm": ["aes256gcm", "aes-256-gcm"]
+          },
           "choices": ["chacha20-poly1305", "aes-gcm", "chacha20poly1305", "aes256gcm", "aes-256-gcm"],
           "default": "chacha20-poly1305",
           "hint": "Default chacha20-poly1305.",
@@ -9238,6 +9352,10 @@
         {
           "aliases": ["proto"],
           "case_insensitive": true,
+          "choice_aliases": {
+            "tcp": ["connect"],
+            "udp": ["udp-associate"]
+          },
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
           "default": "tcp",
           "hint": "Default TCP.",
@@ -9494,6 +9612,9 @@
           "required": true
         },
         {
+          "choice_aliases": {
+            "passthrough": ["pass", "pass-through"]
+          },
           "choices": ["passthrough", "pass", "pass-through", "close"],
           "default": "passthrough",
           "hint": "Passthrough by default.",
@@ -9539,6 +9660,10 @@
     "SpeedLimit": {
       "fields": [
         {
+          "choice_aliases": {
+            "per-connection": ["per-line"],
+            "all-connections": ["all-lines"]
+          },
           "choices": ["per-connection", "per-line", "all-connections", "all-lines", "per-worker"],
           "key": "limit-mode",
           "kind": "choice",
@@ -9611,6 +9736,10 @@
     "SpeedTestClient": {
       "fields": [
         {
+          "choice_aliases": {
+            "tcp": ["TCP"],
+            "udp": ["UDP"]
+          },
           "choices": ["tcp", "TCP", "udp", "UDP"],
           "default": "tcp",
           "hint": "TCP by default.",
@@ -9619,6 +9748,11 @@
           "label": "Transport"
         },
         {
+          "choice_aliases": {
+            "upload": ["UPLOAD", "send"],
+            "download": ["DOWNLOAD", "receive"],
+            "bidirectional": ["both", "BOTH"]
+          },
           "choices": ["upload", "UPLOAD", "send", "download", "DOWNLOAD", "receive", "bidirectional", "both", "BOTH"],
           "default": "upload",
           "hint": "Upload by default.",
@@ -9971,8 +10105,7 @@
           "hint": "Address, hostname, src_context->address or dest_context->address.",
           "key": "address",
           "kind": "text",
-          "label": "Destination address",
-          "legacy": true
+          "label": "Destination address"
         },
         {
           "choices": ["src_context->port", "dest_context->port"],
@@ -9981,8 +10114,7 @@
           "kind": "port",
           "label": "Destination port",
           "maximum": 65535.0,
-          "minimum": 1.0,
-          "legacy": true
+          "minimum": 1.0
         },
         {
           "aliases": ["adresses", "destinations"],
@@ -11591,6 +11723,12 @@
         },
         {
           "case_insensitive": true,
+          "choice_aliases": {
+            "TLSv1": ["1.0", "TLS1.0"],
+            "TLSv1.1": ["1.1", "TLS1.1"],
+            "TLSv1.2": ["1.2", "TLS1.2"],
+            "TLSv1.3": ["1.3", "TLS1.3"]
+          },
           "choices": [
             "TLSv1",
             "TLSv1.1",
@@ -11613,6 +11751,12 @@
         },
         {
           "case_insensitive": true,
+          "choice_aliases": {
+            "TLSv1": ["1.0", "TLS1.0"],
+            "TLSv1.1": ["1.1", "TLS1.1"],
+            "TLSv1.2": ["1.2", "TLS1.2"],
+            "TLSv1.3": ["1.3", "TLS1.3"]
+          },
           "choices": [
             "TLSv1",
             "TLSv1.1",
@@ -12089,6 +12233,10 @@
         {
           "aliases": ["proto"],
           "case_insensitive": true,
+          "choice_aliases": {
+            "tcp": ["connect"],
+            "udp": ["udp-associate"]
+          },
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
           "default": "tcp",
           "hint": "Default TCP.",
@@ -12569,8 +12717,7 @@
           "hint": "Address, hostname, src_context->address or dest_context->address.",
           "key": "address",
           "kind": "text",
-          "label": "Destination address",
-          "legacy": true
+          "label": "Destination address"
         },
         {
           "allow_random_port": true,
@@ -12580,8 +12727,7 @@
           "kind": "port",
           "label": "Destination port",
           "maximum": 65535.0,
-          "minimum": 1.0,
-          "legacy": true
+          "minimum": 1.0
         },
         {
           "aliases": ["adresses", "destinations"],
@@ -13211,6 +13357,10 @@
         {
           "aliases": ["proto"],
           "case_insensitive": true,
+          "choice_aliases": {
+            "tcp": ["connect"],
+            "udp": ["udp-associate"]
+          },
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
           "default": "tcp",
           "hint": "Default TCP.",
@@ -13538,6 +13688,10 @@
         {
           "aliases": ["proto"],
           "case_insensitive": true,
+          "choice_aliases": {
+            "tcp": ["connect"],
+            "udp": ["udp-associate"]
+          },
           "choices": ["tcp", "udp", "dest_context->protocol", "connect", "udp-associate", "line->dest_ctx->protocol"],
           "default": "tcp",
           "hint": "Default TCP.",

@@ -3235,6 +3235,89 @@ async function expectStartupFailure(args, diagnostic, executable = backend) {
     });
 }
 
+test('validates canonical node choice aliases, including nested fields and alias defaults', async () => {
+    const source = await readFile(bundledSchematicFile, 'utf8');
+    const directory = await mkdtemp(join(cwd, 'check-choice-aliases-'));
+    const candidate = join(directory, 'waterwall-1.6.0.json');
+    const check = () => run(backend, ['--check-schematic', candidate], { cwd, timeout });
+    const fixture = {
+        key: 'fixture-choice', label: 'Fixture choice', kind: 'choice',
+        choices: ['per-line', 'per-connection', 'all-lines'],
+        choice_aliases: { 'per-line': ['per-connection'] },
+    };
+    async function writeField(edit = field => field, nested = false) {
+        const document = parseSchematic(source);
+        const field = edit(structuredClone(fixture));
+        document.nodes.Template.fields.push(nested
+            ? { key: 'rows', label: 'Rows', kind: 'object_list', children: [field] } : field);
+        await writeFile(candidate, JSON.stringify(document));
+    }
+    async function accepts(edit, nested = false) {
+        await writeField(edit, nested);
+        assert.equal((await check()).stdout, 'WaterWall schematic is valid.\n');
+    }
+    async function rejects(edit, diagnostic, nested = false) {
+        await writeField(edit, nested);
+        await assert.rejects(check(), { stderr: diagnostic, stdout: '' });
+    }
+
+    await accepts();
+    await accepts(field => ({ ...field, default: 'per-connection' }), true);
+    await accepts(field => ({ ...field, case_insensitive: true, default: 'PER-CONNECTION' }));
+    await accepts(field => ({ ...field, kind: 'text' }));
+    await accepts(field => ({ ...field, kind: 'port', default: 'per-connection' }));
+    await accepts(field => ({ ...field, choice_aliases: {} }));
+    await accepts(field => ({ ...field, choices: ['ipv4', 'IPv4'], case_insensitive: true,
+        choice_aliases: { ipv4: ['IPv4'] }, default: 'IPV4' }));
+    for (const metadata of [null, [], ['per-line']]) {
+        await rejects(field => ({ ...field, choice_aliases: metadata }), /object of choice alias groups/);
+    }
+    await rejects(field => ({ ...field, kind: 'boolean' }), /choice, text, or port field/);
+    for (const metadata of [
+        { 'per-line': [] }, { 'per-line': 'per-connection' }, { 'per-line': null },
+    ]) {
+        await rejects(field => ({ ...field, choice_aliases: metadata }), /nonempty array of choice aliases/);
+    }
+    await rejects(field => ({ ...field, choice_aliases: { 'per-line': [42] } }), /Expected a string/);
+    for (const metadata of [
+        { '': ['per-connection'] }, { 'per\0line': ['per-connection'] },
+    ]) {
+        await rejects(field => ({ ...field, choice_aliases: metadata }), /nonempty canonical choice/);
+    }
+    for (const metadata of [
+        { 'per-line': [''] }, { 'per-line': ['per-line'] },
+        { 'per-line': ['per-connection', 'per-connection'] },
+    ]) {
+        await rejects(field => ({ ...field, choice_aliases: metadata }), /nonempty and distinct/);
+    }
+    for (const metadata of [
+        { missing: ['per-connection'] }, { 'per-line': ['missing'] },
+    ]) {
+        await rejects(field => ({ ...field, choice_aliases: metadata }), /accepted, non-legacy choices/, true);
+    }
+    for (const legacy of ['per-line', 'per-connection']) {
+        await rejects(field => ({ ...field, legacy_choices: [legacy] }), /accepted, non-legacy choices/);
+    }
+    for (const metadata of [
+        { 'per-line': ['per-connection'], 'all-lines': ['per-connection'] },
+        { 'per-line': ['per-connection'], 'per-connection': ['all-lines'] },
+    ]) {
+        await rejects(field => ({ ...field, choice_aliases: metadata }), /groups must not overlap/);
+    }
+    const caseGroups = field => ({ ...field, choices: ['ipv4', 'IPv4', 'v4', 'inet'],
+        choice_aliases: { ipv4: ['v4'], IPv4: ['inet'] } });
+    await accepts(caseGroups);
+    await rejects(field => ({ ...caseGroups(field), case_insensitive: true }), /groups must not overlap/);
+
+    // Missing metadata in old caches can inherit only complete, compatible groups.
+    const cached = parseSchematic(source);
+    const limit = cached.nodes.SpeedLimit.fields.find(field => field.key === 'limit-mode');
+    delete limit.choice_aliases;
+    limit.choices = ['per-connection'];
+    await writeFile(candidate, JSON.stringify(cached));
+    assert.equal((await check()).stdout, 'WaterWall schematic is valid.\n');
+});
+
 test('validates choice controls and offline user mappings in release schematics', async () => {
     const source = await readFile(bundledSchematicFile, 'utf8');
     const schematic = parseSchematic(source);

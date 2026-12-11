@@ -137,6 +137,55 @@ bool valid_default(const Field& field, const Json& value)
     }
 }
 
+void load_choice_aliases(WaterWallSchematic& source, Field& field, const Json& item, const Json& reference)
+{
+    const bool explicit_groups = item.contains("choice_aliases");
+    const auto& groups = schematic_field(explicit_groups ? item : reference, "choice_aliases");
+    if (!explicit_groups && groups.is_null()) {
+        return;
+    }
+    require(groups.is_object(), "Expected an object of choice alias groups.");
+    require(groups.empty() || field.kind == Kind::choice || field.kind == Kind::text || field.kind == Kind::port,
+            "Choice aliases require a choice, text, or port field.");
+    const auto accepted = [&](std::string_view name) {
+        return std::ranges::any_of(field.choices, [&](const char* choice) { return name == choice; });
+    };
+    const auto current = [&](std::string_view name) {
+        return !std::ranges::any_of(field.legacy_choices, [&](const char* choice) {
+            return node_settings::detail::equal_choice(field, name, choice);
+        });
+    };
+    std::vector<std::string_view> grouped_values;
+    for (const auto& [canonical, aliases] : groups.items()) {
+        require(!canonical.empty() && canonical.find('\0') == std::string::npos,
+                "Choice alias groups need a nonempty canonical choice.");
+        require(aliases.is_array() && !aliases.empty(), "Expected a nonempty array of choice aliases.");
+        std::vector<const char*> names;
+        std::set<std::string_view> spellings{canonical};
+        bool available = accepted(canonical) && current(canonical);
+        for (const auto& alias : aliases) {
+            const auto* name = text(alias);
+            require(*name && spellings.insert(name).second, "Choice aliases must be nonempty and distinct.");
+            available = available && accepted(name) && current(name);
+            names.push_back(name);
+        }
+        if (!available && !explicit_groups) {
+            // Old caches can narrow the choices. Inherit only complete, current groups.
+            continue;
+        }
+        require(available, "Choice aliases must reference accepted, non-legacy choices.");
+        for (const auto spelling : spellings) {
+            require(!std::ranges::any_of(grouped_values, [&](std::string_view previous) {
+                        return node_settings::detail::equal_choice(field, spelling, previous);
+                    }),
+                    "Choice alias groups must not overlap.");
+        }
+        grouped_values.insert(grouped_values.end(), spellings.begin(), spellings.end());
+        auto& stored = source.choice_lists.emplace_back(std::move(names));
+        field.choice_aliases.push_back({canonical.c_str(), stored});
+    }
+}
+
 std::vector<Field> fields(WaterWallSchematic& source, const Json& definitions, const Json& reference_fields,
                           unsigned depth = 0)
 {
@@ -199,6 +248,7 @@ std::vector<Field> fields(WaterWallSchematic& source, const Json& definitions, c
         };
         field.legacy_choices = legacy_options("legacy_choices", field.choices);
         field.legacy_aliases = legacy_options("legacy_aliases", field.aliases);
+        load_choice_aliases(source, field, item, reference);
         if (const auto fallback = item.find("default"); fallback != item.end()) {
             require(valid_default(field, *fallback),
                     "Invalid default for node field " + std::string(field.key) + '.');
@@ -214,6 +264,30 @@ std::vector<Field> fields(WaterWallSchematic& source, const Json& definitions, c
         result.push_back(std::move(field));
     }
     return result;
+}
+
+void retain_endpoint_fields(std::string_view type, std::vector<Field>& fields)
+{
+    constexpr std::array<std::string_view, 6> endpoint_types{
+        "TcpListener", "UdpListener", "TcpUdpListener", "TcpConnector", "UdpConnector", "TcpUdpConnector"};
+    if (std::ranges::find(endpoint_types, type) == endpoint_types.end()) {
+        return;
+    }
+    // Wave keeps essential endpoint controls current, including when an older cached
+    // schematic follows upstream wording that calls the single-destination form legacy.
+    for (auto& field : fields) {
+        const std::string_view key = field.key;
+        if (key == "address" || key == "port" || key == "port-range") {
+            field.legacy = false;
+        } else if (key == "addresses" && field.kind == Kind::object_list) {
+            for (auto& child : field.children) {
+                const std::string_view child_key = child.key;
+                if (child_key == "address" || child_key == "port") {
+                    child.legacy = false;
+                }
+            }
+        }
+    }
 }
 
 std::vector<NodeLinkField> links(const Json& definitions, const Json& nodes)
@@ -349,8 +423,12 @@ std::shared_ptr<const WaterWallSchematic> prepare_waterwall_schematic(Json docum
                 next->types.push_back(name);
             }
             const auto& reference = schematic_field(reference_node, "fields");
+            auto node_fields = fields(*next, definition.at("fields"), reference);
+            if (!legacy) {
+                retain_endpoint_fields(name, node_fields);
+            }
             next->nodes.emplace(name,
-                                WaterWallSchematic::Node{fields(*next, definition.at("fields"), reference),
+                                WaterWallSchematic::Node{std::move(node_fields),
                                                          links(definition.at("links"), definitions), legacy});
         } catch (const std::exception& error) {
             throw std::runtime_error(name + ": " + error.what());

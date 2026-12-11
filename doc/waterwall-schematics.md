@@ -138,6 +138,87 @@ a graph-visible target. A `branch` carries traffic and a `reference` names
 a dependency. Review the corresponding examples in the bundled file for
 nested settings objects, arrays of routes, and conditional links.
 
+### Equivalent option names
+
+Represent one behavior with one selectable option in every guided node form,
+including nested fields and the shortcut buttons for `text` and `port` fields.
+Keep every accepted spelling in `choices`, and group verified equivalent values
+with `choice_aliases`. Each object key is the canonical choice shown in the UI;
+its array contains the other accepted names for that choice.
+
+```json
+{
+  "key": "limit-mode",
+  "label": "Rate limit scope",
+  "kind": "choice",
+  "required": true,
+  "choices": ["per-connection", "per-line", "all-connections", "all-lines", "per-worker"],
+  "choice_aliases": {
+    "per-connection": ["per-line"],
+    "all-connections": ["all-lines"]
+  }
+}
+```
+
+Wave shows `per-connection`, `all-connections`, and `per-worker` for this
+field. A `?` beside a grouped option explains its aliases. An existing alias
+selects the same visible option, but opening the form or editing another field
+preserves the original JSON spelling. Choosing a different option writes that
+option's canonical spelling. Unknown custom values retain their existing editor
+behavior.
+
+Use this metadata only for values with the same meaning in the exact release
+parser. Check every nested field and shortcut list during a schematic audit.
+Do not infer equivalence from similar names, a shared numeric result in different
+contexts, or behavior that coincides only with particular settings. Prefer the
+current documented spelling; when several names are equally current, choose a
+clear, stable representative. For example, `proxy-protocol-v2` makes the header
+version explicit, while `proxy-protocol` remains an accepted alias.
+
+Canonical names and aliases must be distinct members of the field's `choices`.
+An alias belongs to one canonical value and cannot itself be a canonical value;
+chains and cycles are invalid. Keep deprecated and compatibility-only values in
+`legacy_choices`, outside these current-option groups. Their JSON-only behavior
+continues to apply. `choice_aliases` describes option values; the existing
+`aliases` property describes alternate setting keys.
+
+Preserve the parser's case rules. For example, PacketGenerator accepts `TCP` and
+`tcp`, but does not accept arbitrary mixed case. List `tcp` as an explicit alias
+of `TCP` and keep `case_insensitive` false. A parser that really accepts any case
+can use `case_insensitive` together with equivalent-name groups.
+
+#### Bundled release audit
+
+The grouped choices were checked against WaterWall 1.6.0 commit
+`f4a5b3b1a4949d520ad5cd0c60afff8bc921290d` and 1.6.2 commit
+`10a5d4a4fff88fc8e6a76ea7af0d416c75792006`. The relevant parsers below are
+unchanged between those commits, except for the ICMP type names added in 1.6.2.
+Paths are relative to the upstream WaterWall source. Review their tagged
+`description.md` files as well when carrying these groups into another release.
+
+| Node or fields | Canonical choices with alternate names | Parser evidence |
+| --- | --- | --- |
+| SpeedLimit `limit-mode` | `per-connection` (`per-line`); `all-connections` (`all-lines`) | `tunnels/SpeedLimit/instance/create.c`, `parseLimitMode` |
+| BlackHole `mode` | `passive` (`drop`, `packet-drop`, `silent`, `calm`); `active` (`close`, `aggressive`, `kill`, `kill-connection`) | `tunnels/BlackHole/instance/create.c`, `parseBlackHoleMode` |
+| HeaderClient `data` | `proxy-protocol-v2` (`proxy-protocol`) | `tunnels/HeaderClient/common/helpers.c`, data-mode switch |
+| HttpClient and HttpServer split placement fields | `query` (`query-parameter`, `query-param`, `param`); `header` (`http-header`); `cookie` (`cookies`); `path` (`path-segment`, `path-template`) | Both nodes' `instance/create.c`, `parseSplitPlacement` |
+| IpManipulator TCP bit actions | `toggle` (`flip`, `switch`) in all upstream and downstream bit fields | `tunnels/IpManipulator/instance/create.c`, `parseTcpBitActionField` |
+| PacketGenerator protocol and source port | `UDP`, `TCP`, `ICMP`, `ALL` (their lowercase spellings); `random` (`RANDOM`) | `tunnels/PacketGenerator/instance/create.c`, protocol and source-port readers |
+| RealityClient and RealityServer `algorithm` | `chacha20-poly1305` (`chacha20poly1305`); `aes-gcm` (`aes256gcm`, `aes-256-gcm`) | Both nodes' `instance/create.c`, `parseAlgorithmFromSettings` |
+| Socks5Client, TrojanClient, VlessClient, VmessClient `protocol` | `tcp` (`connect`); `udp` (`udp-associate`) | Each node's `instance/create.c`, protocol parser |
+| SoftIpLimiter `on-identification-failure` | `passthrough` (`pass`, `pass-through`) | `tunnels/SoftIpLimiter/instance/create.c`, identification-failure parser |
+| SpeedTestClient mode and direction | `tcp` (`TCP`); `udp` (`UDP`); `upload` (`UPLOAD`, `send`); `download` (`DOWNLOAD`, `receive`); `bidirectional` (`both`, `BOTH`) | `tunnels/SpeedTestClient/instance/create.c`, mode and direction parsers |
+| TlsServer minimum and maximum versions | `TLSv1` (`1.0`, `TLS1.0`); the corresponding `TLSv1.1`, `TLSv1.2`, and `TLSv1.3` groups | `tunnels/TlsServer/instance/create.c`, `parseTlsVersionString` |
+| PingClient and PingServer `icmp-type`, 1.6.2 only | `echo-request` (`echo`) | `tunnels/Internals/PingCommon/src/ping_ipv4_config.c`, `kIcmpTypes` |
+
+Keep these similar-looking choices separate: DNS `native`, `direct`, and
+`chain` select distinct policies (`ww/net/dns_policy.c`); LoggerTunnel `file`
+and `tcp-payload-file` select different output modes; RealityServer `sequence`
+and `counter` select different nonce policies. VMess `none` and `zero` differ in
+framing and chunk flags (`VmessClient/instance/create.c`, `parseSecurity`).
+ICMP code names depend on the ICMP type (`pingipv4ReadCode`), so code names that
+share an integer across types are not aliases.
+
 ### Legacy compatibility
 
 Mark a deprecated or obsolete node with `"legacy": true` at the node level.
@@ -158,9 +239,28 @@ follow the release parser and documentation.
 For example, `IpOverrider` keeps its current `up` and `down` rule groups and
 shared `chance` and `only120` options. Its old top-level `direction`, `mode`,
 `ipv4`, and `ipv6` fields are JSON-only. `UdpStatelessSocket` is a legacy node.
-The TCP and UDP connector single-destination forms are documented as legacy;
-use their weighted `addresses` array in guided forms. `TcpUdpConnector`
-documents the direct address/port form as a current interface and retains it.
+
+#### Listener and connector endpoint fields
+
+Wave treats primary `address` and `port` fields on current listener and connector
+nodes as current, always-visible controls. This explicit Wave product policy
+overrides the upstream wording that calls the TcpConnector and UdpConnector
+single-destination forms legacy, pending correction of that wording. Both forms
+remain supported by the exact 1.6.0 and 1.6.2 parsers.
+
+This policy covers `TcpConnector`, `UdpConnector`, `TcpUdpConnector`,
+`TcpListener`, `UdpListener`, and `TcpUdpListener`. Keep their primary endpoint
+fields out of legacy classifications, including in older cached schematics.
+Nested destination `address` and `port` fields remain current too. The other
+legacy classifications are unchanged: this exception does not expose deprecated
+nodes, obsolete settings, or alternate field names such as `adresses` and
+`destinations`.
+
+For connectors, a top-level `address` and `port` pair and a weighted `addresses`
+list remain mutually exclusive. Wave displays both supported forms, validates
+that the configuration chooses one, and preserves the existing JSON until the
+operator edits it. A single destination can use the direct pair; multiple
+weighted destinations use the list with a positive `weight` for every entry.
 
 ## Record core and integration behavior
 
@@ -269,7 +369,9 @@ adapter or format change before that release can use it.
    normalization, edge values, branch links, and preserved imported configs.
    Check that dropdowns and special value buttons mark the release's fixed
    defaults, that choosing a marked option writes the value to Settings JSON,
-   and that clearing the field removes the override.
+   and that clearing the field removes the override. Verify that synonymous
+   choices appear once, their `?` hints list the aliases, and unrelated edits
+   preserve imported alias spellings, including in nested fields and shortcuts.
    Open the core settings, configure and start a minimal chain, check log
    sources, and exercise the offline and live user views if supported. Include
    examples and fixtures from the exact tag and keep any compatibility tests
@@ -296,11 +398,16 @@ switching away from and back to that release.
 
 The native Wave executable embeds the reviewed 1.6.0 schematic and seeds
 its cache from that copy on a fresh installation. For a cached schematic with
-the same release and source, Wave can also use its bundled dropdown defaults
-and text shortcuts when the matching node and field omit them. Wave also uses
-the bundled release's legacy presentation annotations when an older cached
-schematic omits them. Explicit cached metadata takes precedence. To provision 1.6.0
-offline, put the executable with execute permission at
+the same release and source, Wave can also use its bundled dropdown defaults,
+text shortcuts, and choice-alias groups when the matching node and field omit
+them. Alias groups are inherited only when all their choices remain available.
+Wave also uses the bundled release's legacy presentation annotations when an
+older cached schematic omits them. Explicit cached metadata takes precedence,
+except that primary listener and connector endpoint fields follow the
+[current-field policy](#listener-and-connector-endpoint-fields) even when an old
+cache marks them legacy. An empty `choice_aliases` object suppresses alias-group
+inheritance. To provision
+1.6.0 offline, put the executable with execute permission at
 `waterwall_bin/1.6.0/Waterwall`. For another release, provide its reviewed
 schematic and its executable together in `waterwall_bin/<version>/`.
 

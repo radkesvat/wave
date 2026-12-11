@@ -36,6 +36,11 @@ enum class Kind {
     node_target,
 };
 
+struct ChoiceAliases {
+    const char* canonical;
+    std::span<const char* const> aliases{};
+};
+
 struct Field {
     const char* key;
     const char* label;
@@ -56,6 +61,7 @@ struct Field {
     bool legacy = false;
     std::span<const char* const> legacy_choices{};
     std::span<const char* const> legacy_aliases{};
+    std::vector<ChoiceAliases> choice_aliases{};
 };
 
 inline const char* field_key(const nlohmann::json& object, const Field& field)
@@ -92,6 +98,12 @@ inline char lower_ascii(char character)
     return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
 }
 
+inline bool equal_choice(const Field& field, std::string_view left, std::string_view right)
+{
+    return field.case_insensitive ? std::ranges::equal(left, right, {}, lower_ascii, lower_ascii)
+                                  : left == right;
+}
+
 inline bool choice_value(const nlohmann::json& value, const Field& field)
 {
     if (!text_value(value)) {
@@ -99,8 +111,7 @@ inline bool choice_value(const nlohmann::json& value, const Field& field)
     }
     const auto& input = value.get_ref<const std::string&>();
     return std::ranges::any_of(field.choices, [&](std::string_view choice) {
-        return field.case_insensitive ? std::ranges::equal(input, choice, {}, lower_ascii, lower_ascii)
-                                      : input == choice;
+        return equal_choice(field, input, choice);
     });
 }
 
@@ -218,6 +229,35 @@ inline std::string validate_fields(std::span<const Field> fields, const nlohmann
 namespace wave::node_settings {
 
 std::span<const Field> fields(std::string_view type);
+
+// Resolve a spelling for display only. Callers keep the stored JSON value until it is edited.
+inline const char* canonical_choice(const Field& field, std::string_view value)
+{
+    for (const auto& group : field.choice_aliases) {
+        if (detail::equal_choice(field, value, group.canonical) ||
+            std::ranges::any_of(group.aliases, [&](const char* alias) {
+                return detail::equal_choice(field, value, alias);
+            })) {
+            return group.canonical;
+        }
+    }
+    for (const auto* option : field.choices) {
+        if (detail::equal_choice(field, value, option)) {
+            return option;
+        }
+    }
+    return nullptr;
+}
+
+inline std::span<const char* const> choice_aliases(const Field& field, std::string_view canonical)
+{
+    for (const auto& group : field.choice_aliases) {
+        if (detail::equal_choice(field, canonical, group.canonical)) {
+            return group.aliases;
+        }
+    }
+    return {};
+}
 
 inline bool valid_value(const nlohmann::json& value, const Field& field)
 {

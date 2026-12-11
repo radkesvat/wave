@@ -1166,19 +1166,67 @@ bool legacy_setting_alias(const spec::Field& setting, const Json& settings)
     });
 }
 
-bool select_setting_option(const char* label, bool selected, bool is_default)
+const char* canonical_setting_choice(const spec::Field& setting, const Json& value)
 {
-    if (!is_default) {
+    const auto* text = value.get_ptr<const std::string*>();
+    return text ? spec::canonical_choice(setting, *text) : nullptr;
+}
+
+bool setting_choice_matches(const spec::Field& setting, const Json& value, std::string_view option)
+{
+    const auto* canonical = canonical_setting_choice(setting, value);
+    return canonical && option == canonical;
+}
+
+bool visible_setting_choice(const spec::Field& setting, const char* option)
+{
+    return !legacy_setting_choice(setting, Json(option)) &&
+           setting_choice_matches(setting, Json(option), option);
+}
+
+std::string setting_choice_help(const spec::Field& setting, std::string_view option)
+{
+    const auto aliases = spec::choice_aliases(setting, option);
+    if (aliases.empty()) {
+        return {};
+    }
+    auto help = std::format("{}\nAliases: ", option);
+    for (std::size_t index = 0; index < aliases.size(); ++index) {
+        if (index != 0) {
+            help += ", ";
+        }
+        help += aliases[index];
+    }
+    help += "\nThese names have the same meaning.";
+    return help;
+}
+
+bool select_setting_option(const char* label, bool selected, bool is_default,
+                           std::string_view aliases_help = {})
+{
+    if (!is_default && aliases_help.empty()) {
         return ImGui::Selectable(label, selected);
     }
 
+    const auto& style = ImGui::GetStyle();
     const auto position = ImGui::GetCursorScreenPos();
-    const float offset = ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().ItemSpacing.x;
-    const float width = offset + ImGui::CalcTextSize(setting_default_hint).x;
-    const bool clicked = ImGui::Selectable(label, selected, ImGuiSelectableFlags_SpanAvailWidth, {width, 0});
-    if (ImGui::IsItemVisible()) {
+    const float label_width = ImGui::CalcTextSize(label, nullptr, true).x;
+    const float offset = label_width + style.ItemSpacing.x;
+    float width = is_default ? offset + ImGui::CalcTextSize(setting_default_hint).x : label_width;
+    ImGuiSelectableFlags flags = ImGuiSelectableFlags_SpanAvailWidth;
+    if (!aliases_help.empty()) {
+        const float help_width = style.ItemSpacing.x + ImGui::CalcTextSize(help_marker_label).x;
+        width = std::max(width, ImGui::GetContentRegionAvail().x - help_width);
+        flags = ImGuiSelectableFlags_None;
+    }
+    const bool clicked = ImGui::Selectable(label, selected, flags, {width, 0});
+    if (is_default && ImGui::IsItemVisible()) {
         ImGui::GetWindowDrawList()->AddText({position.x + offset, position.y},
                                             ImGui::GetColorU32(ImGuiCol_TextDisabled), setting_default_hint);
+    }
+    if (!aliases_help.empty()) {
+        ImGui::SameLine(0, style.ItemSpacing.x);
+        help_marker(aliases_help, false);
     }
     return clicked;
 }
@@ -1193,59 +1241,76 @@ bool edit_setting_choice(Json& settings, const spec::Field& setting, const char*
     const auto option_value = [&](std::size_t index) -> Json {
         return setting.kind == boolean ? Json(index == 0) : Json(options[index]);
     };
+    const auto visible_option = [&](std::size_t index) {
+        return setting.kind == boolean || visible_setting_choice(setting, options[index]);
+    };
     const auto matches_option = [&](const Json& value, std::size_t index) {
-        if (setting.kind != choice || !setting.case_insensitive || !value.is_string()) {
-            return value == option_value(index);
-        }
-        auto option = setting;
-        option.choices = options.subspan(index, 1);
-        return spec::valid_value(value, option);
+        return setting.kind == boolean ? value == option_value(index)
+                                       : setting_choice_matches(setting, value, options[index]);
     };
     std::string unset_label = "Unset";
     const auto* fallback = setting.default_value;
     if (fallback) {
-        const auto value = fallback->is_string() ? fallback->get_ref<const std::string&>() : fallback->dump();
+        const auto* canonical = canonical_setting_choice(setting, *fallback);
+        const auto value = canonical               ? std::string(canonical)
+                           : fallback->is_string() ? fallback->get_ref<const std::string&>()
+                                                   : fallback->dump();
         unset_label = std::format("Default: {}", value);
     }
     const char* preview = setting.required ? "Choose a value" : unset_label.c_str();
     if (!omitted) {
         preview = stored->is_null() && setting.nullable ? "Null" : "Invalid value";
         for (std::size_t i = 0; i < options.size(); ++i) {
-            if (!legacy_setting_choice(setting, option_value(i)) && matches_option(*stored, i)) {
+            if (visible_option(i) && matches_option(*stored, i)) {
                 preview = options[i];
                 break;
             }
         }
     }
-    if (!ImGui::BeginCombo("##value", preview)) {
-        return false;
+    std::string selected_help;
+    const auto* effective = omitted ? fallback : &*stored;
+    if (effective && setting.kind == choice) {
+        if (const auto* canonical = canonical_setting_choice(setting, *effective)) {
+            selected_help = setting_choice_help(setting, canonical);
+        }
+    }
+    if (!selected_help.empty()) {
+        const float help_width =
+            ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(help_marker_label).x;
+        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::CalcItemWidth() - help_width));
     }
     bool changed = false;
-    if (ImGui::Selectable(unset_label.c_str(), omitted) && !omitted) {
-        settings.erase(setting.key);
-        for (const auto* alias : setting.aliases) {
-            if (alias) {
-                settings.erase(alias);
+    if (ImGui::BeginCombo("##value", preview)) {
+        if (ImGui::Selectable(unset_label.c_str(), omitted) && !omitted) {
+            settings.erase(setting.key);
+            for (const auto* alias : setting.aliases) {
+                if (alias) {
+                    settings.erase(alias);
+                }
             }
-        }
-        changed = true;
-    }
-    if (setting.nullable &&
-        ImGui::Selectable("Null", field(settings, key).is_null() && settings.contains(key))) {
-        settings[key] = nullptr;
-        changed = true;
-    }
-    for (std::size_t i = 0; i < options.size(); ++i) {
-        if (legacy_setting_choice(setting, option_value(i))) {
-            continue;
-        }
-        const bool is_default = fallback && matches_option(*fallback, i);
-        if (select_setting_option(options[i], matches_option(field(settings, key), i), is_default)) {
-            settings[key] = option_value(i);
             changed = true;
         }
+        if (setting.nullable &&
+            ImGui::Selectable("Null", field(settings, key).is_null() && settings.contains(key))) {
+            settings[key] = nullptr;
+            changed = true;
+        }
+        for (std::size_t i = 0; i < options.size(); ++i) {
+            if (!visible_option(i)) {
+                continue;
+            }
+            const bool is_default = fallback && matches_option(*fallback, i);
+            const bool selected = matches_option(field(settings, key), i);
+            const auto help =
+                setting.kind == choice ? setting_choice_help(setting, options[i]) : std::string{};
+            if (select_setting_option(options[i], selected, is_default, help) && !selected) {
+                settings[key] = option_value(i);
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
     }
-    ImGui::EndCombo();
+    help_marker(selected_help);
     return changed;
 }
 
@@ -1290,14 +1355,18 @@ const char* choose_special_value(const spec::Field& setting)
     float previous_right = right;
     const char* chosen = nullptr;
     for (const auto* option : setting.choices) {
-        if (legacy_setting_choice(setting, Json(option))) {
+        if (!visible_setting_choice(setting, option)) {
             continue;
         }
-        const bool is_default = setting.default_value && *setting.default_value == option;
+        const bool is_default =
+            setting.default_value && setting_choice_matches(setting, *setting.default_value, option);
+        const auto help = setting_choice_help(setting, option);
+        const float help_width =
+            help.empty() ? 0 : style.ItemInnerSpacing.x + ImGui::CalcTextSize(help_marker_label).x;
         const float label_width = ImGui::CalcTextSize(option, nullptr, true).x;
         const float full_width = label_width + 2 * padding.x + (is_default ? hint_width : 0);
-        const float width = std::min(full_width, available);
-        if (previous_right + style.ItemSpacing.x + width <= right) {
+        const float width = std::min(full_width, std::max(1.0f, available - help_width));
+        if (previous_right + style.ItemSpacing.x + width + help_width <= right) {
             ImGui::SameLine();
         }
         if (theme::button(option, {width, 0})) {
@@ -1305,7 +1374,6 @@ const char* choose_special_value(const spec::Field& setting)
         }
         const auto min = ImGui::GetItemRectMin();
         const auto max = ImGui::GetItemRectMax();
-        previous_right = max.x;
         if (is_default && ImGui::IsItemVisible()) {
             const ImVec4 clip{min.x, min.y, max.x - padding.x, max.y};
             const ImVec2 position{min.x + padding.x + label_width + style.ItemInnerSpacing.x,
@@ -1317,6 +1385,8 @@ const char* choose_special_value(const spec::Field& setting)
         if (width < full_width) {
             ImGui::SetItemTooltip("%s%s", option, is_default ? " (default)" : "");
         }
+        help_marker(help);
+        previous_right = ImGui::GetItemRectMax().x;
     }
     ImGui::PopStyleVar(2);
     ImGui::PopFont();
@@ -1382,7 +1452,10 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
     };
     if ((plain_text || setting.kind == port) && !setting.choices.empty()) {
         if (const auto* option = choose_special_value(setting)) {
-            assign(option);
+            state.invalid_setting_inputs.erase(path);
+            if (!setting_choice_matches(setting, field(settings, key), option)) {
+                assign(option);
+            }
         }
     } else if (setting.kind == integer_or_boolean) {
         if (theme::small_button("Enable")) {
