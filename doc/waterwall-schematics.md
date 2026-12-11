@@ -61,6 +61,12 @@ options before including a type from a registration list or source directory.
 Some runnable types, such as `DomainResolver` and `UserController`, live under
 `tunnels/Internals/`.
 
+The official 1.6.3 Linux builds have 96 runnable types. They enable
+`PreConnectClient` and `PreConnectServer` and remove `UdpStatelessSocket`.
+The 1.6.3 schematic also retains the old `UdpStatelessSocket` definition
+for imported configurations.
+[WaterWall 1.6.3 schematic](../backend/schematics/waterwall-1.6.3.json)
+
 For every included node, record the following in `nodes`.
 
 - Source path and declared previous and next ports, layer groups, and dual-ended
@@ -190,9 +196,10 @@ can use `case_insensitive` together with equivalent-name groups.
 #### Bundled release audit
 
 The grouped choices were checked against WaterWall 1.6.0 commit
-`f4a5b3b1a4949d520ad5cd0c60afff8bc921290d` and 1.6.2 commit
-`10a5d4a4fff88fc8e6a76ea7af0d416c75792006`. The relevant parsers below are
-unchanged between those commits, except for the ICMP type names added in 1.6.2.
+`f4a5b3b1a4949d520ad5cd0c60afff8bc921290d`, 1.6.2 commit
+`10a5d4a4fff88fc8e6a76ea7af0d416c75792006`, and 1.6.3 commit
+`68c1046a994925e2dd80c6b7c481aa53867e3316`. The choice mappings below are
+the same across these releases. The ICMP type names first appear in 1.6.2.
 Paths are relative to the upstream WaterWall source. Review their tagged
 `description.md` files as well when carrying these groups into another release.
 
@@ -209,7 +216,7 @@ Paths are relative to the upstream WaterWall source. Review their tagged
 | SoftIpLimiter `on-identification-failure` | `passthrough` (`pass`, `pass-through`) | `tunnels/SoftIpLimiter/instance/create.c`, identification-failure parser |
 | SpeedTestClient mode and direction | `tcp` (`TCP`); `udp` (`UDP`); `upload` (`UPLOAD`, `send`); `download` (`DOWNLOAD`, `receive`); `bidirectional` (`both`, `BOTH`) | `tunnels/SpeedTestClient/instance/create.c`, mode and direction parsers |
 | TlsServer minimum and maximum versions | `TLSv1` (`1.0`, `TLS1.0`); the corresponding `TLSv1.1`, `TLSv1.2`, and `TLSv1.3` groups | `tunnels/TlsServer/instance/create.c`, `parseTlsVersionString` |
-| PingClient and PingServer `icmp-type`, 1.6.2 only | `echo-request` (`echo`) | `tunnels/Internals/PingCommon/src/ping_ipv4_config.c`, `kIcmpTypes` |
+| PingClient and PingServer `icmp-type`, starting with 1.6.2 | `echo-request` (`echo`) | `tunnels/Internals/PingCommon/src/ping_ipv4_config.c`, `kIcmpTypes` |
 
 Keep these similar-looking choices separate: DNS `native`, `direct`, and
 `chain` select distinct policies (`ww/net/dns_policy.c`); LoggerTunnel `file`
@@ -238,7 +245,12 @@ follow the release parser and documentation.
 
 For example, `IpOverrider` keeps its current `up` and `down` rule groups and
 shared `chance` and `only120` options. Its old top-level `direction`, `mode`,
-`ipv4`, and `ipv6` fields are JSON-only. `UdpStatelessSocket` is a legacy node.
+`ipv4`, and `ipv6` fields are JSON-only. WaterWall 1.6.3 rejects those
+top-level keys at startup. Wave keeps nested `ipv6` in Settings JSON.
+WaterWall parses those fields and applies rewrites only to IPv4 packets.
+`UdpStatelessSocket` opens in Settings JSON even after its removal from the
+1.6.3 core. Migrate these configurations before starting 1.6.3.
+[WaterWall 1.6.3 upgrade notes](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.3)
 
 #### Listener and connector endpoint fields
 
@@ -246,7 +258,7 @@ Wave treats primary `address` and `port` fields on current listener and connecto
 nodes as current, always-visible controls. This explicit Wave product policy
 overrides the upstream wording that calls the TcpConnector and UdpConnector
 single-destination forms legacy, pending correction of that wording. Both forms
-remain supported by the exact 1.6.0 and 1.6.2 parsers.
+remain supported by the exact 1.6.0, 1.6.2, and 1.6.3 parsers.
 
 This policy covers `TcpConnector`, `UdpConnector`, `TcpUdpConnector`,
 `TcpListener`, `UdpListener`, and `TcpUdpListener`. Keep their primary endpoint
@@ -305,6 +317,10 @@ user-management operations in the new config. For older schematics that omit
 the pointer, Wave identifies the grant from the generated token, config name
 and database node. The checkbox is available when Wave can identify one
 such grant unambiguously.
+
+WaterWall 1.6.3 adds the independent `reset-user-traffic` and
+`get-user-with-password` permissions. The APIServer form accepts them by
+exact name. The Wave starter grants the six operations its adapter uses.
 
 When a node enables `user_database` with `auth-json-and-api-v1`, define
 `ui.users.fields.id` with key `id` and path `/id`, and

@@ -608,6 +608,19 @@ defaults and the out-of-order receive buffer limit under **Settings → Core**.
 [WaterWall 1.6.1 upgrade notes](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.1)
 [WaterWall 1.6.2 release](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.2)
 
+**Upgrading to WaterWall 1.6.3.** Before starting the new core, replace
+`UdpStatelessSocket` with `UdpListener`, `UdpConnector`, or both as the
+chain requires. Move legacy `IpOverrider` settings into `up` or `down`
+groups containing `source-ip` or `dest-ip` rules. Wave preserves the old
+JSON so you can edit it. Rebuild any external node libraries for ABI
+revision 14. `TcpListener` and the TCP side of `TcpUdpListener` now
+default to `nodelay: true`. Set `nodelay` to `false` to keep the previous
+default behavior. On Linux, `TcpConnector` and the TCP side of
+`TcpUdpConnector` now cap data discarded during ordinary close linger at
+1 MiB per socket.
+[WaterWall 1.6.3 schematic](../backend/schematics/waterwall-1.6.3.json)
+[WaterWall 1.6.3 release](https://github.com/radkesvat/WaterWall/releases/tag/v1.6.3)
+
 Panel Controls contains separate **Core** and **Panel** groups with titles
 embedded in their borders and a compact row of play (start), pause (stop), and
 restart icons. Play occupies half of the available button width, and Pause and
@@ -1322,14 +1335,16 @@ node --test tests/backend/users-real-core.test.cjs
 
 [Users roster validation and measurements](users-roster-validation.md)
 
-`backend.waterwall-upgrade` validates the WaterWall 1.6.2 schematic in regular
-test runs. Provide an official WaterWall 1.6.0 executable and the official
-WaterWall 1.6.2 Linux ZIP for the host architecture to exercise catalog
-discovery, archive verification, installation, and switching in both directions.
-The test uses the release files locally and starts both cores on loopback.
+`backend.waterwall-upgrade` validates the WaterWall 1.6.2 and 1.6.3 schematics
+in regular test runs. Provide the official WaterWall executables and Linux ZIPs
+for the host architecture to exercise catalog discovery, archive verification,
+installation, and switching in both directions. The tests use the release
+files locally and start the cores on loopback.
 
 ```sh
 WAVE_WATERWALL_V160=/path/to/1.6.0/Waterwall \
-WAVE_WATERWALL_V162_ARCHIVE=/path/to/Waterwall-linux-gcc-x64-old-cpu.zip \
+WAVE_WATERWALL_V162_ARCHIVE=/path/to/1.6.2/Waterwall-linux-gcc-x64-old-cpu.zip \
+WAVE_WATERWALL_V162=/path/to/1.6.2/Waterwall \
+WAVE_WATERWALL_V163_ARCHIVE=/path/to/1.6.3/Waterwall-linux-gcc-x64-old-cpu.zip \
 ctest --preset backend-release -R '^backend.waterwall-upgrade$'
 ```

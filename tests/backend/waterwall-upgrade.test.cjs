@@ -6,36 +6,56 @@ const { delimiter, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview,
-    seedCore, timeout } = require('./auth_fixture.cjs');
+    timeout } = require('./auth_fixture.cjs');
 const { coreReleaseDir, schematicFile } = require('./tls_fixture.cjs');
 
-const previous = '1.6.0';
-const target = '1.6.2';
-const schematicName = `waterwall-${target}.json`;
-const releaseSchematic = join(__dirname, '../../backend/schematics', schematicName);
+const bundledVersion = '1.6.0';
 const packagePlatform = { x64: 'linux-x86_64', arm64: 'linux-aarch64' }[process.arch];
-const previousBinary = process.env.WAVE_WATERWALL_V160;
-const targetArchive = process.env.WAVE_WATERWALL_V162_ARCHIVE;
 const usersNode = 'AuthenticationServer';
 
-test(`validates the WaterWall ${target} release schematic`, async () => {
-    const schematic = JSON.parse(await readFile(releaseSchematic, 'utf8'));
-    assert.equal(schematic.version, target);
-    assert.equal(schematic.source.tag, `v${target}`);
-    assert.deepEqual(Object.keys(schematic.packages).sort(), ['linux-aarch64', 'linux-x86_64']);
-    execFileSync(process.env.WAVE_BACKEND, ['--check-schematic', releaseSchematic], { timeout });
-});
+function releaseSchematic(version) {
+    return join(__dirname, '../../backend/schematics', `waterwall-${version}.json`);
+}
 
-test(`validates WaterWall ${target} core and node settings when saving configs`, async t => {
-    const fixture = await authFixture(t, undefined, { encrypted: false });
-    await mkdir(coreReleaseDir(fixture.backend, target), { mode: 0o700 });
-    await copyFile(releaseSchematic, schematicFile(fixture.backend, target));
+async function selectRelease(fixture, version) {
+    await mkdir(coreReleaseDir(fixture.backend, version), { mode: 0o700 });
+    await copyFile(releaseSchematic(version), schematicFile(fixture.backend, version));
     const settings = JSON.parse(await readFile(fixture.database, 'utf8'));
-    await writeFile(fixture.database, JSON.stringify({ ...settings, waterwall_version: target }));
+    await writeFile(fixture.database, JSON.stringify({ ...settings, waterwall_version: version }));
+}
+
+async function releasePreview(t, version) {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await selectRelease(fixture, version);
     await fixture.start();
     const cookie = await fixtureSession(fixture);
-    const { socket, schematic } = await openPreview(t, fixture.origin, cookie);
-    assert.equal(schematic.version, target);
+    const preview = await openPreview(t, fixture.origin, cookie);
+    assert.equal(preview.schematic.version, version);
+    return preview;
+}
+
+async function createConfig(socket, name) {
+    const created = await requestPreview(socket, 'create_core_config', { name });
+    assert.equal(created.ok, true, created.feedback);
+    const { id } = created.data.server.core.configs.find(profile => profile.name === name);
+    const opened = await requestPreview(socket, 'get_core_config', { id });
+    assert.equal(opened.ok, true, opened.feedback);
+    return { id, ...opened.result };
+}
+
+for (const version of ['1.6.2', '1.6.3']) {
+    test(`validates the WaterWall ${version} release schematic`, async () => {
+        const path = releaseSchematic(version);
+        const schematic = JSON.parse(await readFile(path, 'utf8'));
+        assert.equal(schematic.version, version);
+        assert.equal(schematic.source.tag, `v${version}`);
+        assert.deepEqual(Object.keys(schematic.packages).sort(), ['linux-aarch64', 'linux-x86_64']);
+        execFileSync(process.env.WAVE_BACKEND, ['--check-schematic', path], { timeout });
+    });
+}
+
+test('validates WaterWall 1.6.2 core and node settings when saving configs', async t => {
+    const { socket } = await releasePreview(t, '1.6.2');
 
     for (const limit of [1, 256]) {
         const reply = await requestPreview(socket, 'apply_core_settings', {
@@ -52,13 +72,7 @@ test(`validates WaterWall ${target} core and node settings when saving configs`,
         assert.match(reply.feedback, /lwip-max-ooseq-pbufs/);
     }
 
-    const name = 'Ping options fixture';
-    const created = await requestPreview(socket, 'create_core_config', { name });
-    assert.equal(created.ok, true, created.feedback);
-    const { id } = created.data.server.core.configs.find(profile => profile.name === name);
-    const opened = await requestPreview(socket, 'get_core_config', { id });
-    assert.equal(opened.ok, true, opened.feedback);
-    const { config, revision } = opened.result;
+    const { id, config, revision } = await createConfig(socket, 'Ping options fixture');
     const savePing = (previousRevision, type, code) => requestPreview(socket, 'save_core_config', {
         id,
         revision: previousRevision,
@@ -77,8 +91,83 @@ test(`validates WaterWall ${target} core and node settings when saving configs`,
     }
 });
 
-async function stageCatalog(fixture) {
-    const bytes = await readFile(releaseSchematic);
+test('validates WaterWall 1.6.3 node settings and preserves legacy node JSON', async t => {
+    const { socket, schematic } = await releasePreview(t, '1.6.3');
+    const { id, config, revision } = await createConfig(socket, 'PreConnect options fixture');
+    const { nodes: definitions } = schematic;
+    assert.equal(definitions.UdpStatelessSocket.legacy, true);
+    for (const type of ['TcpListener', 'TcpUdpListener']) {
+        assert.equal(definitions[type].fields.find(field => field.key === 'nodelay').default, true);
+    }
+    const save = (previousRevision, nodes) => requestPreview(socket, 'save_core_config', {
+        id, revision: previousRevision, config: { ...config, nodes },
+    });
+    const legacyNodes = [
+        { name: 'Old UDP listener', type: 'UdpStatelessSocket', settings: {
+            'listen-address': '127.0.0.1', 'listen-port': 5353,
+        } },
+        { name: 'Old IP settings', type: 'IpOverrider', settings: {
+            direction: 'up', mode: 'source-ip', ipv4: '192.0.2.10',
+        } },
+    ];
+    const nodes = [
+        { name: 'Pool', type: 'PreConnectClient' },
+        { name: 'Receiver', type: 'PreConnectServer' },
+        ...legacyNodes,
+    ];
+    const omitted = await save(revision, nodes);
+    assert.equal(omitted.ok, true, omitted.feedback);
+
+    const maxTimeout = 2 ** 31 - 1;
+    const boundedNodes = [
+        { ...nodes[0], settings: { 'minimum-unused': 64, 'unused-timeout-ms': 1 } },
+        { ...nodes[1], settings: { 'initial-idle-timeout-ms': maxTimeout } },
+        ...legacyNodes,
+    ];
+    const bounded = await save(omitted.result.revision, boundedNodes);
+    assert.equal(bounded.ok, true, bounded.feedback);
+    const reopened = await requestPreview(socket, 'get_core_config', { id });
+    assert.equal(reopened.ok, true, reopened.feedback);
+    assert.deepEqual(reopened.result.config.nodes, boundedNodes);
+
+    for (const [index, key, value, message] of [
+        [0, 'minimum-unused', 0, /Spare connections per worker/],
+        [0, 'minimum-unused', 65, /Spare connections per worker/],
+        [0, 'minimum-unused', 1.5, /Spare connections per worker/],
+        [0, 'minimum-unused', JSON.rawJSON('1.0'), /Spare connections per worker/],
+        [0, 'unused-timeout-ms', maxTimeout + 1, /Unused connection timeout/],
+        [1, 'initial-idle-timeout-ms', 0, /Initial idle timeout/],
+    ]) {
+        const invalidNodes = structuredClone(boundedNodes);
+        invalidNodes[index].settings[key] = value;
+        const invalid = await save(bounded.result.revision, invalidNodes);
+        assert.equal(invalid.ok, false);
+        assert.match(invalid.feedback, message);
+    }
+
+    let updatedRevision = bounded.result.revision;
+    for (const type of ['TcpConnector', 'TcpUdpConnector']) {
+        const saveLingerLimit = limit => save(updatedRevision, [...boundedNodes, {
+            name: 'Connector', type, settings: {
+                address: '127.0.0.1', port: 8080, 'linger-max-discard-bytes': limit,
+            },
+        }]);
+        for (const limit of [0, JSON.rawJSON('9223372036854775807')]) {
+            const valid = await saveLingerLimit(limit);
+            assert.equal(valid.ok, true, valid.feedback);
+            updatedRevision = valid.result.revision;
+        }
+        for (const limit of [-1, JSON.rawJSON('9223372036854775808')]) {
+            const invalid = await saveLingerLimit(limit);
+            assert.equal(invalid.ok, false);
+            assert.match(invalid.feedback, /Linger discard limit/);
+        }
+    }
+});
+
+async function stageCatalog(fixture, target, targetArchive) {
+    const path = releaseSchematic(target);
+    const bytes = await readFile(path);
     const schematic = JSON.parse(bytes);
     const blob = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
     const tools = join(fixture.cwd, 'release tools');
@@ -107,33 +196,33 @@ async function stageCatalog(fixture) {
     const env = {
         PATH: tools + delimiter + process.env.PATH,
         WAVE_TEST_LISTING: listingFile,
-        WAVE_TEST_SCHEMATIC: releaseSchematic,
+        WAVE_TEST_SCHEMATIC: path,
         WAVE_TEST_ARCHIVE: resolve(targetArchive),
         WAVE_TEST_ARCHIVE_CALL: archiveCall,
     };
     const publish = () => writeFile(listingFile, JSON.stringify([
-        { name: schematicName, sha: blob, size: bytes.length, type: 'file' },
+        { name: `waterwall-${target}.json`, sha: blob, size: bytes.length, type: 'file' },
     ]));
     return { archiveCall, archiveUrl, bytes, env, publish };
 }
 
-test(`upgrades a running WaterWall ${previous} deployment to ${target} using the official archive`, {
-    skip: process.platform === 'linux' && packagePlatform && previousBinary && targetArchive ? false
-        : 'On Linux x64 or arm64, set WAVE_WATERWALL_V160 and WAVE_WATERWALL_V162_ARCHIVE to the matching executable and archive.',
-    timeout: 75_000,
-}, async t => {
+async function exerciseUpgrade(t, { previous, target, previousBinary, targetArchive }) {
     const fixture = await authFixture(t, undefined, { encrypted: false });
-    const { program } = await seedCore(fixture.backend);
+    if (previous !== bundledVersion) {
+        await selectRelease(fixture, previous);
+    }
+    const program = join(coreReleaseDir(fixture.backend, previous), 'Waterwall');
     await copyFile(previousBinary, program);
     await chmod(program, 0o700);
     const version = path => execFileSync(path, ['--version'], { cwd: fixture.cwd, encoding: 'utf8', timeout }).trim();
     assert.equal(version(program), `Waterwall version ${previous}`);
-    const { archiveCall, archiveUrl, bytes, env, publish } = await stageCatalog(fixture);
+    const { archiveCall, archiveUrl, bytes, env, publish } = await stageCatalog(fixture, target, targetArchive);
     await fixture.start(env);
     let cookie = await fixtureSession(fixture);
     let { socket, initial, schematic } = await openPreview(t, fixture.origin, cookie);
     assert.equal(schematic.version, previous);
-    assert.deepEqual(initial.server.core.available_versions, [previous]);
+    assert.deepEqual(initial.server.core.available_versions,
+        previous === bundledVersion ? [previous] : [previous, bundledVersion]);
 
     const send = (action, fields) => requestPreview(socket, action, fields);
     async function apply(action, fields) {
@@ -234,4 +323,17 @@ test(`upgrades a running WaterWall ${previous} deployment to ${target} using the
     assert.deepEqual(accountIds(await liveUsers(await start(previous))), accounts);
     await stop();
     assert.equal(await readFile(archiveCall, 'utf8'), `${archiveUrl}\n`);
-});
+}
+
+for (const [previous, target, executableEnv, archiveEnv] of [
+    ['1.6.0', '1.6.2', 'WAVE_WATERWALL_V160', 'WAVE_WATERWALL_V162_ARCHIVE'],
+    ['1.6.2', '1.6.3', 'WAVE_WATERWALL_V162', 'WAVE_WATERWALL_V163_ARCHIVE'],
+]) {
+    const previousBinary = process.env[executableEnv];
+    const targetArchive = process.env[archiveEnv];
+    test(`upgrades a running WaterWall ${previous} deployment to ${target} using the official archive`, {
+        skip: process.platform === 'linux' && packagePlatform && previousBinary && targetArchive ? false
+            : `On Linux x64 or arm64, set ${executableEnv} and ${archiveEnv} to the matching executable and archive.`,
+        timeout: 75_000,
+    }, t => exerciseUpgrade(t, { previous, target, previousBinary, targetArchive }));
+}
