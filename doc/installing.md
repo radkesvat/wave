@@ -62,8 +62,9 @@ Installed Wave instances on the host share the Server Status history in
 `/var/lib/wave/metrics/`. One backend holds the recorder lock in
 `/run/wave/metrics.lock` and samples every 500 ms. A backend checks the lock
 at startup, including after an update, and retries every five minutes while
-another backend owns it. Wave appends one JSON object per reading to files
-named by UTC date. The panel serves the last 30 days, and the recorder
+another backend owns it. Wave writes [binary samples and minute summaries](host-metrics.md)
+to files named by UTC date and still reads older NDJSON archives.
+The panel serves the last 30 days, and the recorder
 removes daily files once they are entirely outside that range. Stopping or
 uninstalling an instance leaves the shared history in place. If no backend
 is recording, the charts show the gap when collection resumes.
@@ -73,7 +74,8 @@ If an older installation contains either shared directory, Wave keeps Live
 readings available and pauses history recording. The manager refuses to
 update, revert, or uninstall that instance while shared metrics files are
 inside it. To move the installation, export a workspace backup and stop all
-Wave backends. Move the dated `.ndjson` and `.minutes.ndjson` files to a
+Wave backends. Move all dated history files (`.v1.bin`, `.v1.minutes.bin`,
+`.ndjson` and `.minutes.ndjson`) to a
 private root-owned directory outside the installation. Move `metrics.lock`,
 `latest.json`, and `.latest.tmp` aside if they exist inside the installation.
 Wave recreates these runtime files. After uninstalling the old instance,

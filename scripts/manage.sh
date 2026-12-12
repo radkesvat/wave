@@ -80,6 +80,7 @@ check_shared_metrics() {
     archive=$(realpath -m -- /var/lib/wave/metrics) || return 1
     runtime=$(realpath -m -- /run/wave) || return 1
     for path in "$archive"/????-??-??.ndjson "$archive"/????-??-??.minutes.ndjson \
+                "$archive"/????-??-??.v1.bin "$archive"/????-??-??.v1.minutes.bin \
                 "$runtime"/metrics.lock "$runtime"/latest.json "$runtime"/.latest.tmp; do
         if [[ $path == "$instance_dir/"* && ( -f $path || -L $path ) ]]; then
             fail "Shared Wave metrics at $path are inside this installation.

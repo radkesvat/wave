@@ -5,6 +5,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
+const { crc32 } = require('node:zlib');
 const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, timeout } = require('./auth_fixture.cjs');
 
 const linuxOnly = { skip: process.platform !== 'linux' };
@@ -71,12 +72,21 @@ function archiveFile(time) {
     return `${new Date(time).toISOString().slice(0, 10)}.ndjson`;
 }
 
+function binaryFile(time) {
+    return `${new Date(time).toISOString().slice(0, 10)}.v1.bin`;
+}
+
 async function rawSamples(archive, files) {
     const raw = [];
     for (const file of files) {
-        const contents = await readFile(join(archive, file), 'utf8');
-        // Ignore an in-progress trailing line if the owner is appending a sample.
-        raw.push(...contents.split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line)));
+        const contents = await readFile(join(archive, file));
+        for (let offset = 0; offset + 48 <= contents.length; offset += 48) {
+            const row = contents.subarray(offset, offset + 48);
+            assert.equal(row.readUInt32LE(44), crc32(row.subarray(0, 44)));
+            const values = metrics.map((_, index) => row.readDoubleLE(8 + 8 * index));
+            raw.push(sample(Number(row.readBigUInt64LE()), row.readUInt32LE(40) === 1,
+                values.map(value => value === -1 ? null : value)));
+        }
     }
     return raw;
 }
@@ -102,17 +112,18 @@ test('coordinates a single host metrics writer and preserves the archive across 
     const zone = new Date().getUTCHours() < 12 ? 'UTC+12' : 'UTC-14';
     await writer.start(true, { TZ: zone });
     await reader.start();
-    const sample = await writer.waitFor(server => server.metrics_recording === true && server.history_times_ms.length >= 4);
-    const target = sample.history_times_ms.at(-1);
+    const sharedSample = await writer.waitFor(server => server.metrics_recording === true &&
+        server.history_times_ms.length >= 4);
+    const target = sharedSample.history_times_ms.at(-1);
     const affected = await reader.waitFor(server => server.metrics_recording === true &&
         server.history_times_ms?.includes(target));
-    assertSharedSample(sample, affected, target);
+    assertSharedSample(sharedSample, affected, target);
     const lockPath = join(root, 'run', 'metrics.lock');
     const lockInode = (await stat(lockPath)).ino;
     const lockProbe = () => run('flock', ['-n', '-E', '42', lockPath, 'true']);
     await assert.rejects(lockProbe(), { code: 42 });
 
-    const from = sample.history_times_ms[0];
+    const from = sharedSample.history_times_ms[0];
     const before = await reader.history(from, target + 1);
     assert.equal(before.resolution_ms, sampleInterval);
     assert.ok(before.points.length >= 4);
@@ -120,7 +131,7 @@ test('coordinates a single host metrics writer and preserves the archive across 
         assert.equal(point.count, 1);
         assert.equal(point.start_ms, point.end_ms);
     }
-    assert.deepEqual(before.points.map(point => point.start_ms), sample.history_times_ms);
+    assert.deepEqual(before.points.map(point => point.start_ms), sharedSample.history_times_ms);
     assert.ok(before.points.slice(1).some((point, index) =>
         Math.abs(point.start_ms - before.points[index].start_ms - sampleInterval) < 250),
         'Raw samples include consecutive half-second readings.');
@@ -137,7 +148,10 @@ test('coordinates a single host metrics writer and preserves the archive across 
     assert.equal(fallback.history_breaks[firstLocal], true);
     assert.deepEqual((await reader.history(departed + 1, fallback.metrics_last_sample_ms + 1)).points, []);
     const archive = join(root, 'archive');
-    await appendFile(join(archive, archiveFile(fallback.metrics_last_recorded_ms)), '{"time_ms":');
+    const interrupted = binaryFile(fallback.metrics_last_recorded_ms);
+    await appendFile(join(archive, interrupted), Buffer.alloc(17));
+    const interruptedIndex = join(archive, interrupted.replace('.v1.bin', '.v1.minutes.bin'));
+    await appendFile(interruptedIndex, Buffer.alloc(21));
     await writer.start(false, { TZ: zone });
     const replacement = await writer.waitFor(server =>
         server.metrics_recording === true && server.history_times_ms.at(-1) >= departed);
@@ -156,11 +170,21 @@ test('coordinates a single host metrics writer and preserves the archive across 
     assert.equal(handoff.upload_rate, null);
     assert.equal(handoff.download_rate, null);
     const files = await readdir(archive);
-    const days = new Set(after.points.map(point => archiveFile(point.start_ms)));
+    const days = new Set(after.points.map(point => binaryFile(point.start_ms)));
     assert.ok([...days].every(file => files.includes(file)));
     const raw = await rawSamples(archive, days);
-    assert.deepEqual(raw.filter(point => point.time_ms >= from && point.time_ms <= latest).map(point => point.time_ms),
-        after.points.map(point => point.start_ms));
+    assert.deepEqual(raw.filter(point => point.time_ms >= from && point.time_ms <= latest),
+        after.points.map(point => sample(point.start_ms, point.break_before, metrics.map(key => point[key]?.avg ?? null))));
+    assert.deepEqual(await writer.fixture.stop(), [0, null]);
+    if (binaryFile(latest) === interrupted) {
+        const index = await readFile(interruptedIndex);
+        assert.ok(index.length > 0);
+        assert.equal(index.length % 176, 0);
+        for (let offset = 0; offset < index.length; offset += 176) {
+            const row = index.subarray(offset, offset + 176);
+            assert.equal(row.readUInt32LE(172), crc32(row.subarray(0, 172)));
+        }
+    }
 });
 
 test('shares the unprivileged archive and writer lock across runtime environments', linuxOnly, async t => {
@@ -193,8 +217,8 @@ test('shares the unprivileged archive and writer lock across runtime environment
 
     const archive = join(state, 'wave', 'metrics');
     const files = await readdir(archive);
-    assert.ok(files.some(name => name.endsWith('.minutes.ndjson')));
-    const raw = await rawSamples(archive, files.filter(name => /^\d{4}-\d{2}-\d{2}\.ndjson$/.test(name)));
+    assert.ok(files.some(name => name.endsWith('.v1.minutes.bin')));
+    const raw = await rawSamples(archive, files.filter(name => /^\d{4}-\d{2}-\d{2}\.v1\.bin$/.test(name)));
     const to = from + 90_000;
     const expected = raw.filter(point => point.time_ms >= from && point.time_ms < to);
     const aggregate = await reader.history(from, to, 1);
@@ -316,6 +340,61 @@ async function seedArchive(root, samples) {
 }
 
 const aggregate = (min, max, avg, count) => ({ min, max, avg, count });
+
+test('reads both formats on upgrade, skips damaged samples and falls back from a broken binary index', linuxOnly, async t => {
+    const { root, open } = await metricsFixture(t);
+    const start = (Math.floor(Date.now() / day) - 1) * day;
+    await seedArchive(root, [sample(start, true, [10, null, null, null])]);
+    const archive = join(root, 'archive');
+    const file = join(archive, binaryFile(start));
+    const index = file.replace('.v1.bin', '.v1.minutes.bin');
+    const raw = Buffer.alloc(96);
+    for (const [offset, cpu] of [[0, 20], [48, 30]]) {
+        const row = raw.subarray(offset, offset + 48);
+        row.writeBigUInt64LE(BigInt(start + (offset ? 1000 : 500)));
+        row.writeDoubleLE(cpu, 8);
+        for (const i of [16, 24, 32]) row.writeDoubleLE(-1, i);
+        row.writeUInt32LE(offset ? 0 : 1, 40);
+        row.writeUInt32LE(crc32(row.subarray(0, 44)), 44);
+    }
+    const minute = Buffer.alloc(176);
+    minute.writeBigUInt64LE(96n, 8);
+    minute.writeBigUInt64LE(BigInt(start + 500), 16);
+    minute.writeBigUInt64LE(BigInt(start + 1000), 24);
+    minute.writeBigUInt64LE(2n, 32);
+    minute.writeDoubleLE(20, 40);
+    minute.writeDoubleLE(30, 48);
+    minute.writeDoubleLE(50, 56);
+    minute.writeBigUInt64LE(2n, 64);
+    minute.writeUInt32LE(3, 168);
+    minute.writeUInt32LE(crc32(minute.subarray(0, 172)), 172);
+    await writeFile(file, raw, { mode: 0o600 });
+    await writeFile(index, minute, { mode: 0o600 });
+    const expired = join(archive, binaryFile(start - 31 * day));
+    await writeFile(expired, raw, { mode: 0o600 });
+    const panel = await open('/binary-history');
+    await panel.start();
+    await panel.waitFor(server => server.metrics_recording === true);
+    assert.ok(!(await readdir(archive)).includes(binaryFile(start - 31 * day)));
+    const recorded = await panel.history(start, start + 1500);
+    assert.deepEqual(recorded.points.map(point => point.cpu_percent.avg), [10, 20, 30]);
+    assert.deepEqual(recorded.points.map(point => point.break_before), [true, true, false]);
+    const summary = await panel.history(start, start + 60_000, 1);
+    assert.equal(summary.points[0].continuous, false);
+    assert.deepEqual(summary.points[0].cpu_percent, aggregate(10, 30, 20, 3));
+    raw[8] ^= 1;
+    await writeFile(file, raw);
+    assert.deepEqual(await panel.history(start, start + 60_000, 1), summary,
+        'The intact minute summary covers a damaged raw sample.');
+    assert.deepEqual((await panel.history(start, start + 1500)).points.map(point => point.cpu_percent.avg), [10, 30]);
+    minute[56] ^= 1;
+    await writeFile(index, minute);
+    const fallback = await panel.history(start, start + 60_000, 1);
+    assert.deepEqual(fallback.points[0].cpu_percent, aggregate(10, 30, 20, 2));
+    raw[8] ^= 1;
+    await writeFile(file, raw);
+    assert.deepEqual(await panel.history(start, start + 60_000, 1), summary);
+});
 
 test('protects dated UTC history and aggregates a month without inventing samples across gaps', linuxOnly, async t => {
     const { root, open } = await metricsFixture(t);

@@ -406,6 +406,8 @@ decimal GB. Stacked virtual interfaces can count traffic on more than one link.
 
 CPU and network rates become available after the first sampling interval.
 The **Live** charts show up to 30 seconds of recent half-second samples.
+Wave writes [binary history files](host-metrics.md) and can read both
+these files and earlier NDJSON archives during the same 30-day window.
 Use the range menu in a chart's header to select **Last 24 hours**, **Last 7 days**,
 **Last 30 days**, or a **Custom range**. Wave stores UTC timestamps and
 displays them in the browser's local time zone. Long ranges show averages

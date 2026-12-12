@@ -130,7 +130,7 @@ set_target_properties(wave-backend PROPERTIES
 target_include_directories(wave-backend PRIVATE "${PROJECT_SOURCE_DIR}/common" "${PROJECT_BINARY_DIR}/generated")
 target_link_libraries(wave-backend PRIVATE
     httplib::httplib nlohmann_json::nlohmann_json OpenSSL::Crypto Threads::Threads wave-argon2 wave-zxcvbn wave-utf8proc
-    wave-backup-archive Brotli::encoder
+    wave-backup-archive Brotli::encoder ZLIB::ZLIB
 )
 if(WIN32)
     target_link_libraries(wave-backend PRIVATE advapi32)

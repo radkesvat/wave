@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
 #include <cmath>
 #include <condition_variable>
@@ -21,10 +22,12 @@
 #include <vector>
 
 #include <dirent.h>
+#include <endian.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 namespace wave {
 namespace {
@@ -228,28 +231,6 @@ template <typename Visitor> bool visit_lines(int fd, off_t start, off_t end, Vis
     return true;
 }
 
-std::optional<off_t> repair_tail(int fd)
-{
-    auto end = file_size(fd);
-    if (!end) {
-        return std::nullopt;
-    }
-    std::array<char, 4096> buffer;
-    for (auto cursor = *end; cursor > 0;) {
-        const auto size = static_cast<std::size_t>(std::min<off_t>(cursor, buffer.size()));
-        cursor -= static_cast<off_t>(size);
-        if (read_at(fd, buffer.data(), size, cursor) != static_cast<ssize_t>(size)) {
-            return std::nullopt;
-        }
-        const auto last = std::string_view(buffer.data(), size).rfind('\n');
-        if (last != std::string_view::npos) {
-            const auto complete = cursor + static_cast<off_t>(last) + 1;
-            return complete == *end || ::ftruncate(fd, complete) == 0 ? std::optional(complete) : std::nullopt;
-        }
-    }
-    return *end == 0 || ::ftruncate(fd, 0) == 0 ? std::optional<off_t>(0) : std::nullopt;
-}
-
 const Json& field(const Json& value, std::string_view key)
 {
     static const Json missing;
@@ -297,10 +278,10 @@ std::string date_name(Day day)
     return formatted;
 }
 
-std::string archive_name(Day day, bool minutes_file)
-{
-    return date_name(day) + (minutes_file ? ".minutes.ndjson" : ".ndjson");
-}
+constexpr char sample_suffix[] = ".v1.bin";
+constexpr char minute_suffix[] = ".v1.minutes.bin";
+constexpr char legacy_sample_suffix[] = ".ndjson";
+constexpr char legacy_minute_suffix[] = ".minutes.ndjson";
 
 struct Series {
     double minimum = 0;
@@ -338,7 +319,7 @@ struct Point {
     std::uint64_t count = 0;
     bool break_before = false;
     bool continuous = true;
-    std::array<Series, series_names.size()> series;
+    std::array<Series, series_names.size()> series{};
 
     void add(const Point& next)
     {
@@ -389,6 +370,142 @@ struct Rollup {
     off_t end;
     Point point;
 };
+
+// v1 uses fixed-size, little-endian records. Never write the in-memory Point
+// directly. See doc/host-metrics.md for the layout and compatibility rules.
+struct SampleRecord {
+    std::uint64_t time;
+    std::array<std::uint64_t, 4> values;
+    std::uint32_t flags;
+    std::uint32_t checksum;
+};
+
+struct MinuteRecord {
+    std::uint64_t begin, end, start_ms, end_ms, count;
+    struct Metric {
+        std::uint64_t minimum, maximum, sum, count;
+    };
+    std::array<Metric, 4> series;
+    std::uint32_t flags;
+    std::uint32_t checksum;
+};
+
+static_assert(sizeof(SampleRecord) == 48 && offsetof(SampleRecord, checksum) == 44);
+static_assert(sizeof(MinuteRecord) == 176 && offsetof(MinuteRecord, checksum) == 172);
+static_assert(std::numeric_limits<double>::is_iec559 && series_names.size() == 4);
+
+template <typename Record> std::uint32_t checksum(const Record& record)
+{
+    const auto crc = ::crc32(0, reinterpret_cast<const Bytef*>(&record), offsetof(Record, checksum));
+    return htole32(crc);
+}
+
+std::uint64_t encode_value(double value) { return htole64(std::bit_cast<std::uint64_t>(value)); }
+double decode_value(std::uint64_t value) { return std::bit_cast<double>(le64toh(value)); }
+
+SampleRecord encode_sample(const Point& point)
+{
+    SampleRecord record{};
+    record.time = htole64(point.start);
+    record.flags = htole32(point.break_before ? 1u : 0u);
+    for (std::size_t i = 0; i < point.series.size(); ++i) {
+        const auto& value = point.series[i];
+        record.values[i] = encode_value(value.count ? value.sum : -1.0);
+    }
+    record.checksum = checksum(record);
+    return record;
+}
+
+std::optional<Point> raw_point(const SampleRecord& record, Day day)
+{
+    const auto time = static_cast<std::int64_t>(le64toh(record.time));
+    const auto flags = le32toh(record.flags);
+    if (checksum(record) != record.checksum || time < 0 || floor<days>(timestamp(time)) != day || flags > 1) {
+        return std::nullopt;
+    }
+    Point point{.start = time, .end = time, .count = 1, .break_before = flags != 0};
+    for (std::size_t i = 0; i < point.series.size(); ++i) {
+        const auto value = decode_value(record.values[i]);
+        if (std::isfinite(value) && value >= 0) {
+            point.series[i] = {value, value, value, 1};
+        }
+    }
+    return point;
+}
+
+MinuteRecord encode_minute(off_t begin, off_t end, const Point& point)
+{
+    MinuteRecord record{};
+    record.begin = htole64(begin);
+    record.end = htole64(end);
+    record.start_ms = htole64(point.start);
+    record.end_ms = htole64(point.end);
+    record.count = htole64(point.count);
+    record.flags = htole32((point.break_before ? 1u : 0u) | (point.continuous ? 2u : 0u));
+    for (std::size_t i = 0; i < point.series.size(); ++i) {
+        const auto& value = point.series[i];
+        record.series[i] = {encode_value(value.minimum), encode_value(value.maximum), encode_value(value.sum),
+                            htole64(value.count)};
+    }
+    record.checksum = checksum(record);
+    return record;
+}
+
+std::optional<Rollup> rollup_point(const MinuteRecord& record, Day day, off_t raw_size)
+{
+    const auto begin = le64toh(record.begin);
+    const auto end = le64toh(record.end);
+    const auto start = static_cast<std::int64_t>(le64toh(record.start_ms));
+    const auto last = static_cast<std::int64_t>(le64toh(record.end_ms));
+    const auto count = le64toh(record.count);
+    const auto flags = le32toh(record.flags);
+    if (checksum(record) != record.checksum || flags > 3 || begin >= end || end > static_cast<std::uint64_t>(raw_size) ||
+        begin % sizeof(SampleRecord) || end % sizeof(SampleRecord) ||
+        !count || count > (end - begin) / sizeof(SampleRecord) ||
+        start < 0 || start > last || floor<days>(timestamp(start)) != day ||
+        floor<minutes>(timestamp(start)) != floor<minutes>(timestamp(last))) {
+        return std::nullopt;
+    }
+    Point point{.start = start, .end = last, .count = count,
+                .break_before = (flags & 1) != 0, .continuous = (flags & 2) != 0};
+    for (std::size_t i = 0; i < point.series.size(); ++i) {
+        const auto& value = record.series[i];
+        auto& metric = point.series[i];
+        metric = {decode_value(value.minimum), decode_value(value.maximum), decode_value(value.sum),
+                  le64toh(value.count)};
+        if (metric.count > count || !std::isfinite(metric.minimum) || !std::isfinite(metric.maximum) ||
+            !std::isfinite(metric.sum) || metric.minimum < 0 || metric.maximum < metric.minimum || metric.sum < 0) {
+            return std::nullopt;
+        }
+    }
+    return Rollup{static_cast<off_t>(begin), static_cast<off_t>(end), std::move(point)};
+}
+
+template <typename Record> bool append_record(int fd, const Record& record)
+{
+    return write_all(fd, {reinterpret_cast<const char*>(&record), sizeof(record)});
+}
+
+template <typename Record, typename Visitor> bool visit_records(int fd, off_t start, off_t end, Visitor&& visit)
+{
+    std::array<Record, 128> records;
+    constexpr off_t width = sizeof(Record);
+    // A concurrent append or interrupted recorder can leave a partial last record.
+    while (end - start >= width) {
+        const auto size = static_cast<std::size_t>(std::min<off_t>(end - start, sizeof(records)));
+        const auto read = read_at(fd, reinterpret_cast<char*>(records.data()), size, start);
+        if (read < width) {
+            return read >= 0;
+        }
+        for (off_t i = 0; i < read / width; ++i) {
+            if (!visit(records[i], start, start + width)) {
+                return true;
+            }
+            start += width;
+        }
+    }
+    return true;
+}
 
 std::optional<Rollup> rollup_point(const Json& json, Day day, off_t raw_size)
 {
@@ -443,7 +560,8 @@ bool prune_archive(int directory, Day oldest)
     while (const auto* entry = ::readdir(entries)) {
         const std::string_view name(entry->d_name);
         const auto suffix = name.size() > 10 ? name.substr(10) : std::string_view{};
-        if (suffix != ".ndjson" && suffix != ".minutes.ndjson") {
+        if (suffix != sample_suffix && suffix != minute_suffix &&
+            suffix != legacy_sample_suffix && suffix != legacy_minute_suffix) {
             continue;
         }
         const auto date = name.substr(0, 10);
@@ -469,20 +587,21 @@ class ArchiveWriter {
         : path_(path), protect_managed_installs_(protect_managed_installs) {}
     ~ArchiveWriter() { close_day(); }
 
-    bool append(const Json& row, Time time)
+    bool append(const Point& point)
     {
-        const auto day = floor<days>(time);
+        const auto day = floor<days>(timestamp(point.start));
         if (!raw_ || day != day_) {
             if (!open_day(day)) {
                 return false;
             }
         }
         const auto begin = raw_size_;
-        if (!append_line(raw_.get(), raw_size_, row)) {
+        if (!append_record(raw_.get(), encode_sample(point))) {
             close_day();
             return false;
         }
-        add_raw(row, begin, raw_size_);
+        raw_size_ += sizeof(SampleRecord);
+        add_raw(point, begin, raw_size_);
         return true;
     }
 
@@ -493,17 +612,6 @@ class ArchiveWriter {
     }
 
   private:
-    static bool append_line(int fd, off_t& offset, const Json& row)
-    {
-        const auto bytes = row.dump() + '\n';
-        if (!write_all(fd, bytes)) {
-            // The caller closes a failed stream. Its next writer repairs any incomplete line before appending.
-            return false;
-        }
-        offset += static_cast<off_t>(bytes.size());
-        return true;
-    }
-
     bool open_day(Day day)
     {
         close_day();
@@ -515,15 +623,20 @@ class ArchiveWriter {
         }
         prune_archive(directory_.get(), floor<days>(floor<Milliseconds>(system_clock::now()) -
                                                      HostMetricsRange::retention));
-        raw_ = open_regular(directory_.get(), archive_name(day, false).c_str(), O_RDWR | O_APPEND | O_CREAT);
-        const auto raw_size = raw_ ? repair_tail(raw_.get()) : std::nullopt;
+        const auto date = date_name(day);
+        raw_ = open_regular(directory_.get(), (date + sample_suffix).c_str(), O_RDWR | O_APPEND | O_CREAT);
+        const auto raw_size = raw_ ? file_size(raw_.get()) : std::nullopt;
         if (!raw_size) {
             raw_.reset();
             return false;
         }
         day_ = day;
-        raw_size_ = *raw_size;
-        index_ = open_regular(directory_.get(), archive_name(day, true).c_str(), O_RDWR | O_APPEND | O_CREAT);
+        raw_size_ = *raw_size - *raw_size % sizeof(SampleRecord);
+        if (raw_size_ != *raw_size && ::ftruncate(raw_.get(), raw_size_) != 0) {
+            raw_.reset();
+            return false;
+        }
+        index_ = open_regular(directory_.get(), (date + minute_suffix).c_str(), O_RDWR | O_APPEND | O_CREAT);
         if (index_) {
             recover_index();
         }
@@ -534,41 +647,39 @@ class ArchiveWriter {
 
     void recover_index()
     {
-        auto size = repair_tail(index_.get());
+        const auto size = file_size(index_.get());
         if (!size) {
             index_.reset();
             return;
         }
         off_t covered = 0;
-        index_size_ = 0;
-        const auto valid = visit_lines(index_.get(), 0, *size, [&](const Json& row, off_t, off_t end) {
+        off_t index_size = 0;
+        const auto valid = visit_records<MinuteRecord>(index_.get(), 0, *size, [&](const auto& row, off_t, off_t end) {
             const auto entry = rollup_point(row, day_, raw_size_);
             if (!entry || entry->begin < covered) {
                 return false;
             }
             covered = entry->end;
-            index_size_ = end;
+            index_size = end;
             return true;
         });
-        if (!valid || (index_size_ != *size && ::ftruncate(index_.get(), index_size_) != 0) ||
-            !visit_lines(raw_.get(), covered, raw_size_, [&](const Json& row, off_t begin, off_t end) {
-                add_raw(row, begin, end);
+        if (!valid || (index_size != *size && ::ftruncate(index_.get(), index_size) != 0) ||
+            !visit_records<SampleRecord>(raw_.get(), covered, raw_size_, [&](const auto& row, off_t begin, off_t end) {
+                if (const auto point = raw_point(row, day_)) {
+                    add_raw(*point, begin, end);
+                }
                 return static_cast<bool>(index_);
             })) {
             index_.reset();
         }
     }
 
-    void add_raw(const Json& row, off_t begin, off_t end)
+    void add_raw(const Point& point, off_t begin, off_t end)
     {
         if (!index_) {
             return;
         }
-        const auto point = raw_point(row, day_);
-        if (!point) {
-            return;
-        }
-        const auto minute = floor<minutes>(timestamp(point->start));
+        const auto minute = floor<minutes>(timestamp(point.start));
         if (pending_.count && minute != pending_minute_) {
             flush_rollup();
         }
@@ -576,23 +687,16 @@ class ArchiveWriter {
             pending_begin_ = begin;
             pending_minute_ = minute;
         }
-        pending_.add(*point);
+        pending_.add(point);
         pending_end_ = end;
     }
 
     void flush_rollup()
     {
         if (index_ && pending_.count) {
-            auto row = pending_.json();
-            row["raw_begin"] = pending_begin_;
-            row["raw_end"] = pending_end_;
-            for (std::size_t i = 0; i < pending_.series.size(); ++i) {
-                if (pending_.series[i].count) {
-                    row[series_names[i]]["sum"] = pending_.series[i].sum;
-                }
-            }
+            const auto row = encode_minute(pending_begin_, pending_end_, pending_);
             // Persist raw rows before publishing a rollup that references their offsets.
-            if (::fdatasync(raw_.get()) != 0 || !append_line(index_.get(), index_size_, row) ||
+            if (::fdatasync(raw_.get()) != 0 || !append_record(index_.get(), row) ||
                 ::fdatasync(index_.get()) != 0) {
                 index_.reset();
             }
@@ -617,7 +721,6 @@ class ArchiveWriter {
     File index_;
     Day day_;
     off_t raw_size_ = 0;
-    off_t index_size_ = 0;
     Point pending_;
     sys_time<minutes> pending_minute_;
     off_t pending_begin_ = 0;
@@ -701,9 +804,14 @@ struct Buckets {
     std::vector<Point> samples;
 };
 
-bool read_day(int directory, Day day, std::int64_t from, std::int64_t to, Buckets& buckets)
+enum class ArchiveFormat { legacy, binary };
+
+bool read_day(int directory, Day day, std::int64_t from, std::int64_t to, Buckets& buckets, ArchiveFormat format)
 {
-    const auto raw = open_regular(directory, archive_name(day, false).c_str(), O_RDONLY);
+    const bool legacy = format == ArchiveFormat::legacy;
+    const auto date = date_name(day);
+    const auto raw_path = date + (legacy ? legacy_sample_suffix : sample_suffix);
+    const auto raw = open_regular(directory, raw_path.c_str(), O_RDONLY);
     if (!raw) {
         return errno == ENOENT;
     }
@@ -712,47 +820,52 @@ bool read_day(int directory, Day day, std::int64_t from, std::int64_t to, Bucket
         return false;
     }
     const auto read_raw = [&](off_t begin, off_t end) {
-        return visit_lines(raw.get(), begin, end, [&](const Json& row, off_t, off_t) {
+        const auto add = [&](const auto& row, off_t, off_t) {
             if (const auto point = raw_point(row, day); point && point->start >= from && point->start < to) {
                 buckets.add(*point);
             }
             return !buckets.raw_limit_exceeded;
-        });
+        };
+        return legacy ? visit_lines(raw.get(), begin, end, add)
+                      : visit_records<SampleRecord>(raw.get(), begin, end, add);
     };
     off_t covered = 0;
     {
-        const auto index = open_regular(directory, archive_name(day, true).c_str(), O_RDONLY);
+        const auto index_path = date + (legacy ? legacy_minute_suffix : minute_suffix);
+        const auto index = open_regular(directory, index_path.c_str(), O_RDONLY);
         const auto size = index ? file_size(index.get()) : std::nullopt;
         bool raw_ok = true;
-        if (size && !visit_lines(index.get(), 0, *size, [&](const Json& row, off_t, off_t) {
-                const auto indexed = rollup_point(row, day, *raw_size);
-                if (!indexed || indexed->begin < covered) {
-                    return true;
-                }
-                const auto& point = indexed->point;
-                if (covered < indexed->begin && !read_raw(covered, indexed->begin)) {
-                    raw_ok = false;
-                    return false;
-                }
-                if (buckets.raw_limit_exceeded) {
-                    return false;
-                }
-                covered = indexed->end;
-                if (point.end < from || point.start >= to) {
-                    return true;
-                }
-                if (!buckets.raw && point.start >= from && point.end < to &&
-                    buckets.index(point.start) == buckets.index(point.end)) {
-                    buckets.add(point);
-                    return true;
-                }
-                raw_ok = read_raw(indexed->begin, indexed->end);
-                return raw_ok && !buckets.raw_limit_exceeded;
-            })) {
-            return false;
-        }
-        if (!raw_ok) {
-            return false;
+        const auto add = [&](const auto& row, off_t, off_t) {
+            const auto indexed = rollup_point(row, day, *raw_size);
+            if (!indexed || indexed->begin < covered) {
+                return true;
+            }
+            const auto& point = indexed->point;
+            if (covered < indexed->begin && !read_raw(covered, indexed->begin)) {
+                raw_ok = false;
+                return false;
+            }
+            if (buckets.raw_limit_exceeded) {
+                return false;
+            }
+            covered = indexed->end;
+            if (point.end < from || point.start >= to) {
+                return true;
+            }
+            if (!buckets.raw && point.start >= from && point.end < to &&
+                buckets.index(point.start) == buckets.index(point.end)) {
+                buckets.add(point);
+                return true;
+            }
+            raw_ok = read_raw(indexed->begin, indexed->end);
+            return raw_ok && !buckets.raw_limit_exceeded;
+        };
+        if (size) {
+            const bool index_ok = legacy ? visit_lines(index.get(), 0, *size, add)
+                                         : visit_records<MinuteRecord>(index.get(), 0, *size, add);
+            if (!index_ok || !raw_ok) {
+                return false;
+            }
         }
     }
     return buckets.raw_limit_exceeded || read_raw(covered, *raw_size);
@@ -779,11 +892,14 @@ HostMetricsHistoryResult read_range(const fs::path& archive, HostMetricsRange re
                                  HostMetricsHistoryResult{nullptr, "The host metrics archive could not be opened safely."};
     }
     for (auto day = floor<days>(first); day <= floor<days>(last - 1ms); day += days(1)) {
-        if (!read_day(directory.get(), day, milliseconds_since_epoch(first), milliseconds_since_epoch(last), buckets)) {
-            return {nullptr, "Could not read the recorded host metrics."};
-        }
-        if (buckets.raw_limit_exceeded) {
-            return {nullptr, {}, true};
+        for (const auto format : {ArchiveFormat::legacy, ArchiveFormat::binary}) {
+            if (!read_day(directory.get(), day, milliseconds_since_epoch(first), milliseconds_since_epoch(last),
+                          buckets, format)) {
+                return {nullptr, "Could not read the recorded host metrics."};
+            }
+            if (buckets.raw_limit_exceeded) {
+                return {nullptr, {}, true};
+            }
         }
     }
     return {buckets.json(), {}};
@@ -813,7 +929,7 @@ void push_history(Json& values, Json value)
     values.push_back(std::move(value));
 }
 
-Json collect(LinuxMetrics& source, Json& view, Time time, bool first)
+Point collect(LinuxMetrics& source, Json& view, Time time, bool first)
 {
     Json sample = Json::object();
     source.sample(sample);
@@ -821,19 +937,21 @@ Json collect(LinuxMetrics& source, Json& view, Time time, bool first)
     const auto& times = view.at("history_times_ms");
     const auto before = times.empty() ? std::nullopt : integer(times.back());
     const bool separated = first || !before || !follows(*before, millis);
-    Json row{{"time_ms", millis}, {"break_before", separated}};
+    Point point{.start = millis, .end = millis, .count = 1, .break_before = separated};
     for (const auto name : current_names) {
         view[name] = sample.at(name);
     }
     for (std::size_t i = 0; i < series_names.size(); ++i) {
         const auto name = series_names[i];
-        row[name] = view.at(name);
+        if (const auto value = reading(view.at(name))) {
+            point.series[i] = {*value, *value, *value, 1};
+        }
         push_history(view[history_names[i]], view.at(name));
     }
     push_history(view["history_times_ms"], millis);
     push_history(view["history_breaks"], separated);
     view["metrics_last_sample_ms"] = millis;
-    return row;
+    return point;
 }
 
 std::optional<Json> safe_latest_metrics(const Json& metrics, std::size_t capacity)
@@ -1022,11 +1140,9 @@ struct HostMetricsRecorder::Impl {
             }
             const auto time = floor<Milliseconds>(system_clock::now());
             if (leadership) {
-                auto row = collect(source, own_view, time, std::exchange(first, false));
-                if (archive_gap) {
-                    row["break_before"] = true;
-                }
-                const bool saved = archive.append(row, time);
+                auto point = collect(source, own_view, time, std::exchange(first, false));
+                point.break_before |= archive_gap;
+                const bool saved = archive.append(point);
                 archive_gap = !saved;
                 own_view["metrics_recording"] = saved;
                 if (saved) {
