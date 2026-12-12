@@ -25,6 +25,7 @@
 #include "waterwall_schematic_file.h"
 #include "waterwall_users.h"
 #include "wave_version.h"
+#include "workspace_action.h"
 #include "workspace_backup.h"
 #include "workspace_snapshot.h"
 
@@ -72,11 +73,6 @@ constexpr auto core_startup_observation = 5s;
 constexpr int max_core_resume_attempts = 5;
 constexpr auto core_update_check_interval = 24h;
 constexpr auto donation_reminder_interval = std::chrono::days{30};
-constexpr std::size_t max_request_bytes = 8192;
-constexpr std::size_t max_user_request_bytes = 32 * 1024;
-constexpr std::size_t max_live_user_request_bytes = 32 * 1024 + 2048;
-// Includes JSON quoting for the syntax, 32 variable names and values, and action framing.
-constexpr std::size_t max_user_share_request_bytes = 144 * 1024;
 
 bool send_workspace_snapshot(httplib::ws::WebSocket& socket, const std::string& payload, bool accepts_brotli)
 {
@@ -139,82 +135,10 @@ bool core_in_use(std::string_view state)
     return state == "starting" || state == "running" || state == "stopping";
 }
 
-std::optional<WaterWallUsersOperation> live_users_operation(std::string_view action)
-{
-    using Op = WaterWallUsersOperation;
-    constexpr std::pair<std::string_view, Op> actions[] = {
-        {"get_live_config_user_status", Op::status},
-        {"get_live_config_users", Op::list},
-        {"get_live_config_user", Op::get},
-        {"create_live_config_user", Op::create},
-        {"edit_live_config_user", Op::update},
-        {"change_live_config_user_password", Op::password},
-    };
-    const auto found = std::ranges::find(actions, action, &std::pair<std::string_view, Op>::first);
-    return found == std::end(actions) ? std::nullopt : std::optional(found->second);
-}
-
 bool live_users_write(WaterWallUsersOperation operation)
 {
     using Op = WaterWallUsersOperation;
     return operation == Op::create || operation == Op::update || operation == Op::password;
-}
-
-bool workspace_mutation(std::string_view action)
-{
-    constexpr std::string_view actions[] = {
-        "install_core",        "start_core",
-        "stop_core",           "restart_core",
-        "start_panel",         "stop_panel", "restart_panel",
-        "update_core",         "check_core_updates",
-        "check_panel_updates", "check_updates",
-        "create_core_config",  "set_core_config_enabled",
-        "remove_core_config",  "apply_tls_settings",
-        "apply_panel_port",
-        "apply_core_settings", "apply_session_settings",
-        "set_core_reboot_resume",
-        "apply_theme",         "apply_donation",
-        "save_core_config",    "create_config_user",
-        "save_core_config_draft", "discard_core_config_draft",
-        "apply_core_config_draft", "recover_core_config_draft",
-        "edit_config_user",    "delete_config_user",
-        "reset_config_user_traffic", "user_stats_set_options",
-    };
-    return action == "user_share_set_options" || std::ranges::find(actions, action) != std::end(actions);
-}
-
-bool user_share_options_action(std::string_view action)
-{
-    return action == "user_share_get_options" || action == "user_share_set_options";
-}
-
-bool uses_core_schematic(std::string_view action)
-{
-    constexpr std::string_view actions[] = {
-        "start_core",
-        "restart_core",
-        "install_core",
-        "update_core",
-        "apply_core_settings",
-        "create_core_config",
-        "get_core_config",
-        "save_core_config",
-        "save_core_config_draft",
-        "discard_core_config_draft",
-        "preflight_core_config_draft",
-        "apply_core_config_draft",
-        "recover_core_config_draft",
-        "get_config_users",
-        "get_config_user",
-        "get_config_user_password",
-        "create_config_user",
-        "edit_config_user",
-        "delete_config_user",
-        "reset_config_user_traffic",
-        "user_stats_get_options", "user_stats_set_options", "user_stats_copy_url",
-    };
-    return live_users_operation(action).has_value() || user_share_options_action(action) ||
-           std::ranges::find(actions, action) != std::end(actions);
 }
 
 Json make_core()
@@ -528,9 +452,9 @@ bool user_stats_distinct_files(const std::filesystem::path& path, const UserStat
     });
 }
 
-class Preview {
+class Workspace {
   public:
-    Preview(std::shared_ptr<PanelDatabase> database, PreparePanelRestart prepare_restart, bool log_panel_events,
+    Workspace(std::shared_ptr<PanelDatabase> database, PreparePanelRestart prepare_restart, bool log_panel_events,
             HostMetricsPaths metrics_paths, UserStatsListeners stats_listeners)
         : host_(std::move(metrics_paths)), database_(std::move(database)), prepare_restart_(std::move(prepare_restart)),
           config_files_(database_->directory()),
@@ -1655,24 +1579,16 @@ class Preview {
         const std::string_view action = action_value != request.end() && text_value(*action_value, 48, true)
                                             ? action_value->get_ref<const std::string&>()
                                             : std::string_view{};
-        const auto bytes = message.size();
-        const auto live_operation = live_users_operation(action);
-        const bool live_write = live_operation && live_users_write(*live_operation);
-        const bool too_large =
-            bytes > max_request_bytes &&
-            !(action == "save_core_config" || action == "save_core_config_draft" ||
-              (action == "user_share_set_options" && bytes <= max_user_share_request_bytes) ||
-              (action == "apply_core_settings" && bytes <= core_settings::max_bytes + 256) ||
-              ((action == "create_config_user" || action == "edit_config_user") &&
-               bytes <= max_user_request_bytes) ||
-              (live_write && bytes <= max_live_user_request_bytes));
+        const auto policy = workspace_action(action);
+        const auto live_operation = policy.live_operation;
+        const bool live_write = live_operation && policy.write;
+        const bool too_large = message.size() > policy.max_bytes;
 
         std::unique_lock lock(mutex_);
         if (!session()) {
             return {};
         }
-        const bool roster_action = action == "users_roster_subscribe" || action == "users_roster_unsubscribe" ||
-                                   action == "users_roster_refresh";
+        const bool roster_action = policy.target == ActionTarget::roster;
         if (roster && roster_action && !too_large) {
             handle_users_roster(action, request, *roster);
             return {};
@@ -1683,38 +1599,50 @@ class Preview {
         }
         const bool allow_missing_revision =
             schematic_revision_ == 1 && waterwall_version() == bundled_waterwall_version;
-        const bool edits_config_registry = action == "set_core_config_enabled" || action == "remove_core_config";
-        const bool stale = (uses_core_schematic(action) || (workspace_restored_ && edits_config_registry)) &&
+        const bool edits_config_registry = policy.target == ActionTarget::registry;
+        const bool stale = (policy.uses_schematic() || (workspace_restored_ && edits_config_registry)) &&
                            (revision == request.end()
                                 ? !allow_missing_revision
                                 : !revision->is_number_unsigned() || *revision != schematic_revision_);
-        const bool stats_action = action.starts_with("user_stats_");
-        const bool share_options_action = user_share_options_action(action);
-        const bool changes_workspace =
-            workspace_mutation(action) && (uses_core_schematic(action) || edits_config_registry);
         std::optional<PanelListenerRestart> listener_restart;
-        auto reply = action.empty()  ? Reply{false, "Send a JSON panel action."}
-                     : too_large     ? Reply{false, "That panel request is too large."}
-                     : roster_action ? Reply{false, "The account roster requires a WebSocket connection."}
-                     : panel_process_action_ != PanelProcessAction::none || shutting_down_
-                         ? Reply{false, "Wave is stopping or restarting."}
-                     : workspace_recovery_required_ &&
-                             (changes_workspace || live_write || stats_action || share_options_action)
-                         ? Reply{false, "Restart Wave to finish workspace restore recovery."}
-                     : stale ? Reply{false, "WaterWall changed version. Reload the form and retry."}
-                     : stats_action
-                         ? manage_user_stats(action, request, lock, session, secure_stats_transport)
-                     : share_options_action ? manage_user_share_options(action, request)
-                     : live_operation       ? live_config_users(*live_operation, request, lock)
-                                            : dispatch(action, request, listener_restart);
-        if (reply.ok && changes_workspace && action != "save_core_config_draft" &&
+        const auto run_action = [&]() -> Reply {
+            using enum ActionTarget;
+            if (action.empty()) {
+                return {false, "Send a JSON panel action."};
+            }
+            if (too_large) {
+                return {false, "That panel request is too large."};
+            }
+            if (panel_process_action_ != PanelProcessAction::none || shutting_down_) {
+                return {false, "Wave is stopping or restarting."};
+            }
+            if (workspace_recovery_required_ && (policy.changes_workspace() || live_write ||
+                                                 policy.target == stats || policy.target == share)) {
+                return {false, "Restart Wave to finish workspace restore recovery."};
+            }
+            if (stale) {
+                return {false, "WaterWall changed version. Reload the form and retry."};
+            }
+            switch (policy.target) {
+            case ActionTarget::roster: return {false, "The account roster requires a WebSocket connection."};
+            case stats: return manage_user_stats(action, request, lock, session, secure_stats_transport);
+            case share: return manage_user_share_options(action, request);
+            case live_users: return live_config_users(*live_operation, request, lock);
+            case graph:
+            case saved_users: return edit_core_config(policy, request, lock, session);
+            case draft: return edit_draft(action, request);
+            default: return dispatch(action, request, listener_restart);
+            }
+        };
+        auto reply = run_action();
+        if (reply.ok && policy.changes_workspace() && action != "save_core_config_draft" &&
             action != "discard_core_config_draft") {
             pending_backup_.reset();
         }
         if (live_write && reply.result.is_null()) {
             reply.result = {{"outcome", "not_sent"}};
         }
-        if (!reply.ok && !reply.feedback.empty() && (live_write || workspace_mutation(action))) {
+        if (!reply.ok && !reply.feedback.empty() && policy.write) {
             log("error", reply.feedback);
             reply.changed = true;
             reply.feedback_in_logs_only = !live_write;
@@ -4497,9 +4425,11 @@ class Preview {
         return {reply.outcome == Outcome::applied, std::move(reply.error), false, std::move(reply.result)};
     }
 
-    Reply edit_core_config(std::string_view action, const Json& input)
+    Reply edit_core_config(const WorkspaceAction& policy, const Json& input, std::unique_lock<std::mutex>& lock,
+                           const std::function<bool()>& session)
     {
-        const auto id = input.find(action.ends_with("_config") ? "id" : "config_id");
+        const auto action = policy.name;
+        const auto id = input.find(policy.target == ActionTarget::graph ? "id" : "config_id");
         if (id == input.end() || !integer_value(*id, 1, std::numeric_limits<int>::max())) {
             return {false, "Choose a config."};
         }
@@ -4510,7 +4440,6 @@ class Preview {
         }
         const auto& name = (*row)["name"].get_ref<const std::string&>();
         const bool active = (*row)["active"] == true;
-        const bool graph_action = action == "get_core_config" || action == "save_core_config";
         if (action == "get_core_config") {
             auto document = graph_baseline(*row);
             bool changed = sync_draft_flag(*row);
@@ -4526,7 +4455,7 @@ class Preview {
         if (action == "save_core_config" && (active || draft_restart_contains(id->get<int>()))) {
             return {false, "Use Edit draft to change a running config."};
         }
-        if (!graph_action && core_in_use(core_->state())) {
+        if (policy.target == ActionTarget::saved_users && core_in_use(core_->state())) {
             return {false, "Stop WaterWall to use the offline users editor."};
         }
         auto document = config_files_.read(name);
@@ -4543,7 +4472,7 @@ class Preview {
             error != offline_users_config_errors_.end()) {
             return {false, error->second, changed};
         }
-        auto reply = edit_config_users(action, input, id->get<int>(), name);
+        auto reply = edit_config_users(policy, input, id->get<int>(), name, lock, session);
         reply.changed |= changed;
         return reply;
     }
@@ -4776,8 +4705,10 @@ class Preview {
         return reply;
     }
 
-    Reply edit_config_users(std::string_view action, const Json& input, int config, std::string_view name)
+    Reply edit_config_users(const WorkspaceAction& policy, const Json& input, int config, std::string name,
+                            std::unique_lock<std::mutex>& lock, const std::function<bool()>& session)
     {
+        const auto action = policy.name;
         const auto target = input.find("node");
         if (target == input.end() || !text_value(*target, 128, true)) {
             return {false, "Choose a user database node."};
@@ -4796,7 +4727,7 @@ class Preview {
         if (binding->database.empty()) {
             return {false, "Save the node with a database in its config folder before managing its users."};
         }
-        const bool watch_saved = workspace_mutation(action) && std::ranges::any_of(roster_targets_, [&](const auto& entry) {
+        const bool watch_saved = policy.write && std::ranges::any_of(roster_targets_, [&](const auto& entry) {
             const auto& [scope, target] = entry;
             return !scope.live && target->config_name == name && target->database == binding->database;
         });
@@ -4804,7 +4735,7 @@ class Preview {
         if (result.database_unavailable) {
             invalidate_saved_rosters(name, binding->database, result.message);
         }
-        if (result.success && workspace_mutation(action)) {
+        if (result.success && policy.write) {
             if (result.roster_change) {
                 publish_saved_roster_change(name, binding->database, *result.roster_change);
             }
@@ -4876,16 +4807,6 @@ class Preview {
         if (action == "set_core_config_enabled" || action == "remove_core_config") {
             return change_core_config(action, input);
         }
-        if (action == "get_core_config" || action == "save_core_config" || action == "get_config_users" ||
-            action == "get_config_user" || action == "get_config_user_password" || action == "create_config_user" ||
-            action == "edit_config_user" || action == "delete_config_user" || action == "reset_config_user_traffic") {
-            return edit_core_config(action, input);
-        }
-        if (action == "save_core_config_draft" || action == "discard_core_config_draft" ||
-            action == "preflight_core_config_draft" || action == "apply_core_config_draft" ||
-            action == "recover_core_config_draft") {
-            return edit_draft(action, input);
-        }
         if (action == "clear_logs") {
             core_logs_.read();
             data_["logs"].clear();
@@ -4917,7 +4838,7 @@ class Preview {
             }
             return complete(std::move(feedback), "info");
         }
-        return {false, "That preview action is unavailable."};
+        return {false, "That workspace action is unavailable."};
     }
 
     std::mutex mutex_;
@@ -5021,7 +4942,7 @@ void backup_request(const std::shared_ptr<AuthStore>& store, const httplib::Requ
 }
 
 void configure_backup_routes(httplib::Server& server, const std::shared_ptr<AuthStore>& store,
-                             const std::shared_ptr<Preview>& preview, const RestartPanel& restart_panel)
+                             const std::shared_ptr<Workspace>& preview, const RestartPanel& restart_panel)
 {
     server.Get(panel_route(backup_download_route), [preview, store](const httplib::Request& req, httplib::Response& res) {
         backup_request(store, req, res, [&](const std::string& session) {
@@ -5123,7 +5044,7 @@ void send_workspace_http(httplib::Response& response, std::string payload, const
     response.set_content(std::move(payload), "application/json");
 }
 
-void configure_workspace_http_routes(httplib::Server& server, const std::shared_ptr<Preview>& preview,
+void configure_workspace_http_routes(httplib::Server& server, const std::shared_ptr<Workspace>& preview,
                                      const std::shared_ptr<AuthStore>& store,
                                      const std::shared_ptr<PanelDatabase>& database,
                                      const RestartPanel& restart_panel, const std::string& listen_host)
@@ -5196,7 +5117,7 @@ std::optional<std::int64_t> metrics_parameter(const httplib::Request& request, c
     return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional(value) : std::nullopt;
 }
 
-void configure_metrics_history_route(httplib::Server& server, const std::shared_ptr<Preview>& preview,
+void configure_metrics_history_route(httplib::Server& server, const std::shared_ptr<Workspace>& preview,
                                      const std::shared_ptr<AuthStore>& store,
                                      const std::shared_ptr<PanelDatabase>& database)
 {
@@ -5259,7 +5180,7 @@ PreviewRoutes make_preview_routes(std::shared_ptr<AuthStore> store, std::shared_
                                   bool log_panel_events, HostMetricsPaths metrics_paths,
                                   UserStatsListeners stats_listeners)
 {
-    const auto preview = std::make_shared<Preview>(database, std::move(prepare_restart), log_panel_events,
+    const auto preview = std::make_shared<Workspace>(database, std::move(prepare_restart), log_panel_events,
                                                    std::move(metrics_paths), std::move(stats_listeners));
     return {
         [preview, store = std::move(store), database = std::move(database), restart_panel = std::move(restart_panel)](
