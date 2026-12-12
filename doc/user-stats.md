@@ -52,10 +52,12 @@ link after a panel restart or a WaterWall password change.
 
 ## Available data
 
-User Stats shows cumulative upload and download charged bytes, configured
-traffic limits, the account's enabled setting, and whether the counters came
-from the live core or saved database. Traffic and quota values use decimal
-units. One MB is 1,000,000 bytes, and one GB is 1,000 MB. The value tooltip
+User Stats shows cumulative traffic and the combined quota first, followed by
+separate upload and download usage and limits. The progress bar appears when
+both usage counters and a finite combined quota are available. The page also
+shows the account's enabled setting and whether the counters came from the live
+core or saved database. Traffic and quota values use decimal units.
+One MB is 1,000,000 bytes, and one GB is 1,000 MB. The value tooltip
 shows the exact byte count. Disabled accounts can still open their stats while
 the node's options are enabled. Charged bytes include any
 WaterWall charge multipliers, and producer reports may arrive after traffic
@@ -63,10 +65,10 @@ occurs. A saved snapshot may predate the latest accepted usage. A reported zero
 counter is shown as zero, a zero traffic limit is unlimited, and missing fields
 are unavailable. An enabled account may still be subject to other access limits.
 
-WaterWall 1.6.0 exposes cumulative counters. The page shows **This month** as
-unavailable. WaterWall applies reports as they arrive and can lose unreported
-traffic or usage accepted since its last successful save, so differences
-between snapshots cannot reliably recover calendar-month totals.
+WaterWall 1.6.0 exposes cumulative counters. It applies reports as they
+arrive and can lose unreported traffic or usage accepted since its last
+successful save. Differences between snapshots cannot reliably recover
+calendar-month totals.
 
 ## Saved stats reads
 

@@ -67,16 +67,24 @@
       border-radius: 6px;
       background: #1a171c;
     }
-    .month {
+    .summary {
       margin-block-end: .9rem;
       border-top-color: var(--accent);
       background: linear-gradient(115deg, #251c20, #1a171c 62%);
     }
-    .month .value {
+    .summary .value {
       margin-block: .35rem;
       font-size: clamp(1.5rem, 4vw, 2.2rem);
       font-weight: 700;
       letter-spacing: -.025em;
+      font-variant-numeric: tabular-nums;
+    }
+    progress {
+      display: block;
+      width: 100%;
+      height: .75rem;
+      margin-block: .65rem;
+      accent-color: var(--accent);
     }
     .detail { color: var(--muted); font-size: .9rem; }
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
@@ -123,7 +131,8 @@
       clip-path: inset(50%);
       white-space: nowrap;
     }
-    @media (max-width: 35rem) { .grid { grid-template-columns: 1fr; } }
+    @media (max-width: 35rem) { #stats > .grid { grid-template-columns: 1fr; } }
+    @media (max-width: 23rem) { .summary .grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -136,34 +145,39 @@
     <p id="announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
     <p id="message" class="card" hidden></p>
     <div id="stats" hidden>
-      <section class="card month">
-        <h2>This month</h2>
-        <p class="value">Unavailable</p>
-        <p class="detail">WaterWall provides cumulative traffic counters without calendar-month totals.</p>
+      <section class="card summary" aria-label="Combined traffic">
+        <div class="grid">
+          <div>
+            <h2>Traffic used</h2>
+            <p class="value" id="usage-total"></p>
+          </div>
+          <div>
+            <h2>Total quota</h2>
+            <p class="value" id="quota-total"></p>
+          </div>
+        </div>
+        <progress id="quota-progress" aria-label="Combined quota used" hidden></progress>
+        <p class="detail" id="source" hidden></p>
       </section>
       <div class="grid">
         <section class="card">
-          <h2>Cumulative traffic</h2>
+          <h2>Upload</h2>
           <dl>
-            <div><dt>Combined</dt><dd id="usage-total"></dd></div>
-            <div><dt>Upload</dt><dd id="usage-upload"></dd></div>
-            <div><dt>Download</dt><dd id="usage-download"></dd></div>
+            <div><dt>Used</dt><dd id="usage-upload"></dd></div>
+            <div><dt>Quota</dt><dd id="quota-upload"></dd></div>
           </dl>
-          <p class="detail">Charged bytes reported to WaterWall.</p>
         </section>
         <section class="card">
-          <h2>Traffic quota</h2>
+          <h2>Download</h2>
           <dl>
-            <div><dt>Combined</dt><dd id="quota-total"></dd></div>
-            <div><dt>Upload</dt><dd id="quota-upload"></dd></div>
-            <div><dt>Download</dt><dd id="quota-download"></dd></div>
+            <div><dt>Used</dt><dd id="usage-download"></dd></div>
+            <div><dt>Quota</dt><dd id="quota-download"></dd></div>
           </dl>
-          <p class="detail">Limits apply to charged traffic.</p>
         </section>
       </div>
     </div>
     <div class="actions">
-      <p class="detail" id="source" hidden></p>
+      <p class="detail" id="explanation" hidden>Usage is cumulative and includes WaterWall’s charge multipliers.</p>
       <button id="refresh" type="button" hidden>Refresh stats</button>
     </div>
     <noscript><p class="card">Enable JavaScript and reopen your private link to view your stats.</p></noscript>
@@ -175,6 +189,8 @@
     const message = element("message");
     const stats = element("stats");
     const source = element("source");
+    const explanation = element("explanation");
+    const progress = element("quota-progress");
     const refresh = element("refresh");
     const units = ["B", "kB", "MB", "GB", "TB", "PB", "EB"];
     const bytesPerUnit = 1000n;
@@ -219,8 +235,14 @@
       for (const direction of ["total", "upload", "download"]) {
         showAmount(`quota-${direction}`, data.quota[direction], true);
       }
+      const quota = data.quota.total;
+      progress.hidden = total === null || quota === null || quota === "0";
+      if (!progress.hidden) {
+        const limit = BigInt(quota);
+        progress.value = total >= limit ? 1 : Number(total * 10000n / limit) / 10000;
+      }
       source.textContent = data.source === "live" ? "Live WaterWall snapshot" : "Saved WaterWall snapshot";
-      source.hidden = false;
+      source.hidden = explanation.hidden = false;
       stats.hidden = false;
     }
 
@@ -231,7 +253,7 @@
     }
 
     async function readStats() {
-      accountStatus.hidden = stats.hidden = source.hidden = true;
+      accountStatus.hidden = stats.hidden = source.hidden = explanation.hidden = true;
       if (!token || token.length > 512) {
         hideRefresh();
         showMessage("Open the private link from your administrator to view your stats.");

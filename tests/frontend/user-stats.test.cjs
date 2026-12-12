@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { chromium } = require('playwright-core');
 const { authFixture, fixtureSession, openPreview, requestPreview } = require('../backend/auth_fixture.cjs');
-const { click, coreDesktop, rosterColumnX, selectConfigTab, status: panelStatus } = require('./workspace_fixture.cjs');
+const { coreDesktop, selectConfigTab, status: panelStatus } = require('./workspace_fixture.cjs');
 
 test('public User Stats opens private links without leaking the bearer and renders partial data on mobile', async t => {
     const markup = await readFile(join(__dirname, '../../backend/user_stats_page.html'), 'utf8');
@@ -82,8 +82,11 @@ test('public User Stats opens private links without leaking the bearer and rende
     assert.equal(await page.locator('#quota-upload').textContent(), 'Unavailable');
     assert.equal(await page.locator('#quota-download').textContent(), 'Unlimited');
     assert.equal(await page.locator('#quota-total').textContent(), '1.5 GB');
-    assert.equal(await page.locator('.month .value').textContent(), 'Unavailable');
-    await page.getByText('Saved WaterWall snapshot').waitFor();
+    assert.equal(await page.getByText('This month').count(), 0);
+    const summary = page.getByRole('region', { name: 'Combined traffic' });
+    const progress = summary.getByRole('progressbar', { name: 'Combined quota used' });
+    assert.equal(await progress.evaluate(bar => bar.value), 1);
+    await summary.getByText('Saved WaterWall snapshot').waitFor();
     assert.equal(await page.getByRole('status').textContent(), 'Stats updated.');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 
@@ -96,6 +99,21 @@ test('public User Stats opens private links without leaking the bearer and rende
     assert.equal(await page.locator('#usage-total').getAttribute('title'), '18,446,744,073,710,551,615 bytes');
     assert.equal(page.url(), link);
     assert.equal(requests.filter(request => request.method === 'POST').length, 2);
+
+    result.traffic.upload = '749000000';
+    await page.reload();
+    await progress.waitFor();
+    assert.equal(await progress.evaluate(bar => bar.value), 0.5);
+    assert.equal(await summary.locator('#usage-total').textContent(), '750 MB');
+    result.quota.total = '0';
+    await page.reload();
+    await summary.getByText('Unlimited').waitFor();
+    assert.equal(await progress.isVisible(), false);
+    result.traffic.download = null;
+    result.quota.total = '1500000000';
+    await page.reload();
+    await summary.getByText('Unavailable').waitFor();
+    assert.equal(await progress.isVisible(), false);
 
     status = 503;
     const pending = Promise.withResolvers();
@@ -191,11 +209,9 @@ test('Chromium enables node stats and opens automatic links on the panel and ded
                 limit: { traffic: { total: '1500000000' } } } });
     }
     async function copyFirstRow(node, port, userId) {
-        const rowY = 226;
         await admin.evaluate(() => navigator.clipboard.writeText(''));
-        await click(admin, rosterColumnX.options, rowY);
-        // Share and its divider precede Edit, Reset traffic, and Copy stats URL.
-        await click(admin, rosterColumnX.options + 40, rowY + 18 + 3 * 23 + 7);
+        await admin.getByRole('button', { name: `Copy stats URL for account ${userId}`, exact: true })
+            .press('Enter');
         await admin.waitForFunction(async () => Boolean(await navigator.clipboard.readText()));
         const url = await admin.evaluate(() => navigator.clipboard.readText());
         const link = new URL(url);
