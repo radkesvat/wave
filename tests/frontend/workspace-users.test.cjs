@@ -326,7 +326,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
     const preview = await mockPreview(page, data, Promise.resolve(), schematic);
     const selector = { config_id: 11, node: 'staff', ...offlineScope, roster: true };
     const detailSelector = { action: 'get_config_user', config_id: 11, node: 'staff',
-        user_id: user.id, ...offlineScope, include_password: true };
+        user_id: user.id, ...offlineScope, include_password: true, include_revision: true };
     const storedPassword = 'fixture-saved-credential';
     const statsUrl = `https://stats.example/staff/${user.id}#v2.1800000000000.${randomBytes(32).toString('hex')}`;
     const statsField = page.getByRole('textbox', { name: 'Private stats URL' });
@@ -820,7 +820,7 @@ test('prefills and regenerates user passwords locally', async () => {
 
         await openOfflineEditor(page, 226, 0);
         const detail = await preview.action(3);
-        assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: first.id, include_password: true });
+        assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: first.id, include_password: true, include_revision: true });
         detail.reply({ result: { user: first } });
         await status(page, /Edit user\. Account section\./);
         await replaceText(page, ...accountPassword, 'manual-edit-password');
@@ -1224,7 +1224,7 @@ test('uses saved detail before editing and blocks a draft when its roster row is
 
         await openOfflineEditor(page, 226, 0);
         const detail = await preview.action(1);
-        assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: row.id, include_password: true });
+        assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: row.id, include_password: true, include_revision: true });
         await status(page, /Loading account details/);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Edit user/);
         detail.reply({ result: { user: { ...row, email: 'provided-only-by-detail@example.invalid' } } });
@@ -1234,6 +1234,49 @@ test('uses saved detail before editing and blocks a draft when its roster row is
         await saveUser(page);
         assert.equal(preview.actions.length, 2);
         assert.equal(preview.rosterActions.length, 3);
+    } finally {
+        await page.close();
+    }
+});
+
+test('keeps a saved account draft through a conflict and writes only after explicit review', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop, reducedMotion: 'reduce' });
+    try {
+        const { preview, scope } = await openRosterFixture(page);
+        const { subscription } = await preview.rosterAction(0);
+        const user = { id: '41', name: 'Initial account', enabled: true };
+        const first = 'ce'.repeat(24);
+        const second = 'cf'.repeat(24);
+        await preview.roster(subscription, [user]);
+        await status(page, /Saved · 1 users/);
+        await openOfflineEditor(page);
+        const lookup = { action: 'get_config_user', ...scope, user_id: user.id,
+            include_password: true, include_revision: true };
+        const detail = await preview.action(1);
+        assertRequest(detail.request, lookup);
+        detail.reply({ result: { user, password: 'stored-original', if_match: first } });
+        await status(page, /Edit user\. Account section/);
+        await replaceText(page, ...accountName, 'My draft');
+        await saveUser(page);
+        const mutation = { action: 'edit_config_user', ...scope, user_id: user.id, roster: true,
+            user: { name: 'My draft' } };
+        const edit = await preview.action(2);
+        assertRequest(edit.request, { ...mutation, if_match: first });
+        edit.reply({ ok: false, result: { user_id: user.id, outcome: 'conflict' } });
+        const refresh = await preview.action(3);
+        assertRequest(refresh.request, lookup);
+        const current = { ...user, enabled: false, name: 'Concurrent edit' };
+        refresh.reply({ result: { user: current, password: 'updated-elsewhere', if_match: second } });
+        await status(page, /Review current account details before saving.*Name changed/);
+        await saveUser(page);
+        assert.equal(preview.actions.length, 4, 'A stale draft cannot be immediately resubmitted.');
+        const buttons = await verticalRuns(page, 862, 30, 365, [69, 64, 79], 12);
+        const [top, bottom] = buttons.at(-1);
+        await click(page, 930, (top + bottom) / 2);
+        await saveUser(page);
+        const reviewed = await preview.action(4);
+        assertRequest(reviewed.request, { ...mutation, if_match: second });
+        reviewed.reply({ result: { user_id: user.id } });
     } finally {
         await page.close();
     }
@@ -1361,7 +1404,7 @@ test('discards pending saved details when a database binding changes', async () 
         await status(page, /Saved · 1 users/);
         await openOfflineEditor(page, 226, 0);
         const obsolete = await preview.action(1);
-        assertRequest(obsolete.request, { action: 'get_config_user', ...scope, user_id: row.id, include_password: true });
+        assertRequest(obsolete.request, { action: 'get_config_user', ...scope, user_id: row.id, include_password: true, include_revision: true });
         entry.users_access.staff = { source: 'offline', run_id: 'new-run', database_generation: 'new-db' };
         await preview.broadcast();
         assert.equal((await preview.rosterAction(1)).action, 'users_roster_unsubscribe');
@@ -1461,7 +1504,7 @@ for (const recovery of ['same binding', 'replacement binding']) {
             await openOfflineEditor(page);
             const opened = await preview.action(1);
             assertRequest(opened.request,
-                { action: 'get_config_user', ...scope, user_id: account.id, include_password: true });
+                { action: 'get_config_user', ...scope, user_id: account.id, include_password: true, include_revision: true });
             opened.reply({ result: { user: account, password: 'fixture-original-credential' } });
             await status(page, /Edit user\. Account section\./);
             await click(page, ...passwordVisibility);
@@ -1500,7 +1543,7 @@ for (const recovery of ['same binding', 'replacement binding']) {
             await preview.roster(retry.subscription, [account]);
             const review = await preview.action(2);
             assertRequest(review.request,
-                { action: 'get_config_user', ...scope, user_id: account.id, include_password: true });
+                { action: 'get_config_user', ...scope, user_id: account.id, include_password: true, include_revision: true });
             const currentPassword = 'fixture-current-credential';
             review.reply({ result: { user: account, password: currentPassword } });
             await status(page, /Review current account details before saving/);

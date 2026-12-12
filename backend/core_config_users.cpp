@@ -9,6 +9,7 @@
 #include "waterwall_schematic.h"
 #include "workspace_snapshot.h"
 
+#include <openssl/hmac.h>
 #include <openssl/rand.h>
 
 #include <algorithm>
@@ -914,6 +915,26 @@ class StagedDatabase {
     std::string temporary_;
 };
 
+std::string account_revision(std::span<const unsigned char> key, const Json& row)
+{
+    // Cover the complete record, including legacy extensions and credentials.
+    // Keying prevents the opaque revision from exposing a reusable password hash.
+    const auto bytes = row.dump();
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+    unsigned int length = 0;
+    if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
+              reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), digest.data(), &length)) {
+        throw UserError("Could not compute the saved account revision.");
+    }
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string revision;
+    for (const auto byte : std::span(digest).first<24>()) {
+        revision += digits[byte >> 4];
+        revision += digits[byte & 15];
+    }
+    return revision;
+}
+
 } // namespace
 
 CoreConfigUsers::StatsFileRevision::StatsFileRevision(const struct stat& info)
@@ -931,6 +952,9 @@ bool CoreConfigUsers::StatsFileRevision::same_file(const StatsFileRevision& othe
 CoreConfigUsers::CoreConfigUsers(const fs::path& executable_directory)
     : root_(executable_directory / "configs")
 {
+    if (RAND_bytes(edit_key_.data(), edit_key_.size()) != 1) {
+        throw std::runtime_error("Could not initialize saved account revisions.");
+    }
 }
 
 std::string CoreConfigUsers::validate_schematic_editor(const Json& users)
@@ -1352,6 +1376,11 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
             const auto number =
                 id != input.end() && id->is_string() ? unsigned_value(*id, false) : std::nullopt;
             const auto row = number ? index.find(*number) : index.end();
+            if (!detail && !read_password && input.contains("if_match") &&
+                (row == index.end() || input.at("if_match") != account_revision(edit_key_, rows.at(row->second)))) {
+                return {false, "The saved account changed. Review the current account before saving.",
+                        {{"outcome", "conflict"}, {"code", "conflict"}, {"user_id", schematic_field(input, "user_id")}}};
+            }
             if (row == index.end()) {
                 return {false, "That AuthenticationServer user is unavailable."};
             }
@@ -1377,6 +1406,9 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
                 }
                 if (detail) {
                     Json result{{"user", std::move(user)}};
+                    if (schematic_field(input, "include_revision") == true) {
+                        result["if_match"] = account_revision(edit_key_, record);
+                    }
                     if (password) {
                         result["password"] = *password;
                     }

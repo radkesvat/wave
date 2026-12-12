@@ -86,6 +86,86 @@ async function recordMemory(t, fixture, label) {
     }
 }
 
+test('rejects stale saved account edits while allowing changes to other accounts', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const first = await openPreview(t, fixture.origin, await fixtureSession(fixture));
+    const second = await openPreview(t, fixture.origin, await fixtureSession(fixture, { setup: false }));
+    const created = await requestPreview(first.socket, 'create_core_config', { name: 'Two editors', add_auth_nodes: true });
+    const [profile] = created.data.server.core.configs;
+    const [node] = profile.auth_nodes;
+    const { source, run_id } = profile.users_access[node];
+    const scope = { config_id: profile.id, node, source, run_id, roster: true };
+    const { result: { config } } = await requestPreview(first.socket, 'get_core_config', { id: profile.id });
+    const file = join(dirname(fixture.backend), config.nodes.find(entry => entry.name === node).settings['db-path']);
+    const backup = file + '.backup';
+    const original = JSON.stringify({ users: [
+        { id: '1', pass: 'old', name: 'First', extension: 'keep' },
+        { id: '2', password: 'other', name: 'Second' },
+    ] }, null, 2);
+    await writeFile(file, original);
+    const get = async (viewer, user_id) => {
+        const { ok, result } = await requestPreview(viewer.socket, 'get_config_user',
+            { ...scope, user_id, include_revision: true });
+        assert.ok(ok);
+        assert.match(result.if_match, /^[a-f0-9]{48}$/);
+        assert.deepEqual(Object.keys(result).sort(), ['if_match', 'user']);
+        return result.if_match;
+    };
+    const edit = (viewer, user_id, if_match, user) =>
+        requestPreview(viewer.socket, 'edit_config_user', { ...scope, user_id, if_match, user });
+    const revision = await get(first, '1');
+    assert.equal(await get(second, '1'), revision);
+    const other = await get(second, '2');
+    assert.ok((await edit(second, '2', other, { name: 'Renamed' })).ok);
+    assert.equal(await readFile(backup, 'utf8'), original);
+    assert.equal((await stat(backup)).mode & 0o777, 0o600);
+    const before = await readFile(file, 'utf8');
+    assert.ok((await edit(first, '1', revision, { password: 'new' })).ok);
+    const current = await readFile(file, 'utf8');
+    assert.equal(await readFile(backup, 'utf8'), before);
+    const stale = await edit(second, '1', revision, { name: 'Stale' });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.result.outcome, 'conflict');
+    assert.equal(await readFile(backup, 'utf8'), before);
+    assert.equal(await readFile(file, 'utf8'), current);
+    const fresh = await get(second, '1');
+    assert.notEqual(fresh, revision);
+    assert.ok((await edit(second, '1', fresh, { name: 'Accepted' })).ok);
+    assert.equal(await readFile(backup, 'utf8'), current);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).users[0],
+        { id: '1', password: 'new', name: 'Accepted', extension: 'keep' });
+
+    // Both requests must queue by file even though they touch different rows.
+    // The second commit must see the first and preserve it in the recovery file.
+    const revisions = await Promise.all([get(first, '1'), get(second, '2')]);
+    const edits = await Promise.all([
+        edit(first, '1', revisions[0], { name: 'Concurrent first' }),
+        edit(second, '2', revisions[1], { name: 'Concurrent second' }),
+    ]);
+    for (const reply of edits) assert.ok(reply.ok, reply.feedback);
+    const names = async path => JSON.parse(await readFile(path, 'utf8')).users.map(user => user.name);
+    assert.deepEqual(await names(file), ['Concurrent first', 'Concurrent second']);
+    assert.equal((await names(backup)).filter(name => name.startsWith('Concurrent ')).length, 1);
+    const shared = await get(first, '1');
+    const competing = await Promise.all([
+        edit(first, '1', shared, { name: 'First writer' }),
+        edit(second, '1', shared, { name: 'Second writer' }),
+    ]);
+    assert.equal(competing.filter(reply => reply.ok).length, 1);
+    assert.equal(competing.find(reply => !reply.ok).result.outcome, 'conflict');
+    assert.deepEqual(await names(backup), ['Concurrent first', 'Concurrent second']);
+
+    // An unsafe recovery destination must prevent the edit before replacing the primary.
+    await unlink(backup);
+    await symlink(file, backup);
+    const accepted = await readFile(file, 'utf8');
+    const refused = await edit(second, '1', await get(second, '1'), { name: 'Refused' });
+    assert.equal(refused.ok, false);
+    assert.equal(await readFile(file, 'utf8'), accepted);
+    assert.equal((await readdir(dirname(file))).some(name => name.startsWith('.auth-tmp-')), false);
+});
+
 test('startup restores a missing or malformed user database only from a validated private backup', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     await fixture.start();
@@ -276,9 +356,10 @@ test('rejects oversized saved passwords without exposing a partial value or losi
         assert.doesNotMatch(JSON.stringify(refused), /private-fixture/);
         assert.ok((await readFile(file, 'utf8')) === original);
     }
-    const redacted = await requestPreview(socket, 'get_config_user', { ...scope });
+    const redacted = await requestPreview(socket, 'get_config_user', { ...scope, include_revision: true });
     assert.equal(redacted.ok, true, redacted.feedback);
     assert.deepEqual(redacted.result.user, { id: '1', enabled: true });
+    assert.match(redacted.result.if_match, /^[a-f0-9]{48}$/);
     assert.equal(redacted.result.password, undefined);
 });
 

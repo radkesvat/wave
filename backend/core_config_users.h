@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -83,6 +84,7 @@ class CoreConfigUsers {
     std::string prepare(std::string_view config_name, std::string_view db_name, bool& created,
                         bool create_if_missing) const;
     std::filesystem::path root_;
+    std::array<unsigned char, 32> edit_key_;
 };
 
 } // namespace wave

@@ -39,6 +39,8 @@ using view::Json;
 
 
 constexpr std::uint64_t megabytes_per_gigabyte = 1'000;
+// Large offline files are fully validated before Wave confirms a read or a write.
+constexpr double saved_account_timeout_ms = 30'000;
 constexpr std::uint64_t milliseconds_per_day = 86'400'000;
 constexpr std::uint64_t milliseconds_per_thousandth_day = milliseconds_per_day / 1'000;
 constexpr auto absolute_expiry_path = "/time/expire-at-ms";
@@ -1232,13 +1234,17 @@ bool begin_detail(ConfigUsersState& state, PreviewSession& session, int config_i
     const bool restoring = (purpose == Detail::review || purpose == Detail::reconcile) &&
                            state.editor == Editor::edit && state.user_id == id && state.password.empty() &&
                            state.saved_password.empty() && !state.draft_removed && !state.draft_scope_lost;
-    if (state.source == Source::offline && user_field("password").is_object() && (opening || restoring)) {
-        request["include_password"] = true;
+    if (state.source == Source::offline) {
+        request["include_revision"] = true;
+        if (user_field("password").is_object() && (opening || restoring)) {
+            request["include_password"] = true;
+        }
     }
     state.detail = purpose;
     state.detail_id = target;
     state.detail_error.clear();
-    state.detail_request = session.submit(std::move(request), 5000);
+    state.detail_request =
+        session.submit(std::move(request), state.source == Source::offline ? saved_account_timeout_ms : 5000);
     if (!state.detail_request) {
         state.detail_error = "The account connection is unavailable.";
     }
@@ -1266,7 +1272,8 @@ void start_mutation(ConfigUsersState& state, PreviewSession& session, Json reque
     state.mutation_uncertain = false;
     state.missing_reconciled_create = false;
     state.reconcile_needed = false;
-    state.mutation_request = session.submit(std::move(request), 5000);
+    state.mutation_request =
+        session.submit(std::move(request), state.source == Source::offline ? saved_account_timeout_ms : 5000);
     if (!state.mutation_request) {
         state.mutation_message = "The request was unavailable before it was sent.";
     }
@@ -1683,7 +1690,8 @@ void update_user_share(ConfigUsersState& state, PreviewSession& session)
         }
         share.settings = std::move(*settings);
         share.loading_account = true;
-        share.request = session.submit(std::move(request), 5000);
+        share.request = session.submit(std::move(request),
+                                       state.source == Source::offline ? saved_account_timeout_ms : 5000);
         if (!share.request) {
             share.error = "The account connection is unavailable.";
         }
@@ -1726,8 +1734,9 @@ void request_stats_url(ConfigUsersState& state, PreviewSession& session, int con
     auto& link = state.stats_link;
     link.account = account;
     link.action = action;
-    link.request = session.submit({{"action", "user_stats_copy_url"}, {"config_id", config_id}, {"node", node},
-                                   {"user_id", account}}, 10000);
+    link.request = session.submit(
+        {{"action", "user_stats_copy_url"}, {"config_id", config_id}, {"node", node}, {"user_id", account}},
+        state.source == Source::offline ? saved_account_timeout_ms : 10000);
 }
 
 void update_stats_link(ConfigUsersState::StatsLink& link, PreviewSession& session)
@@ -1921,6 +1930,13 @@ void apply_mutation(ConfigUsersState& state, PreviewSession& session, const Prev
     } else if (outcome == "conflict") {
         state.mutation_message = "Account configuration changed. Review the current values before saving.";
         state.review_required = state.editor == Editor::edit;
+        if (!was_live && state.review_required) {
+            if (state.password.empty() || state.password == state.saved_password) {
+                clear_secrets(state);
+            } else {
+                state.mutation_message += " Saving will replace the current password.";
+            }
+        }
         state.reconcile_needed = state.review_required;
         if (state.mutation == Mutation::password) {
             // Reopening the password action obtains a new token and requires a fresh credential.
@@ -2039,7 +2055,7 @@ void save_editor(ConfigUsersState& state, PreviewSession& session, int config_id
         id = std::to_string(*suggested_id);
         patch.fields["id"] = id;
     }
-    if (live && !creating) {
+    if (!creating && !state.edit_token.empty()) {
         request["if_match"] = state.edit_token;
     }
     if (!creating || live) {
