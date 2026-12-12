@@ -26,11 +26,9 @@ constexpr std::int64_t sample_ms = host_metrics_sample_interval.count();
 constexpr std::int64_t minute_ms = 60'000;
 constexpr std::int64_t day_ms = 24 * 60 * minute_ms;
 constexpr int history_days = 30;
-constexpr int history_buckets = 720;
-constexpr int raw_buckets = 1200;
-constexpr auto inspect_duration_ms = sample_ms * raw_buckets;
 constexpr std::int64_t minimum_zoom_ms = 2 * sample_ms;
 constexpr double detail_request_interval_ms = 100;
+constexpr double preload_grace_ms = 300;
 constexpr char range_title[] = "Custom metrics range";
 constexpr char inspect_title[] = "Inspect samples";
 constexpr char from_days_label[] = "From (days ago)";
@@ -291,8 +289,11 @@ bool overlaps(MetricsTimeRange range, MetricsTimeRange view)
 
 bool needs_zoom_detail(const HostMetricsHistoryState& state)
 {
-    if (!state.zoom || state.range == Range::live || !state.error.empty()) {
+    if (!state.zoom || state.range == Range::live || state.waiting_for_minutes || !state.error.empty()) {
         return false;
+    }
+    if (state.using_minutes) {
+        return state.missing_detail.has_value();
     }
     const auto already_loaded = [&](const std::optional<HostMetricsTimeline>& data) {
         if (!data) {
@@ -306,12 +307,13 @@ bool needs_zoom_detail(const HostMetricsHistoryState& state)
 
 bool loading_history(const HostMetricsHistoryState& state)
 {
-    return state.pending_range.has_value() || needs_zoom_detail(state);
+    return state.waiting_for_minutes || state.pending_range.has_value() || needs_zoom_detail(state);
 }
 
-void request_history(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session)
+void request_history(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session,
+                     std::optional<MetricsTimeRange> interval = {})
 {
-    const auto range = state.zoom.value_or(state.base);
+    const auto range = interval.value_or(state.zoom.value_or(state.base));
     const auto [from, to] = range;
     state.error.clear();
     const bool raw_only = state.range == Range::inspect;
@@ -333,9 +335,48 @@ void request_zoom_detail(HostMetricsHistoryState& state, MetricsChart chart, Pre
 {
     // Let useful in-flight readings arrive during a gesture. Then fetch the latest view at a bounded rate.
     if (needs_zoom_detail(state) && emscripten_get_now() >= state.next_detail_request_at &&
-        (!state.pending_range || !overlaps(*state.pending_range, *state.zoom))) {
-        request_history(state, chart, session);
+        (!state.pending_range || !overlaps(*state.pending_range, *state.zoom)) &&
+        (!state.missing_detail || !session.metrics_detail_pending(*state.missing_detail))) {
+        request_history(state, chart, session, state.missing_detail);
     }
+}
+
+void rebuild_zoom(HostMetricsHistoryState& state, const HostMetricsMinutesCache& cache)
+{
+    state.detail_revision = cache.detail_revision;
+    state.detail = cache.zoomed(*state.zoom, state.missing_detail);
+}
+
+void load_base(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session)
+{
+    const auto& cache = session.metrics_cache();
+    if (state.range == Range::inspect) {
+        for (const auto& data : cache.details) {
+            if (data.individual_samples && covers(timeline_range(&data), state.base)) {
+                state.history = data;
+                std::erase_if(state.history->points, [&](const auto& point) {
+                    return point.start_ms < state.base.from_ms || point.start_ms >= state.base.to_ms;
+                });
+                return;
+            }
+        }
+    } else {
+        state.waiting_for_minutes = cache.loading();
+        if (cache.minutes) {
+            state.using_minutes = true;
+            state.history = cache.overview(state.base);
+            if (state.zoom) {
+                rebuild_zoom(state, cache);
+            }
+            return;
+        }
+        if (state.waiting_for_minutes) {
+            state.next_detail_request_at = emscripten_get_now() + preload_grace_ms;
+            return;
+        }
+    }
+    // Older servers and failed preloads still have the bounded JSON endpoint.
+    request_history(state, chart, session, state.base);
 }
 
 void choose_range(HostMetricsHistoryState& state, MetricsChart chart, PreviewSession& session, Range range,
@@ -347,12 +388,15 @@ void choose_range(HostMetricsHistoryState& state, MetricsChart chart, PreviewSes
     state.focused_ms.reset();
     state.zoom.reset();
     state.pending_range.reset();
+    state.missing_detail.reset();
+    state.using_minutes = false;
+    state.waiting_for_minutes = false;
     state.next_detail_request_at = 0;
     state.history.reset();
     state.detail.reset();
     state.error.clear();
     if (range != Range::live) {
-        request_history(state, chart, session);
+        load_base(state, chart, session);
     }
 }
 
@@ -640,6 +684,26 @@ void update_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart char
                                  : last_sample;
     state.plot_description.clear();
     state.menu_open = false;
+    auto& cache = session.metrics_cache();
+    const bool archive = state.range != Range::live && state.range != Range::inspect;
+    if (archive && !state.using_minutes && cache.minutes) {
+        // The small JSON fallback may still be in flight when the preload finishes.
+        session.cancel_metrics_history(chart);
+        state.pending_range.reset();
+        state.error.clear();
+        load_base(state, chart, session);
+    } else if (state.waiting_for_minutes && !cache.loading()) {
+        state.waiting_for_minutes = false;
+        if (cache.refresh_failed && state.history) {
+            state.error = "Wave could not refresh metrics history.";
+        } else {
+            load_base(state, chart, session);
+        }
+    } else if (state.waiting_for_minutes && !cache.minutes && now >= state.next_detail_request_at) {
+        // A slow monthly download must not hold up an explicit range selection.
+        state.waiting_for_minutes = false;
+        request_history(state, chart, session, state.base);
+    }
     if (const auto reply = session.take_metrics_history_reply(chart); reply && state.pending_range) {
         const auto requested = *std::exchange(state.pending_range, std::nullopt);
         const auto viewport = state.zoom.value_or(state.base);
@@ -648,7 +712,20 @@ void update_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart char
                                                               state.range == Range::inspect)
                                              : std::nullopt;
         if (timeline) {
-            if (requested == state.base) {
+            if (state.using_minutes) {
+                cache.remember(std::move(*timeline));
+                if (state.zoom) {
+                    rebuild_zoom(state, cache);
+                    // A dense edge can come back as summaries even at 500 ms.
+                    // Resolve it once with its neighbors instead of retrying it.
+                    if (state.missing_detail == requested) {
+                        state.missing_detail = state.zoom;
+                    }
+                }
+            } else if (requested == state.base) {
+                if (state.range == Range::inspect) {
+                    cache.remember(*timeline);
+                }
                 state.history = std::move(timeline);
             } else if (overlaps(requested, viewport)) {
                 const bool keep_detail =
@@ -658,10 +735,13 @@ void update_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart char
                     state.detail = std::move(timeline);
                 }
             }
-        } else if (requested == viewport) {
+        } else if (requested == viewport || requested == state.missing_detail) {
             state.error = string_field(result, "error",
                                        "Wave could not load metrics history. Try refreshing the range.");
         }
+    }
+    if (state.missing_detail && state.detail_revision != cache.detail_revision) {
+        rebuild_zoom(state, cache);
     }
     request_zoom_detail(state, chart, session);
 }
@@ -712,6 +792,7 @@ void reset_host_metrics_zoom(HostMetricsHistoryState& state, MetricsChart chart,
     session.cancel_metrics_history(chart);
     state.zoom.reset();
     state.pending_range.reset();
+    state.missing_detail.reset();
     state.next_detail_request_at = 0;
     state.detail.reset();
     state.focused_ms.reset();
@@ -719,7 +800,7 @@ void reset_host_metrics_zoom(HostMetricsHistoryState& state, MetricsChart chart,
     if (state.range == Range::live) {
         state.history.reset();
     } else if (!state.history) {
-        request_history(state, chart, session);
+        load_base(state, chart, session);
     }
 }
 
@@ -740,6 +821,15 @@ void zoom_host_metrics_chart(HostMetricsHistoryState& state, MetricsChart chart,
     }
     state.zoom = zoom;
     state.error.clear();
+    if (state.using_minutes) {
+        rebuild_zoom(state, session.metrics_cache());
+        // Draw from memory on every gesture. Only refine the settled viewport.
+        state.next_detail_request_at = emscripten_get_now() + detail_request_interval_ms;
+        if (state.pending_range && (!state.missing_detail || !overlaps(*state.pending_range, zoom))) {
+            session.cancel_metrics_history(chart);
+            state.pending_range.reset();
+        }
+    }
     request_zoom_detail(state, chart, session);
     if (state.focused_ms && (*state.focused_ms < zoom.from_ms || *state.focused_ms > zoom.to_ms)) {
         state.focused_ms.reset();
@@ -788,12 +878,19 @@ void render_host_metrics_menu(HostMetricsHistoryState& state, MetricsChart chart
             }
             if (state.range != Range::live && ImGui::Selectable("Refresh", false, 0, row)) {
                 const auto preset = std::ranges::find(presets, state.range, &Preset::range);
+                if (state.range != Range::inspect &&
+                    (!state.zoom || state.zoom->to_ms - state.zoom->from_ms >= history_buckets * minute_ms)) {
+                    state.waiting_for_minutes =
+                        session.metrics_cache().loading() || session.refresh_metrics_minutes();
+                    state.error.clear();
+                    state.next_detail_request_at = emscripten_get_now() + preload_grace_ms;
+                }
                 if (!state.zoom && preset != presets.end()) {
                     const auto to = now_ms();
                     choose_range(state, chart, session, state.range, {to - preset->duration_ms, to});
                 } else if (!state.zoom && state.range == Range::custom) {
                     choose_range(state, chart, session, Range::custom, days_ago_range(state.custom_days));
-                } else {
+                } else if (!state.waiting_for_minutes) {
                     request_history(state, chart, session);
                 }
             }

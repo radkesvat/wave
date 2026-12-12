@@ -341,7 +341,8 @@ void timeline_chart_card(const char* title, ImVec2 pos, ImVec2 size, const Statu
                                std::max(minimum_plot_height, ImGui::GetContentRegionAvail().y)};
         auto interaction = render_status_timeline(
             ticks, left_gutter, scale, plot_size.y, timeline ? *timeline : empty, series, history.focused_ms,
-            viewport, host_metrics_zoom_bounds(history, live), history.zoom.has_value());
+            viewport, host_metrics_zoom_bounds(history, live), history.zoom.has_value(),
+            history.missing_detail.has_value() && history.error.empty());
         history.plot_target = interaction.plot_target;
         if (interaction.reset_zoom) {
             reset_host_metrics_zoom(history, chart, session);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "browser_ui.h"
+#include "host_metrics_sampling.h"
 
 #include <nlohmann/json_fwd.hpp>
 
@@ -14,6 +15,10 @@
 namespace wave {
 
 class PreviewSession;
+
+inline constexpr int history_buckets = 720;
+inline constexpr int raw_buckets = 1200;
+inline constexpr auto inspect_duration_ms = host_metrics_sample_interval.count() * raw_buckets;
 
 enum class MetricsChart : std::size_t {
     cpu,
@@ -82,6 +87,10 @@ struct HostMetricsHistoryState {
     std::optional<MetricsPlotTarget> plot_target;
     std::optional<MetricsTimeRange> zoom;
     std::optional<MetricsTimeRange> pending_range;
+    std::optional<MetricsTimeRange> missing_detail;
+    std::uint64_t detail_revision = 0;
+    bool waiting_for_minutes = false;
+    bool using_minutes = false;
     std::optional<std::int64_t> focused_ms;
     std::optional<std::int64_t> live_last_ms;
     std::optional<std::int64_t> last_recorded_ms;
@@ -103,6 +112,7 @@ struct HostMetricsHistoryState {
 
 using HostMetricsCharts = std::array<HostMetricsHistoryState, static_cast<std::size_t>(MetricsChart::count)>;
 
+void merge_host_metric_point(HostMetricPoint& bucket, const HostMetricPoint& point);
 bool host_metrics_history_supported(const nlohmann::json& server);
 std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& server);
 std::string host_metrics_local_time(std::int64_t time_ms, bool exact = false);

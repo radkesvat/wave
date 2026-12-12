@@ -417,14 +417,24 @@ displays them in the browser's local time zone. Long ranges show averages
 and min/max bands. A slim marker along the bottom of the chart marks gaps
 between recorded intervals.
 
+After sign-in, Wave loads up to 30 days of minute summaries in the
+background. **Live** works during the download. CPU, Memory and Host Network
+share the readings in browser memory and keep independent ranges and zoom
+levels. Wave adds newly recorded readings to the cache and clears it on
+sign-out. If the download is slow or unavailable, the panel can request
+the selected range separately.
+
 Scroll over a chart to zoom around the pointer, or drag with the left mouse
 button to select a time window. Drag with the right mouse button to pan
 through the selected range. Double-click a zoomed chart to return to its
 selected range. **Reset zoom** at the bottom of the range menu returns
 **Custom** ranges and **Raw** sample views to **Live** and restores the
-selected range for other modes. The chart redraws as you zoom or pan, using
-loaded readings while Wave fetches finer detail. Live zoom and zooming within
-loaded individual samples use the readings already in the chart. Chart tooltips
+selected range for other modes. With the minute summaries loaded, the
+panel draws windows of 12 hours or longer locally. For shorter windows,
+it draws cached readings immediately, then fetches missing detail when
+you pause. Zooming out keeps the cached center visible while the edges
+fill in. The charts share up to 32 recent detail responses. Live zoom
+and zooming within loaded individual samples stay local. Chart tooltips
 use up to two decimal places and show positive values below 0.01 as `<0.01`.
 To request individual half-second readings, select a point and choose
 **Inspect samples** from that chart's range menu.

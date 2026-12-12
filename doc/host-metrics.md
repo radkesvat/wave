@@ -73,4 +73,15 @@ A 30-day range can intersect up to 43,201 UTC minutes (about 6.26 MiB).
 
 Each summary contains the minimum, maximum and mean as IEEE 754
 binary64 values, followed by an unsigned 64-bit count of available
-readings. A zero count marks the metric unavailable.
+readings. A zero count marks the metric unavailable. When combining
+minutes into a wider bucket, the panel weights each mean by that metric's
+count and preserves the extrema and continuity flags. A locally displayed
+minute that intersects a selected boundary retains its recorded time
+bounds. Use **Inspect samples** for an exact range of individual readings.
+
+The browser reuses recent detailed responses across all three charts.
+When a range widens, it normally requests only the uncovered intervals.
+If the cached bucket boundaries cannot be combined accurately or the
+window spans too many separate responses, Wave requests one bounded
+summary of the visible window. This avoids repeatedly evicting and
+downloading the same intervals.

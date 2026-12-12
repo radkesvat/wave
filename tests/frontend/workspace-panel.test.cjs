@@ -784,6 +784,242 @@ test('zooms and pans the CPU chart with the mouse while other chart ranges stay 
     }
 });
 
+function minuteHistoryBuffer(now, bytes = 0) {
+    const body = Buffer.alloc(24 + bytes);
+    body.write('WAVEMIN1');
+    body.writeBigUInt64LE(BigInt(now - 30 * 24 * 60 * 60 * 1000), 8);
+    body.writeBigUInt64LE(BigInt(now), 16);
+    return body;
+}
+
+async function serveMinuteHistory(page, body) {
+    const endpoint = new URL('metrics/minutes', workspace.url).pathname;
+    const requests = [];
+    await page.route(url => url.pathname === endpoint, route => {
+        requests.push(route.request());
+        return route.fulfill({ contentType: 'application/octet-stream', body });
+    });
+    return requests;
+}
+
+test('shares the month of minute summaries across charts and reuses zoom detail after reset', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop, timezoneId: 'UTC' });
+    const now = Date.UTC(2026, 1, 1, 12);
+    const minute = 60_000;
+    const day = 1440 * minute;
+    const month = { from_ms: now - 30 * day, to_ms: now };
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true, metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 1500, now - 1000, now - 500], history_breaks: [true, false, false],
+    });
+    await mockPreview(page, data);
+    const { calls, historyCall } = await observeMetricsHistory(page);
+
+    // Exercise a full-sized binary reply, including a two-day gap and all four series.
+    const record = Buffer.alloc(152);
+    record.writeUInt32LE(120, 16);
+    for (const [index, mean] of [41, 5, 2, 8].entries()) {
+        const offset = 24 + index * 32;
+        record.writeDoubleLE(mean - 1, offset);
+        record.writeDoubleLE(mean + 1, offset + 8);
+        record.writeDoubleLE(mean, offset + 16);
+        record.writeBigUInt64LE(120n, offset + 24);
+    }
+    const body = minuteHistoryBuffer(now, 28 * 1440 * record.length);
+    let offset = 24;
+    for (let time = month.from_ms; time < now; time += minute) {
+        if (time >= now - 21 * day && time < now - 19 * day) continue;
+        record.writeBigUInt64LE(BigInt(time), 0);
+        record.writeBigUInt64LE(BigInt(time + minute - 500), 8);
+        record.writeUInt32LE(time === month.from_ms || time === now - 19 * day ? 3 : 2, 20);
+        offset += record.copy(body, offset);
+    }
+    const minutes = await serveMinuteHistory(page, body);
+
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\./);
+        const { left, right, y, timeX } = await cpuPlot(page);
+        assert.equal(minutes.length, 1, 'The monthly preload starts while all three charts are still live.');
+        const center = Math.round((left + right) / 2);
+        const drag = async (x1, x2, button = 'left') => {
+            await page.mouse.move(x1, y);
+            await settleCanvas(page);
+            await page.mouse.down({ button });
+            await settleCanvas(page);
+            await page.mouse.move(x2, y, { steps: 4 });
+            await page.mouse.up({ button });
+            await settleCanvas(page);
+        };
+        await chooseMetricsRange(page, 'CPU', 'Last 30 days');
+        await status(page, /CPU\. Metrics range: 30d\..*Lines show means/);
+        await page.mouse.move(timeX(now - 20 * day, month), y);
+        await status(page, /No samples were recorded here\./);
+        await drag(center - 100, center + 100);
+        await status(page, /CPU\. Metrics range: 30d\. Zoomed range\..*Lines show means/);
+        await drag(center, center + 30, 'right');
+        await page.mouse.wheel(0, 75);
+        await settleCanvas(page);
+        await page.mouse.move(center, y);
+        await status(page, /CPU mean 41%\. Min 40%\. Max 42%\./);
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await chooseMetricsRange(page, 'Memory', 'Last 7 days');
+        await chooseMetricsRange(page, 'Host Network', 'Last 24 hours');
+        await status(page, /CPU\. Metrics range: 30d\..*Memory\. Metrics range: 7d\..*Host Network\. Metrics range: 24h\./);
+        const network = await metricsCardHeader(page, 'Host Network');
+        await page.mouse.move(network.right - 235, network.bottom + 75);
+        await status(page, /Upload mean 2 MiB\/s\..*Download mean 8 MiB\/s\./);
+        await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
+        assert.equal(calls.length, 0, 'All broad ranges, zoom and pan use the shared minute archive.');
+
+        await drag(center - 40, center + 40);
+        const detail = await historyCall(0);
+        const queryOf = route => Object.fromEntries([...new URL(route.request().url()).searchParams]
+            .map(([name, value]) => [name, Number(value)]));
+        const { from_ms, to_ms, buckets } = queryOf(detail);
+        assert.ok(to_ms - from_ms < day / 2);
+        const resolution_ms = Math.ceil((to_ms - from_ms) / buckets);
+        const time = Math.round((from_ms + to_ms) / 2);
+        await detail.fulfill({ json: { from_ms, to_ms, resolution_ms, points: [{
+            start_ms: time - 500, end_ms: time + 500, count: 3, continuous: true, break_before: false,
+            cpu_percent: { min: 60, max: 70, avg: 65, count: 3 },
+            memory_used_gib: null, upload_rate: null, download_rate: null,
+        }] } });
+        await page.mouse.move(center, y);
+        await status(page, /CPU mean 65%\./);
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await drag(center - 40, center + 40);
+        await page.mouse.move(center, y);
+        await status(page, /CPU mean 65%\./);
+        assert.equal(calls.length, 1, 'Revisiting the same detail uses the decoded readings.');
+
+        await page.mouse.wheel(0, 75);
+        const edges = [];
+        for (const index of [1, 2]) {
+            const request = await historyCall(index);
+            const edge = queryOf(request);
+            edges.push(edge);
+            await page.mouse.move(center, y);
+            await status(page, /CPU mean 65%\./);
+            await page.mouse.move(right - 5, y);
+            if (index === 1) await status(page, /CPU mean 41%\./);
+            await request.fulfill({ json: {
+                from_ms: edge.from_ms, to_ms: edge.to_ms,
+                resolution_ms: Math.ceil((edge.to_ms - edge.from_ms) / edge.buckets), points: [],
+            } });
+        }
+        edges.sort((a, b) => a.from_ms - b.from_ms);
+        assert.ok(edges[0].from_ms < from_ms && edges[0].to_ms === from_ms,
+            'The left request stops at the cached detail.');
+        assert.ok(edges[1].from_ms === to_ms && edges[1].to_ms > to_ms,
+            'The right request starts after the cached detail.');
+        await page.mouse.move(center, y);
+        await status(page, /CPU mean 65%\./);
+        await status(page, /CPU\. Metrics range: 24h\. Zoomed range\. [^.]+\(local time\)\. Lines show means/);
+        assert.equal(calls.length, 3, 'Widening fetched only the two uncovered intervals.');
+
+        await drag(center - 6, center + 6);
+        const inner = await historyCall(3);
+        const raw = queryOf(inner);
+        assert.equal(raw.buckets, 1200);
+        const middle = Math.floor((raw.from_ms + raw.to_ms) / 2);
+        await inner.fulfill({ json: { from_ms: raw.from_ms, to_ms: raw.to_ms, resolution_ms: 500,
+            points: [{ start_ms: middle, end_ms: middle, count: 1, continuous: true, break_before: false,
+                cpu_percent: { min: 62, max: 62, avg: 62, count: 1 },
+                memory_used_gib: null, upload_rate: null, download_rate: null }] } });
+        await page.mouse.move(center, y);
+        await status(page, /CPU 62%\./);
+        await page.mouse.wheel(0, -75);
+        await settleCanvas(page);
+        await status(page, /CPU 62%\./);
+        await chooseMetricsRange(page, 'CPU', 'Reset zoom');
+        await drag(center - 40, center + 40);
+        await page.mouse.move(center, y);
+        await status(page, /CPU mean 65%\./);
+        assert.equal(calls.length, 4, 'A nested raw selection keeps its parent summary intact.');
+        assert.equal(minutes.length, 1);
+        assert.equal(minutes[0].method(), 'GET');
+        const params = new URL(minutes[0].url()).searchParams;
+        assert.equal(Number(params.get('from_ms')), month.from_ms);
+        assert.equal(Number(params.get('to_ms')), month.to_ms);
+    } finally {
+        await page.close();
+    }
+});
+
+test('shows a selected range during a slow preload and uses the completed cache on other charts', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const now = Date.UTC(2026, 1, 1, 12);
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true, metrics_last_sample_ms: now - 500, history_times_ms: [now - 500],
+    });
+    await mockPreview(page, data);
+    const { calls, historyCall } = await observeMetricsHistory(page);
+    const endpoint = new URL('metrics/minutes', workspace.url).pathname;
+    const preload = Promise.withResolvers();
+    await page.route(url => url.pathname === endpoint, route => preload.resolve(route));
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\./);
+        await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
+        const range = { from_ms: now - 86_400_000, to_ms: now, buckets: 720 };
+        const fallback = await historyCall(0, range);
+        await fallback.fulfill({ json: { ...range, resolution_ms: 120_000, points: [] } });
+        await status(page, /CPU\. Metrics range: 24h\..*No metrics were recorded/);
+        await (await preload.promise).fulfill({ contentType: 'application/octet-stream',
+            body: minuteHistoryBuffer(now) });
+        await chooseMetricsRange(page, 'Memory', 'Last 7 days');
+        await status(page, /Memory\. Metrics range: 7d\..*No metrics were recorded/);
+        assert.equal(calls.length, 1);
+    } finally {
+        await page.close();
+    }
+});
+
+test('adds new readings from overlapping Live windows to the shared minute archive once', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const now = Date.UTC(2026, 1, 1, 12);
+    await page.clock.setFixedTime(new Date(now));
+    const data = fixture();
+    Object.assign(data.server, {
+        metrics_recording: true, metrics_last_sample_ms: now - 500,
+        history_times_ms: [now - 500], cpu_history: [99],
+    });
+    const preview = await mockPreview(page, data);
+    const { calls } = await observeMetricsHistory(page);
+    const minutes = await serveMinuteHistory(page, minuteHistoryBuffer(now));
+
+    try {
+        await page.goto(workspace.url);
+        await status(page, /CPU\. Metrics range: Live\./);
+        const { right, y } = await cpuPlot(page);
+        await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
+        await status(page, /CPU\. Metrics range: 24h\..*No metrics were recorded in this range/);
+        const broadcast = async (last, readings) => {
+            await page.clock.setFixedTime(new Date(last + 500));
+            Object.assign(data.server, {
+                metrics_last_sample_ms: last, cpu_percent: readings.at(-1), cpu_history: readings,
+                history_times_ms: readings.map((_, i) => last - 500 * (readings.length - i - 1)),
+            });
+            await preview.broadcast();
+            await status(page, `CPU ${readings.at(-1)}.0%`);
+        };
+        await broadcast(now + 1000, [99, 10, 20, 30]);
+        await broadcast(now + 1500, [20, 30, 50]);
+        await chooseMetricsRange(page, 'CPU', 'Last 24 hours');
+        await page.mouse.move(right - 1, y);
+        await status(page, /CPU mean 27\.5%\. Min 10%\. Max 50%\./);
+        assert.equal(minutes.length, 1);
+        assert.equal(calls.length, 0);
+    } finally {
+        await page.close();
+    }
+});
+
 test('keeps detailed readings visible while loading a wider zoomed range', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     const now = Date.UTC(2026, 1, 1, 12);
@@ -1173,6 +1409,8 @@ test('opens history controls on a narrow touchscreen and retries an archive erro
         history_breaks: [true, false, false],
     });
     await mockPreview(page, data);
+    // A truncated minute record must fall back to the original bounded history endpoint.
+    const minutes = await serveMinuteHistory(page, minuteHistoryBuffer(now, 1));
     const queries = [];
     const endpoint = new URL('metrics/history', workspace.url).pathname;
     await page.route(url => url.pathname === endpoint, route => {
@@ -1190,6 +1428,7 @@ test('opens history controls on a narrow touchscreen and retries an archive erro
         await status(page, /CPU\. Metrics range: Live\./);
         await chooseMetricsRange(page, 'CPU', 'Last 7 days', true);
         await status(page, /CPU\. Metrics range: 7d\..*The shared archive is unavailable\./);
+        assert.equal(minutes.length, 1);
         await chooseMetricsRange(page, 'CPU', 'Refresh', true);
         await status(page, /CPU\. Metrics range: 7d\..*No metrics were recorded in this range\./);
         const week = { from_ms: String(now - 7 * 24 * 60 * 60 * 1000), to_ms: String(now), buckets: '720' };

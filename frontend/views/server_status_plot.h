@@ -56,6 +56,6 @@ TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_
                                            float height, const HostMetricsTimeline& timeline,
                                            std::initializer_list<TimelineSeries> series,
                                            std::optional<std::int64_t> selected_ms, MetricsTimeRange viewport,
-                                           MetricsTimeRange bounds, bool zoomed);
+                                           MetricsTimeRange bounds, bool zoomed, bool refining);
 
 } // namespace wave

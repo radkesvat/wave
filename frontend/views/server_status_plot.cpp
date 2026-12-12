@@ -514,7 +514,7 @@ TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_
                                            float height, const HostMetricsTimeline& timeline,
                                            std::initializer_list<TimelineSeries> series,
                                            std::optional<std::int64_t> selected_ms, MetricsTimeRange viewport,
-                                           MetricsTimeRange bounds, bool zoomed)
+                                           MetricsTimeRange bounds, bool zoomed, bool refining)
 {
     const auto position = ImGui::GetCursorScreenPos();
     const ImVec2 size{std::max(1.0f, ImGui::GetContentRegionAvail().x), height};
@@ -696,7 +696,7 @@ TimelineInteraction render_status_timeline(const StatusTicks& ticks, float left_
             const bool loading_time =
                 timeline.from_ms < timeline.to_ms &&
                 (time < timeline.from_ms || (time >= timeline.to_ms && timeline.to_ms < viewport.to_ms));
-            if (loading_time) {
+            if (loading_time || (refining && !hovered_incomplete)) {
                 add_line("Loading readings for this time.");
             } else if (hovered_incomplete && !hovered_gap) {
                 add_line("This interval contains gaps in recording.", Color::warning);

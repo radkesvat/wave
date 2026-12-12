@@ -85,6 +85,8 @@ add_executable(wave
     auth_session.cpp
     browser_ui.cpp
     dialog.cpp
+    host_metrics_minutes_cache.cpp
+    host_metrics_window.cpp
     main.cpp
     panel.cpp
     preview_session.cpp

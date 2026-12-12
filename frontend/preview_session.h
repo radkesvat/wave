@@ -1,7 +1,7 @@
 #pragma once
 
+#include "host_metrics_minutes_cache.h"
 #include "users_roster.h"
-#include "views/host_metrics_history.h"
 
 #include <emscripten/websocket.h>
 #include <nlohmann/json.hpp>
@@ -55,9 +55,15 @@ class PreviewSession {
     void stop();
     void update();
     void receive_http(int status, std::string_view payload);
+    HostMetricsMinutesCache& metrics_cache()
+    {
+        return metrics_cache_;
+    }
+    bool refresh_metrics_minutes();
+    bool metrics_detail_pending(MetricsTimeRange range) const;
     bool request_metrics_history(MetricsChart chart, std::int64_t from_ms, std::int64_t to_ms, int buckets,
                                  bool raw_only);
-    void receive_metrics_history(MetricsChart chart, int status, std::string_view payload);
+    void receive_metrics_history(std::size_t channel, int status, std::string_view payload);
     std::optional<MetricsHistoryReply> take_metrics_history_reply(MetricsChart chart);
     void cancel_metrics_history(MetricsChart chart);
     void cancel_all_metrics_history();
@@ -130,12 +136,16 @@ class PreviewSession {
     void log_transport_failure(std::string_view action, std::string_view message);
     void update_logs();
     void set_snapshot_data(nlohmann::json data);
+    void update_metrics_cache();
 
     EMSCRIPTEN_WEBSOCKET_T socket_ = 0;
     double deadline_ = 0;
     std::string sign_in_id_;
     std::string http_workspace_id_;
     std::optional<std::uint64_t> http_request_;
+    HostMetricsMinutesCache metrics_cache_;
+    std::array<std::optional<MetricsTimeRange>, static_cast<std::size_t>(MetricsChart::count)>
+        pending_metrics_ranges_;
     std::array<std::optional<MetricsHistoryReply>, static_cast<std::size_t>(MetricsChart::count)>
         metrics_history_replies_;
     double next_http_poll_ = 0;

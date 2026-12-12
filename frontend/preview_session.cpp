@@ -20,6 +20,7 @@ using Json = nlohmann::json;
 constexpr double connect_timeout_ms = 5000;
 constexpr double http_poll_interval_ms = 1000;
 constexpr double roster_chunk_timeout_ms = 10000;
+constexpr auto minutes_channel = static_cast<std::size_t>(MetricsChart::count);
 constexpr std::string_view workspace_changed = "The workspace changed. Review its current state before retrying.";
 
 // clang-format off
@@ -91,19 +92,21 @@ EM_JS(void, request_metrics_history_http,
     requests.get(chart)?.abort();
     const controller = new AbortController();
     requests.set(chart, controller);
-    const params = new URLSearchParams({ from_ms, to_ms, buckets });
+    const path = buckets ? '/metrics/history?' : '/metrics/minutes?';
+    const params = new URLSearchParams({ from_ms, to_ms });
+    if (buckets) params.set('buckets', buckets);
     if (raw_only) params.set('raw', '1');
-    const deadline = setTimeout(() => controller.abort(), 15000);
+    const deadline = setTimeout(() => controller.abort(), buckets ? 15000 : 60000);
     (async () => {
         let status = 0;
         let bytes;
         try {
-            const response = await fetch(Module['basePath'] + '/metrics/history?' + params, {
+            const response = await fetch(Module['basePath'] + path + params, {
                 mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
                 signal: controller.signal,
             });
             status = response.status;
-            const limit = 2 * 1024 * 1024;
+            const limit = (buckets ? 2 : 8) * 1024 * 1024;
             if (Number(response.headers.get('Content-Length')) <= limit) {
                 const body = await response.arrayBuffer();
                 if (body.byteLength <= limit) bytes = new Uint8Array(body);
@@ -140,6 +143,13 @@ EM_JS(void, open_panel_port, (const char* base_path, int port), {
 });
 // clang-format on
 
+void request_metrics_minutes(PreviewSession* session, MetricsTimeRange range)
+{
+    // The minutes endpoint has a fixed resolution and needs no bucket count.
+    request_metrics_history_http(session, minutes_channel, static_cast<double>(range.from_ms),
+                                 static_cast<double>(range.to_ms), 0, false);
+}
+
 bool valid_snapshot(const Json& data)
 {
     return data.is_object() && data.contains("logs") && data["logs"].is_array() && data.contains("server") &&
@@ -156,6 +166,30 @@ void PreviewSession::start_for_sign_in(std::string_view session_id)
     start(same_sign_in ? PreviousSnapshot::keep_logs : PreviousSnapshot::discard);
 }
 
+void PreviewSession::update_metrics_cache()
+{
+    if (ready() && !sign_in_id_.empty()) {
+        if (const auto range = metrics_cache_.update(data_.at("server"))) {
+            request_metrics_minutes(this, *range);
+        }
+    }
+}
+
+bool PreviewSession::refresh_metrics_minutes()
+{
+    if (!ready() || sign_in_id_.empty()) {
+        return false;
+    }
+    request_metrics_minutes(this, metrics_cache_.refresh());
+    return true;
+}
+
+bool PreviewSession::metrics_detail_pending(MetricsTimeRange range) const
+{
+    return std::ranges::any_of(pending_metrics_ranges_,
+                               [range](const auto& pending) { return pending == range; });
+}
+
 bool PreviewSession::request_metrics_history(MetricsChart chart, std::int64_t from_ms, std::int64_t to_ms,
                                              int buckets, bool raw_only)
 {
@@ -163,32 +197,46 @@ bool PreviewSession::request_metrics_history(MetricsChart chart, std::int64_t fr
         return false;
     }
     const auto channel = static_cast<std::size_t>(chart);
+    pending_metrics_ranges_[channel] = MetricsTimeRange{from_ms, to_ms};
     metrics_history_replies_[channel].reset();
     request_metrics_history_http(this, channel, static_cast<double>(from_ms), static_cast<double>(to_ms),
                                  buckets, raw_only);
     return true;
 }
 
-void PreviewSession::receive_metrics_history(MetricsChart chart, int status, std::string_view payload)
+void PreviewSession::receive_metrics_history(std::size_t channel, int status, std::string_view payload)
 {
-    metrics_history_replies_[static_cast<std::size_t>(chart)] =
-        MetricsHistoryReply{status, std::string(payload)};
+    if (channel == minutes_channel) {
+        if (metrics_cache_.receive(status == 200 ? payload : std::string_view{})) {
+            // The workspace can advance while the monthly download is in flight.
+            update_metrics_cache();
+        }
+    } else if (channel < metrics_history_replies_.size()) {
+        metrics_history_replies_[channel] = MetricsHistoryReply{status, std::string(payload)};
+    }
 }
 
 std::optional<MetricsHistoryReply> PreviewSession::take_metrics_history_reply(MetricsChart chart)
 {
-    return std::exchange(metrics_history_replies_[static_cast<std::size_t>(chart)], std::nullopt);
+    const auto channel = static_cast<std::size_t>(chart);
+    if (metrics_history_replies_[channel]) {
+        pending_metrics_ranges_[channel].reset();
+    }
+    return std::exchange(metrics_history_replies_[channel], std::nullopt);
 }
 
 void PreviewSession::cancel_metrics_history(MetricsChart chart)
 {
     const auto channel = static_cast<std::size_t>(chart);
     cancel_metrics_history_http(channel);
+    pending_metrics_ranges_[channel].reset();
     metrics_history_replies_[channel].reset();
 }
 
 void PreviewSession::cancel_all_metrics_history()
 {
+    cancel_metrics_history_http(minutes_channel);
+    metrics_cache_ = {};
     for (std::size_t channel = 0; channel < metrics_history_replies_.size(); ++channel) {
         cancel_metrics_history(static_cast<MetricsChart>(channel));
     }
@@ -771,6 +819,7 @@ bool PreviewSession::receive(std::string_view payload)
         }
     }
     status_ = PreviewStatus::ready;
+    update_metrics_cache();
     return true;
 }
 
@@ -786,8 +835,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_metrics_history_reply(wave::PreviewSes
                                                                 std::size_t channel, int status,
                                                                 const char* payload, std::size_t length)
 {
-    if (channel < static_cast<std::size_t>(wave::MetricsChart::count)) {
-        session->receive_metrics_history(static_cast<wave::MetricsChart>(channel), status,
-                                         payload ? std::string_view(payload, length) : std::string_view{});
-    }
+    session->receive_metrics_history(channel, status,
+                                     payload ? std::string_view(payload, length) : std::string_view{});
 }
