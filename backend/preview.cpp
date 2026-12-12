@@ -17,7 +17,7 @@
 #include "user_share_template.h"
 #include "user_stats_links.h"
 #include "user_stats_page.h"
-#include "users_roster_stream.h"
+#include "users_roster_state.h"
 #include "waterwall.h"
 #include "waterwall_logs.h"
 #include "waterwall_schematic.h"
@@ -39,7 +39,6 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
-#include <compare>
 #include <cstdint>
 #include <ctime>
 #include <fstream>
@@ -69,7 +68,6 @@ using UtcTime = std::chrono::sys_seconds;
 using namespace std::chrono_literals;
 
 constexpr auto workspace_update_interval = 500ms;
-constexpr auto users_roster_poll_interval = 500ms;
 constexpr auto core_startup_observation = 5s;
 constexpr int max_core_resume_attempts = 5;
 constexpr auto core_update_check_interval = 24h;
@@ -530,71 +528,6 @@ bool user_stats_distinct_files(const std::filesystem::path& path, const UserStat
     });
 }
 
-using RosterTime = std::chrono::steady_clock::time_point;
-
-struct UsersRosterScope {
-    int config;
-    std::string node;
-    bool live;
-    std::string run;
-    std::string generation;
-    std::uint64_t schematic;
-
-    auto operator<=>(const UsersRosterScope&) const = default;
-};
-
-struct UsersRosterTarget {
-    UsersRosterScope scope;
-    std::string config_name;
-    std::string database;
-    LiveUsersRosterReader reader;
-    std::shared_ptr<const UsersRosterVersion> version;
-    std::shared_ptr<const UsersRosterDelta> delta;
-    UsersRosterClock clock;
-    RosterTime sampled_at{};
-    RosterTime due = RosterTime::min();
-    std::uint64_t last_sequence = 0;
-    std::uint64_t state_revision = 1;
-    std::uint64_t loss_revision = 0;
-    std::string_view loss_cause = "identity";
-    std::string loss_message;
-    std::uint64_t saved_write = 0;
-    std::uint64_t saved_started_validation = 0;
-    std::uint64_t saved_finished_validation = 0;
-    std::uint64_t saved_validation = 0;
-    std::uint64_t saved_loss_validation = 0;
-    std::size_t viewers = 0;
-    unsigned failures = 0;
-    std::string_view state = "loading";
-    std::string message;
-    bool force = true;
-};
-
-struct UsersRosterSubscription {
-    std::string id;
-    std::shared_ptr<UsersRosterTarget> target;
-    std::shared_ptr<const UsersRosterVersion> delivered;
-    std::optional<UsersRosterTransfer> transfer;
-    std::uint64_t state_revision = 0;
-    std::uint64_t loss_revision = 0;
-    std::uint64_t required_saved_validation = 0;
-    std::uint64_t attempt = 0;
-    std::string notice;
-};
-
-struct UsersRosterFrame {
-    std::string payload;
-    bool completes_transfer = false;
-};
-
-struct UsersRosterPoll {
-    std::shared_ptr<UsersRosterVersion> version;
-    std::optional<UsersRosterDelta> delta;
-    UsersRosterClock clock;
-    std::string error;
-    std::optional<UsersRosterLoss> loss;
-};
-
 class Preview {
   public:
     Preview(std::shared_ptr<PanelDatabase> database, PreparePanelRestart prepare_restart, bool log_panel_events,
@@ -883,7 +816,7 @@ class Preview {
         publish_core_release({std::move(backup.schematic), std::move(candidate)});
         for (const auto& [scope, target] : roster_targets_) {
             ++target->saved_write;
-            invalidate_users_roster(*target, "The saved workspace was restored.");
+            target->invalidate("The saved workspace was restored.");
         }
         offline_users_bindings_.clear();
         offline_users_config_errors_.clear();
@@ -1306,12 +1239,6 @@ class Preview {
                (target.scope.live || !offline_users_config_errors_.contains(target.scope.config));
     }
 
-    static void clear_users_roster_delivery(UsersRosterSubscription& sub)
-    {
-        sub.delivered.reset();
-        sub.transfer.reset();
-    }
-
     void leave_users_roster(UsersRosterSubscription& sub)
     {
         if (!sub.target) {
@@ -1322,7 +1249,7 @@ class Preview {
             wake_roster_workers();
         }
         sub.target.reset();
-        clear_users_roster_delivery(sub);
+        sub.clear_delivery();
     }
 
     void release_users_roster(UsersRosterSubscription& sub)
@@ -1351,13 +1278,6 @@ class Preview {
         return !offline_users_config_errors_.contains(config);
     }
 
-    std::uint64_t schedule_saved_roster_validation(UsersRosterTarget& target)
-    {
-        target.due = RosterTime::min();
-        // A read already in progress reserved its snapshot before this entry.
-        return target.saved_started_validation + 1;
-    }
-
     void handle_users_roster(std::string_view action, const Json& input, UsersRosterSubscription& sub)
     {
         const auto& raw_subscription = schematic_field(input, "subscription");
@@ -1377,18 +1297,18 @@ class Preview {
             }
             auto& target = *sub.target;
             if (schematic_field(input, "resync") == true) {
-                clear_users_roster_delivery(sub);
+                sub.clear_delivery();
                 sub.state_revision = 0;
             } else if (target.scope.live) {
-                set_roster_state(target, "loading");
+                target.set_state("loading");
                 target.force = true;
                 target.due = RosterTime::min();
                 wake_roster_workers();
             } else if (refresh_roster_binding(target.scope.config) && roster_is_current(target)) {
                 // A transfer or disk read started before this refresh cannot confirm it.
                 sub.transfer.reset();
-                sub.required_saved_validation = schedule_saved_roster_validation(target);
-                set_roster_state(target, "loading");
+                sub.required_saved_validation = target.schedule_saved_validation();
+                target.set_state("loading");
                 wake_roster_workers();
             }
             return;
@@ -1444,49 +1364,21 @@ class Preview {
             if (const auto error = offline_users_config_errors_.find(scope->config);
                 error != offline_users_config_errors_.end()) {
                 if (target->state != "lost") {
-                    invalidate_users_roster(*target, error->second, "config_unverified");
+                    target->invalidate(error->second, "config_unverified");
                 }
             } else {
                 if (target->state == "lost") {
-                    set_roster_state(*target, "loading");
+                    target->set_state("loading");
                 }
-                sub.required_saved_validation = schedule_saved_roster_validation(*target);
+                sub.required_saved_validation = target->schedule_saved_validation();
             }
         } else if (target->state == "lost") {
-            set_roster_state(*target, "loading");
+            target->set_state("loading");
             target->force = true;
             target->due = RosterTime::min();
         }
         sub.loss_revision = target->loss_revision;
         wake_roster_workers();
-    }
-
-    static void set_roster_state(UsersRosterTarget& target, std::string_view state, std::string message = {})
-    {
-        if (target.state != state || target.message != message) {
-            target.state = state;
-            target.message = std::move(message);
-            ++target.state_revision;
-        }
-    }
-
-    static UsersRosterClock current_roster_clock(const UsersRosterTarget& target)
-    {
-        auto clock = target.clock;
-        if (clock.wall_time_ms == 0) {
-            return clock;
-        }
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - target.sampled_at).count();
-        const auto advance = [elapsed](std::uint64_t time) {
-            const auto duration = static_cast<std::uint64_t>(std::max<std::int64_t>(0, elapsed));
-            return time + std::min(duration, std::numeric_limits<std::uint64_t>::max() - time);
-        };
-        clock.wall_time_ms = advance(clock.wall_time_ms);
-        if (clock.accounting_time_ms) {
-            clock.accounting_time_ms = advance(*clock.accounting_time_ms);
-        }
-        return clock;
     }
 
     UsersRosterFrame next_users_roster_frame(UsersRosterSubscription& sub)
@@ -1515,7 +1407,7 @@ class Preview {
         }
         const auto& target = *sub.target;
         if (target.loss_revision != sub.loss_revision) {
-            clear_users_roster_delivery(sub);
+            sub.clear_delivery();
             sub.loss_revision = target.loss_revision;
             sub.state_revision = target.state == "lost" ? target.state_revision : 0;
             if (target.saved_loss_validation == 0 || sub.required_saved_validation <= target.saved_loss_validation) {
@@ -1523,7 +1415,7 @@ class Preview {
             }
         }
         if (target.state == "lost") {
-            clear_users_roster_delivery(sub);
+            sub.clear_delivery();
         }
         const bool awaiting_validation = sub.required_saved_validation > target.saved_validation;
         const auto can_deliver = [&] {
@@ -1541,7 +1433,7 @@ class Preview {
                     delta = std::make_shared<const UsersRosterDelta>(compare_users_rosters(*sub.delivered, *destination));
                     lock.lock();
                     if (!can_deliver()) {
-                        clear_users_roster_delivery(sub);
+                        sub.clear_delivery();
                         return {};
                     }
                 }
@@ -1556,14 +1448,14 @@ class Preview {
             sub.state_revision = target.state_revision;
             const auto state = awaiting_validation && !sub.delivered && target.state == "stale" ? "error" : target.state;
             const auto cause = state == "lost" ? target.loss_cause : std::string_view{};
-            return state_frame(state, target.message, current_roster_clock(target), cause);
+            return state_frame(state, target.message, target.current_clock(), cause);
         }
         if (!sub.transfer) {
             return {};
         }
         if (sub.transfer->will_end()) {
             const auto stale = target.state == "stale" ? std::optional<std::string_view>(target.message) : std::nullopt;
-            auto frame = sub.transfer->next(sub.id, current_roster_clock(target), stale);
+            auto frame = sub.transfer->next(sub.id, target.current_clock(), stale);
             if (stale) {
                 sub.state_revision = target.state_revision;
             }
@@ -1573,7 +1465,7 @@ class Preview {
         auto frame = sub.transfer->next(sub.id);
         lock.lock();
         if (!can_deliver()) {
-            clear_users_roster_delivery(sub);
+            sub.clear_delivery();
             return {};
         }
         return {std::move(frame)};
@@ -1639,33 +1531,6 @@ class Preview {
         return result;
     }
 
-    static void publish_users_roster(UsersRosterTarget& target, std::shared_ptr<UsersRosterVersion> version,
-                                     std::optional<UsersRosterDelta> delta)
-    {
-        if (!version || (delta && delta->changed.empty() && delta->removed.empty())) {
-            return;
-        }
-        version->sequence = ++target.last_sequence;
-        target.version = std::move(version);
-        target.delta = delta ? std::make_shared<const UsersRosterDelta>(std::move(*delta)) : nullptr;
-    }
-
-    static void invalidate_users_roster(UsersRosterTarget& target, const std::string& message,
-                                        std::string_view cause = "identity", std::uint64_t saved_validation = 0)
-    {
-        target.version.reset();
-        target.delta.reset();
-        target.clock = {};
-        target.due = RosterTime::max();
-        target.saved_validation = 0;
-        target.saved_finished_validation = 0;
-        target.saved_loss_validation = saved_validation;
-        ++target.loss_revision;
-        target.loss_cause = cause;
-        target.loss_message = message;
-        set_roster_state(target, "lost", message);
-    }
-
     void invalidate_saved_rosters(std::string_view config, std::string_view database, const std::string& message,
                                    const UsersRosterTarget* read_target = nullptr, std::uint64_t validation = 0)
     {
@@ -1673,10 +1538,10 @@ class Preview {
             if (!scope.live && target->config_name == config && target->database == database) {
                 ++target->saved_write;
                 const bool follow_up = target.get() == read_target && target->due != RosterTime::max();
-                invalidate_users_roster(*target, message, "identity", follow_up ? validation : 0);
+                target->invalidate(message, "identity", follow_up ? validation : 0);
                 if (follow_up) {
                     // An entry queued after this read still needs its own validation.
-                    set_roster_state(*target, "loading");
+                    target->set_state("loading");
                     target->due = RosterTime::min();
                 }
             }
@@ -1729,43 +1594,14 @@ class Preview {
                 if (target->scope.live) {
                     target->reader = {};
                     const auto cause = *result.loss == UsersRosterLoss::permission ? "permission" : "identity";
-                    invalidate_users_roster(*target, result.error, cause);
+                    target->invalidate(result.error, cause);
                 } else {
                     invalidate_saved_rosters(target->config_name, target->database, result.error, target.get(),
                                              saved_validation);
                 }
                 continue;
             }
-            target->saved_finished_validation = saved_validation;
-            if (!result.error.empty()) {
-                set_roster_state(*target, target->version ? "stale" : "error", std::move(result.error));
-                if (target->scope.live && target->due == RosterTime::max()) {
-                    target->failures = std::min(target->failures + 1, 4u);
-                    target->due = finished + users_roster_poll_interval * (1u << target->failures);
-                }
-                continue;
-            }
-            target->failures = 0;
-            if (result.clock.wall_time_ms) {
-                const auto previous_clock = current_roster_clock(*target);
-                if (target->scope.live && !result.clock.accounting_time_ms) {
-                    result.clock.accounting_time_ms = previous_clock.accounting_time_ms;
-                }
-                if (previous_clock.wall_time_ms != 0 &&
-                    std::max(previous_clock.wall_time_ms, result.clock.wall_time_ms) -
-                            std::min(previous_clock.wall_time_ms, result.clock.wall_time_ms) > 1000) {
-                    ++target->state_revision;
-                }
-                target->clock = result.clock;
-                target->sampled_at = finished;
-            }
-            publish_users_roster(*target, std::move(result.version), std::move(result.delta));
-            target->saved_validation = saved_validation;
-            set_roster_state(*target, "ready");
-            if (target->scope.live && target->due == RosterTime::max()) {
-                const auto tick = started + users_roster_poll_interval;
-                target->due = tick > finished ? tick : finished + users_roster_poll_interval;
-            }
+            target->finish_poll(std::move(result), started, finished, saved_validation);
         }
     }
 
@@ -1782,8 +1618,6 @@ class Preview {
 
     void publish_saved_roster_change(std::string_view name, std::string_view database, const Json& change)
     {
-        const auto& id = change.at("user_id").get_ref<const std::string&>();
-        const auto& user = change.at("user");
         for (const auto& [scope, target] : roster_targets_) {
             if (scope.live || target->config_name != name || target->database != database ||
                 !roster_can_read(*target)) {
@@ -1795,26 +1629,7 @@ class Preview {
                 target->due = RosterTime::min();
                 wake_roster_workers();
             }
-            if (!target->version) {
-                continue;
-            }
-            auto version = std::make_shared<UsersRosterVersion>(*target->version);
-            UsersRosterDelta delta{target->version->sequence};
-            if (user.is_null()) {
-                if (version->rows.contains(id)) {
-                    version->erase(id);
-                    delta.removed.push_back(id);
-                }
-            } else if (!version->insert(user)) {
-                set_roster_state(*target, "stale", "The user list exceeds Wave's roster size limit.");
-                continue;
-            } else {
-                const auto old = target->version->rows.find(id);
-                if (old == target->version->rows.end() || *old->second != *version->rows.at(id)) {
-                    delta.changed.push_back(id);
-                }
-            }
-            publish_users_roster(*target, std::move(version), std::move(delta));
+            target->apply_saved_changes(Json::array({change}));
         }
     }
 
@@ -3638,7 +3453,7 @@ class Preview {
         for (const auto& [scope, target] : roster_targets_) {
             if (!scope.live && scope.config == config) {
                 ++target->saved_write;
-                invalidate_users_roster(*target, error, "config_unverified");
+                target->invalidate(error, "config_unverified");
             }
         }
         return true;
