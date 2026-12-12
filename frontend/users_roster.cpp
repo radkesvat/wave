@@ -39,6 +39,45 @@ std::optional<std::uint64_t> account_number(const Json& value, bool detail)
     return exact_number(value);
 }
 
+UserQuota quota_state(const Json& limits, const Json& usage, bool detail)
+{
+    const auto upload = account_number(view::field(usage, "up"), detail);
+    const auto download = account_number(view::field(usage, "down"), detail);
+    bool capped = false;
+    bool unknown = false;
+    bool near = false;
+    for (const std::string_view direction : {"up", "down", "total"}) {
+        const auto cap = account_number(view::field(limits, direction), detail).value_or(0);
+        if (!cap) {
+            continue;
+        }
+        capped = true;
+        if ((!upload && direction != "down") || (!download && direction != "up")) {
+            unknown = true;
+            continue;
+        }
+        const __uint128_t used = direction == "up"     ? *upload
+                                 : direction == "down" ? *download
+                                                       : UserTraffic{*upload, *download}.total();
+        if (used >= cap) {
+            return UserQuota::reached;
+        }
+        near |= used >= cap - cap / 10;
+    }
+    if (unknown) {
+        return UserQuota::unavailable;
+    }
+    return near ? UserQuota::near_limit : capped ? UserQuota::available : UserQuota::unlimited;
+}
+
+bool same_profile(const UsersRosterRow& previous, const UsersRosterRow& next)
+{
+    return previous.folded_name == next.folded_name && previous.enabled == next.enabled &&
+           previous.group == next.group && previous.absolute_expiry == next.absolute_expiry &&
+           previous.relative_expiry == next.relative_expiry && previous.first_use == next.first_use &&
+           previous.limited_detail == next.limited_detail;
+}
+
 void observe_traffic(UsersRosterRow& row, const UsersRosterRow& previous, double now)
 {
     if (!row.traffic || !previous.traffic ||
@@ -102,6 +141,7 @@ std::optional<UsersRosterRow> users_roster_row(const Json& row, bool detail)
         return std::nullopt;
     }
     const auto& stats = view::field(row, "stats");
+    const auto& usage = view::field(stats, "traffic");
     const auto& time = view::field(row, "time");
     const auto size = view::bool_field(row, "limited_detail") || view::bool_field(row, "oversized");
     const auto name = view::string_field(row, "name");
@@ -111,12 +151,13 @@ std::optional<UsersRosterRow> users_roster_row(const Json& row, bool detail)
         .folded_name = unicode_casefold(name),
         .name_state = std::string(view::string_field(row, "name_preview_state")),
         .group = account_number(view::field(row, "gid"), detail),
-        .traffic = user_traffic(view::field(stats, "traffic"), detail),
+        .traffic = user_traffic(usage, detail),
         .absolute_expiry = account_number(view::field(time, "expire-at-ms"), detail),
         .relative_expiry = account_number(view::field(time, "expire-after-first-usage-ms"), detail),
         .first_use = account_number(view::field(time, "first-usage-at-ms"), detail),
         .enabled = enabled.get<bool>(),
         .limited_detail = size,
+        .quota = quota_state(view::field(view::field(row, "limit"), "traffic"), usage, detail),
     };
 }
 
@@ -165,6 +206,7 @@ void UsersRoster::reset_transfer(bool invalidate_baseline)
 {
     if (!has_visible_baseline() && transfer) {
         ++generation;
+        ++profile_generation;
     }
     transfer.reset();
     state = State::loading;
@@ -196,6 +238,7 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
                 sequence.reset();
                 clock = {};
                 ++generation;
+                ++profile_generation;
                 state = State::lost;
             } else {
                 state = status == "stale" && has_visible_baseline() ? State::stale : State::error;
@@ -275,6 +318,7 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
         pending.progress_at = now;
         if (!has_visible_baseline()) {
             ++generation;
+            ++profile_generation;
         }
         return true;
     }
@@ -283,6 +327,7 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
         return false;
     }
     const bool current = view::string_field(frame, "state") != "stale";
+    bool profile_changed = !pending.delta || !pending.removed.empty();
     if (pending.delta) {
         std::size_t size = baseline.size() - pending.removed.size();
         for (const auto& [id, row] : pending.rows) {
@@ -295,10 +340,13 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
             baseline.erase(id);
         }
         for (auto& [id, row] : pending.rows) {
-            if (live && current) {
-                if (const auto previous = baseline.find(id); previous != baseline.end()) {
+            if (const auto previous = baseline.find(id); previous != baseline.end()) {
+                profile_changed |= !same_profile(previous->second, row);
+                if (live && current) {
                     observe_traffic(row, previous->second, now);
                 }
+            } else {
+                profile_changed = true;
             }
             baseline.insert_or_assign(id, std::move(row));
         }
@@ -312,6 +360,9 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
     sequence = pending.sequence;
     transfer.reset();
     ++generation;
+    if (profile_changed) {
+        ++profile_generation;
+    }
     ++commits;
     if (!current) {
         reset_rates();

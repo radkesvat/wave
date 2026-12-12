@@ -541,7 +541,8 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
 
         await page.setViewportSize(portrait);
         await settleCanvas(page);
-        await replaceText(page, 150, 403, user.id);
+        const filters = await page.getByRole('button', { name: 'Filter accounts' }).boundingBox();
+        await replaceText(page, 150, filters.y + filters.height + 16, user.id);
         await status(page, /1 matches of 2 users/);
         const rowOptions = await rosterRowOptions(page, user.id);
         const rowY = rowOptions.y + rowOptions.height / 2;
@@ -997,6 +998,58 @@ test('sorts, searches and scrolls 1,000 live accounts locally', async () => {
         const options = await rosterRowOptions(page, alice);
         await click(page, 44, options.y - 20);
         await status(page, /Sorted by ID ascending/);
+        assert.equal(preview.rosterActions.length, 1);
+    } finally {
+        await page.close();
+    }
+});
+
+test('combines and saves local roster filters and tracks quota crossings without another read', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    try {
+        const { preview } = await openRosterFixture(page);
+        const { subscription } = await preview.rosterAction(0);
+        const max = '18446744073709551615';
+        const large = { id: '1', name: 'Large', enabled: true, gid: max,
+            stats: { traffic: { up: max, down: '1' } }, limit: { traffic: { total: max } },
+            time: { 'expire-at-ms': '1795086400000' } };
+        const small = { ...large, id: '4', stats: { traffic: { up: '1', down: '2' } } };
+        await preview.roster(subscription, [large, { ...large, id: '2', enabled: false },
+            { ...large, id: '3', gid: '3' }, small, { ...large, id: '5', time: {} }]);
+        await status(page, /Saved · 5 users/);
+        const filters = page.getByRole('button', { name: 'Filter accounts' });
+        const { x, y, height } = await filters.boundingBox();
+        await filters.press('Enter');
+        await settleCanvas(page);
+        const at = (dx, dy) => click(page, x + dx, y + height + dy);
+        const choose = async (row, index) => {
+            const middle = 28 + 33 * row;
+            await at(125, middle);
+            await at(125, middle + 32 + 23 * index);
+        };
+        await choose(0, 1);
+        await status(page, /4 matches of 5 users.*Filters · Enabled/);
+        await choose(1, 2);
+        await status(page, /3 matches of 5 users.*Next 7 days/);
+        await choose(2, 2);
+        await status(page, /2 matches of 5 users.*Quota reached/);
+        await replaceText(page, x + 120, y + height + 127, max);
+        await status(page, /1 matches of 5 users/);
+        await at(26, 160);
+        await status(page, /Compact rows/);
+        await at(50, 193);
+        await at(130, 193);
+        await status(page, /Saved · 5 users/);
+        await at(165, 250);
+        await status(page, /1 matches of 5 users.*Group 18446744073709551615/);
+        await preview.roster(subscription, [{ ...large, stats: small.stats }],
+            { sequence: '2', base_sequence: '1', total: 5 });
+        await status(page, /0 matches of 5 users.*No matches/);
+        await preview.roster(subscription, [{ ...small, limit: { traffic: { down: '2' } } }],
+            { sequence: '3', base_sequence: '2', total: 5 });
+        await status(page, /1 matches of 5 users/);
+        assert.ok(await rosterRowOptions(page, small.id));
+        assert.equal(preview.actions.length, 1);
         assert.equal(preview.rosterActions.length, 1);
     } finally {
         await page.close();

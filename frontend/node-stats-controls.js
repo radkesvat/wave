@@ -153,7 +153,7 @@ function createNodeStatsControls(group, canvas) {
             return;
           }
           input.activated = true;
-          if (kind === "open") canvas.focus({ preventScroll: true });
+          if (kind === "open" || kind === "popup") canvas.focus({ preventScroll: true });
         });
       }
       if (kind === "open") group.prepend(input);

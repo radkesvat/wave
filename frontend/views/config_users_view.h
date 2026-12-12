@@ -4,6 +4,7 @@
 #include "preview_session.h"
 #include "user_share_qr.h"
 #include "user_share_template.h"
+#include "users_query.h"
 
 #include <map>
 #include <optional>
@@ -40,8 +41,6 @@ struct ConfigUsersState {
         reconcile
     };
     enum class Mutation { create, edit, remove, password, toggle, reset_traffic };
-    enum class Column : unsigned { id = 1, name, enabled, options, traffic_usage, upload_speed, download_speed, expiry, group };
-
     enum class StatsUrlAction {
         copy,
         display
@@ -119,8 +118,9 @@ struct ConfigUsersState {
     UsersClockSamples detail_clock;
     std::optional<std::uint64_t> subscription;
     std::optional<std::uint64_t> processed_roster_loss;
-    std::vector<std::uint64_t> ordered_ids;
-    Column sort_column = Column::id;
+    users::Query query;
+    std::vector<users::Filters> saved_filters;
+    bool compact_rows = false;
     nlohmann::json selected_user;
     nlohmann::json review_user;
     nlohmann::json database_status;
@@ -149,8 +149,6 @@ struct ConfigUsersState {
     ExpiryDraft expiry;
     std::map<std::string, std::string, std::less<>> numbers;
     std::set<std::string, std::less<>> kept_numbers;
-    std::string search_key;
-    std::string search_input;
     std::string lookup_input;
     std::string validation;
     std::string list_error;
@@ -162,9 +160,6 @@ struct ConfigUsersState {
     bool connected = false;
     bool list_permitted = false;
     bool selection_from_roster = false;
-    bool search_is_id = false;
-    bool order_dirty = true;
-    bool sort_descending = false;
     std::string_view viewed_table;
     bool draft_from_roster = false;
     bool draft_removed = false;
@@ -185,10 +180,7 @@ struct ConfigUsersState {
     bool mutation_context_changed = false;
     bool drawer_closing = false;
     bool focus_options_after_close = false;
-    std::size_t roster_generation = 0;
     std::size_t roster_commits = 0;
-    double next_expiry_sort = 0;
-    double sort_clock = 0;
     std::optional<double> drawer_started;
     float drawer_top = 0;
     CanvasViewport scroll_bounds{};

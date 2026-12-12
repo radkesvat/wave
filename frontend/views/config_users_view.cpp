@@ -2,7 +2,6 @@
 
 #include "dialog.h"
 #include "schematic_users_ui.h"
-#include "unicode_casefold.h"
 #include "user_share_template_view.h"
 #include "user_stats_config.h"
 #include "view_helpers.h"
@@ -12,7 +11,6 @@
 #include <misc/cpp/imgui_stdlib.h>
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -20,7 +18,6 @@
 #include <limits>
 #include <random>
 #include <system_error>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -29,7 +26,16 @@ namespace {
 
 using Editor = ConfigUsersState::Editor;
 using Detail = ConfigUsersState::Detail;
-using Column = ConfigUsersState::Column;
+using users::Column;
+using users::effective_expiry;
+using users::elapsed_since;
+using users::Expiry;
+using users::ExpiryState;
+using users::Filters;
+using users::parse_unsigned;
+using users::saturating_add;
+using users::saturating_subtract;
+using users::trim_query;
 using Mutation = ConfigUsersState::Mutation;
 using Source = ConfigUsersState::Source;
 using StatsUrlAction = ConfigUsersState::StatsUrlAction;
@@ -168,17 +174,6 @@ std::string number_text(const Json& user, const char* path)
     return value.is_number_integer() ? value.dump() : std::string(view::string_value(value));
 }
 
-std::optional<std::uint64_t> parse_unsigned(std::string_view text)
-{
-    if (text.empty()) {
-        return std::nullopt;
-    }
-    std::uint64_t value = 0;
-    const auto* end = text.data() + text.size();
-    const auto parsed = std::from_chars(text.data(), end, value);
-    return parsed.ec == std::errc{} && parsed.ptr == end ? std::optional(value) : std::nullopt;
-}
-
 std::string gigabytes_from_megabytes(std::uint64_t megabytes)
 {
     return std::format("{}.{:03}", megabytes / megabytes_per_gigabyte, megabytes % megabytes_per_gigabyte);
@@ -210,10 +205,6 @@ std::optional<std::uint64_t> parse_thousandths(std::string_view text)
     scaled.append(3 - fractional_digits, '0');
     return parse_unsigned(scaled);
 }
-
-std::uint64_t elapsed_since(double anchor, double now);
-std::uint64_t saturating_add(std::uint64_t left, std::uint64_t right);
-std::uint64_t saturating_subtract(std::uint64_t left, std::uint64_t right);
 
 std::uint64_t expiry_host_now(const ConfigUsersState& state, const UsersRoster* roster)
 {
@@ -1110,28 +1101,10 @@ std::string decimal(const Json& value)
     return value.is_number_integer() ? value.dump() : std::string(view::string_value(value));
 }
 
-bool is_decimal(std::string_view value)
-{
-    return !value.empty() && std::ranges::all_of(value, [](char c) { return c >= '0' && c <= '9'; });
-}
-
-std::string_view trim_query(std::string_view value)
-{
-    constexpr std::string_view whitespace = " \n\r\t\v\f";
-    const auto first = value.find_first_not_of(whitespace);
-    return first == value.npos ? std::string_view{}
-                               : value.substr(first, value.find_last_not_of(whitespace) - first + 1);
-}
-
 std::string exact_id(std::string_view text)
 {
     const auto value = parse_unsigned(trim_query(text));
     return value && *value != 0 ? std::to_string(*value) : std::string{};
-}
-
-bool has_search(const ConfigUsersState& state)
-{
-    return state.search_is_id || !state.search_key.empty();
 }
 
 bool not_found(const Json& data)
@@ -1198,9 +1171,8 @@ void ensure_roster(ConfigUsersState& state, PreviewSession& session, int config_
         return;
     }
     state.subscription = subscription;
-    state.roster_generation = 0;
     state.roster_commits = 0;
-    state.order_dirty = true;
+    state.query.dirty = true;
     state.list_error.clear();
 }
 
@@ -2345,64 +2317,6 @@ std::string rate_label(const UsersRosterRow* row, bool upload)
     return rate > 0 && rate < 0.1 ? "<0.1 B/s" : format_bytes(rate) + "/s";
 }
 
-enum class ExpiryState { timed, pending, unlimited, unavailable };
-
-struct Expiry {
-    ExpiryState state;
-    std::uint64_t remaining = 0;
-};
-
-std::uint64_t elapsed_since(double anchor, double now)
-{
-    return static_cast<std::uint64_t>(std::max(now - anchor, 0.0));
-}
-
-std::uint64_t saturating_subtract(std::uint64_t left, std::uint64_t right)
-{
-    return left > right ? left - right : 0;
-}
-
-std::uint64_t saturating_add(std::uint64_t left, std::uint64_t right)
-{
-    return left + std::min(right, std::numeric_limits<std::uint64_t>::max() - left);
-}
-
-Expiry effective_expiry(const UsersRosterRow& row, const UsersClockSamples& clock, Source source, double now)
-{
-    std::optional<std::uint64_t> remaining;
-    bool unavailable = row.limited_detail ||
-                       (source == Source::live && (!row.absolute_expiry || !row.relative_expiry));
-    bool pending = false;
-    const auto elapsed = elapsed_since(clock.received_at, now);
-    if (row.absolute_expiry.value_or(0) != 0) {
-        if (clock.host) {
-            remaining = saturating_subtract(*row.absolute_expiry, saturating_add(*clock.host, elapsed));
-        } else {
-            unavailable = true;
-        }
-    }
-    if (row.relative_expiry.value_or(0) != 0) {
-        if (row.first_use.value_or(0) == 0) {
-            pending = true;
-        } else if (clock.accounting && source == Source::live) {
-            const auto accounting_now = saturating_add(*clock.accounting, elapsed);
-            const auto relative = *row.first_use > accounting_now
-                                      ? saturating_add(*row.relative_expiry, *row.first_use - accounting_now)
-                                      : saturating_subtract(*row.relative_expiry, accounting_now - *row.first_use);
-            remaining = remaining ? std::min(*remaining, relative) : relative;
-        } else {
-            unavailable = true;
-        }
-    }
-    if (remaining && (*remaining == 0 || !unavailable)) {
-        return {ExpiryState::timed, *remaining};
-    }
-    if (unavailable) {
-        return {ExpiryState::unavailable};
-    }
-    return {pending ? ExpiryState::pending : ExpiryState::unlimited};
-}
-
 std::string expiry_label(Expiry expiry)
 {
     switch (expiry.state) {
@@ -2424,12 +2338,13 @@ std::string expiry_label(Expiry expiry)
 std::string account_summary(const UsersRosterRow& row, const UsersClockSamples& clock, Source source,
                             const UsersRosterRow* live_row)
 {
-    return std::format("{} is {}. Group {}. Traffic usage {}. Avg upload speed {}. Avg download speed {}. Days Left {}.",
-                       row.id, row.enabled ? "enabled" : "disabled",
-                       row.group.value_or(0) == 0 ? "Default" : std::to_string(*row.group),
-                       usage_label(live_row ? live_row->traffic : row.traffic),
-                       rate_label(live_row, true), rate_label(live_row, false),
-                       expiry_label(effective_expiry(row, clock, source, emscripten_get_now())));
+    return std::format(
+        "{} is {}. Group {}. Traffic usage {}. Avg upload speed {}. Avg download speed {}. Days Left {}.",
+        row.id, row.enabled ? "enabled" : "disabled",
+        row.group.value_or(0) == 0 ? "Default" : std::to_string(*row.group),
+        usage_label(live_row ? live_row->traffic : row.traffic), rate_label(live_row, true),
+        rate_label(live_row, false),
+        expiry_label(effective_expiry(row, clock, source == Source::live, emscripten_get_now())));
 }
 
 std::string live_account_summary(const ConfigUsersState& state, const PreviewSession& session)
@@ -2469,7 +2384,7 @@ void invalidate_roster_access(ConfigUsersState& state, PreviewSession& session, 
     const bool saved_config_error = cause == Cause::config_unverified && state.source == Source::offline;
     const bool identity_lost = !list_denial && !saved_config_error;
     state.editable = false;
-    state.order_dirty = true;
+    state.query.dirty = true;
     state.options_id.clear();
     clear_config_user_stats_link(state, session);
     clear_config_user_share(state, session);
@@ -2528,13 +2443,9 @@ void sync_roster(ConfigUsersState& state, PreviewSession& session)
     if (!roster) {
         if (state.subscription) {
             state.subscription.reset();
-            state.order_dirty = true;
+            state.query.dirty = true;
         }
         return;
-    }
-    if (roster->generation != state.roster_generation) {
-        state.roster_generation = roster->generation;
-        state.order_dirty = true;
     }
     if (roster->state == UsersRoster::State::lost) {
         if (state.processed_roster_loss != roster->subscription) {
@@ -2578,99 +2489,6 @@ void sync_roster(ConfigUsersState& state, PreviewSession& session)
         state.edit_token.clear();
         session.abandon(state.detail_request);
         clear_secrets(state);
-    }
-}
-
-template<class T>
-int compare(const T& left, const T& right)
-{
-    return left < right ? -1 : right < left ? 1 : 0;
-}
-
-void rebuild_order(ConfigUsersState& state, const UsersRoster* roster, double now)
-{
-    const bool clock_changed = roster && roster->clock.received_at != state.sort_clock;
-    const bool expiry_changed = state.sort_column == Column::expiry && (clock_changed || now >= state.next_expiry_sort);
-    if (!state.order_dirty && !expiry_changed) {
-        return;
-    }
-    state.order_dirty = false;
-    state.next_expiry_sort = std::numeric_limits<double>::infinity();
-    state.sort_clock = roster ? roster->clock.received_at : 0;
-    state.ordered_ids.clear();
-
-    if (!roster) {
-        return;
-    }
-
-    const auto& rows = roster->visible_rows();
-    if (state.search_is_id) {
-        const auto id = parse_unsigned(state.search_key);
-        if (id && rows.contains(*id)) {
-            state.ordered_ids.push_back(*id);
-        }
-        return;
-    }
-
-    struct SortRow {
-        const UsersRosterRow* row;
-        Expiry expiry;
-    };
-    std::vector<SortRow> matches;
-    matches.reserve(rows.size());
-    for (const auto& [id, row] : rows) {
-        if (!state.search_key.empty() && row.folded_name.find(state.search_key) == std::string::npos) {
-            continue;
-        }
-        const auto expiry = state.sort_column == Column::expiry ? effective_expiry(row, roster->clock, state.source, now)
-                                                               : Expiry{ExpiryState::unavailable};
-        if (expiry.state == ExpiryState::timed && expiry.remaining > 0) {
-            state.next_expiry_sort = std::min(state.next_expiry_sort, now + static_cast<double>(expiry.remaining));
-        }
-        matches.push_back({&row, expiry});
-    }
-    std::ranges::sort(matches, [&](const SortRow& left, const SortRow& right) {
-        const auto& a = *left.row;
-        const auto& b = *right.row;
-        int result = 0;
-        switch (state.sort_column) {
-        case Column::id: result = compare(a.id, b.id); break;
-        case Column::name: result = compare(a.folded_name, b.folded_name); break;
-        case Column::enabled: result = compare(a.enabled, b.enabled); break;
-        case Column::group: result = compare(a.group.value_or(0), b.group.value_or(0)); break;
-        case Column::traffic_usage:
-            if (a.traffic.has_value() != b.traffic.has_value()) {
-                return a.traffic.has_value();
-            }
-            if (a.traffic) {
-                result = compare(a.traffic->total(), b.traffic->total());
-            }
-            break;
-        case Column::upload_speed:
-        case Column::download_speed:
-            if (a.rates.has_value() != b.rates.has_value()) {
-                return a.rates.has_value();
-            }
-            if (a.rates) {
-                result = state.sort_column == Column::upload_speed ? compare(a.rates->upload, b.rates->upload)
-                                                                   : compare(a.rates->download, b.rates->download);
-            }
-            break;
-        case Column::expiry: {
-            if ((left.expiry.state == ExpiryState::unavailable) != (right.expiry.state == ExpiryState::unavailable)) {
-                return right.expiry.state == ExpiryState::unavailable;
-            }
-            result = compare(std::tie(left.expiry.state, left.expiry.remaining),
-                             std::tie(right.expiry.state, right.expiry.remaining));
-            break;
-        }
-        case Column::options: break;
-        }
-        return result == 0 ? a.id < b.id : state.sort_descending ? result > 0 : result < 0;
-    });
-    state.ordered_ids.reserve(matches.size());
-    for (const auto& item : matches) {
-        state.ordered_ids.push_back(item.row->id);
     }
 }
 
@@ -2866,10 +2684,9 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
     ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
     if (state.viewed_table != table_id) {
         state.viewed_table = table_id;
-        ImGui::TableSetColumnSortDirection(static_cast<int>(state.sort_column) - 1,
-                                          state.sort_descending ? ImGuiSortDirection_Descending
-                                                                : ImGuiSortDirection_Ascending,
-                                          false);
+        ImGui::TableSetColumnSortDirection(
+            static_cast<int>(state.query.sort_column) - 1,
+            state.query.descending ? ImGuiSortDirection_Descending : ImGuiSortDirection_Ascending, false);
     }
     for (std::size_t index = 0; index < columns.size(); ++index) {
         if (!ImGui::TableSetColumnIndex(index)) {
@@ -2886,13 +2703,13 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
         }
     }
     if (auto* sort = ImGui::TableGetSortSpecs(); sort && sort->SpecsDirty && sort->SpecsCount == 1) {
-        state.sort_column = static_cast<Column>(sort->Specs[0].ColumnUserID);
-        state.sort_descending = sort->Specs[0].SortDirection == ImGuiSortDirection_Descending;
-        state.order_dirty = true;
+        state.query.sort_column = static_cast<Column>(sort->Specs[0].ColumnUserID);
+        state.query.descending = sort->Specs[0].SortDirection == ImGuiSortDirection_Descending;
+        state.query.dirty = true;
         sort->SpecsDirty = false;
     }
     const auto now = emscripten_get_now();
-    rebuild_order(state, roster, now);
+    state.query.update(roster, now);
     capture_scroll_bounds(state);
     const bool ready = session.ready() && roster->fresh && state.binding_error.empty() &&
                        !state.mutation_request && !state.detail_request && !state.mutation_uncertain;
@@ -2902,10 +2719,10 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
     const auto row_height = ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y;
     bool open = false;
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(state.ordered_ids.size()), row_height);
+    clipper.Begin(static_cast<int>(state.query.ordered_ids.size()), row_height);
     for (; clipper.Step();) {
         for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {
-            const auto* user = find_row(roster, state.ordered_ids[index]);
+            const auto* user = find_row(roster, state.query.ordered_ids[index]);
             if (!user) {
                 continue;
             }
@@ -2966,6 +2783,11 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
             }
             if (ImGui::TableSetColumnIndex(4)) {
                 clipped_cell(nullptr, usage_label(user->traffic), false);
+                if (user->quota == UserQuota::reached || user->quota == UserQuota::near_limit) {
+                    ImGui::SetItemTooltip("%s", user->quota == UserQuota::reached
+                                                    ? "Traffic quota reached."
+                                                    : "At least 90% of a quota used.");
+                }
             }
             for (const auto column : {Column::upload_speed, Column::download_speed}) {
                 if (ImGui::TableSetColumnIndex(static_cast<int>(column) - 1)) {
@@ -2980,7 +2802,8 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
                 }
             }
             if (ImGui::TableSetColumnIndex(7)) {
-                clipped_cell(nullptr, expiry_label(effective_expiry(*user, roster->clock, state.source, now)), false);
+                clipped_cell(nullptr, expiry_label(effective_expiry(*user, roster->clock, roster->live, now)),
+                             false);
             }
             if (ImGui::TableSetColumnIndex(8)) {
                 clipped_cell(nullptr, user->group.value_or(0) == 0 ? "Default" : std::to_string(*user->group), false);
@@ -3143,16 +2966,17 @@ std::string roster_summary(const ConfigUsersState& state, const UsersRoster* ros
         return roster->state == UsersRoster::State::error ? "Account list unavailable" : "";
     }
     const char* label = list_stale(roster) ? "Stale" : state.source == Source::offline ? "Saved" : "Live";
-    if (!has_search(state)) {
+    if (!state.query.filtered()) {
         return std::format("{} · {} users", label, roster->visible_rows().size());
     }
-    return std::format("{} · {} matches of {} users", label, state.ordered_ids.size(), roster->visible_rows().size());
+    return std::format("{} · {} matches of {} users", label, state.query.ordered_ids.size(),
+                       roster->visible_rows().size());
 }
 
 std::string empty_description(const ConfigUsersState& state, const UsersRoster* roster)
 {
-    if (roster && roster->has_visible_baseline() && state.ordered_ids.empty()) {
-        return has_search(state) ? "No matches." : "No users.";
+    if (roster && roster->has_visible_baseline() && state.query.ordered_ids.empty()) {
+        return state.query.filtered() ? "No matches." : "No users.";
     }
     return {};
 }
@@ -3258,6 +3082,123 @@ void render_node_options_button(ConfigUsersState& state, PreviewSession& session
     }
 }
 
+constexpr std::array statuses{"Any status", "Enabled", "Disabled"};
+constexpr std::array deadlines{"Any expiry",         "Expired",   "Next 7 days",
+                               "Awaiting first use", "Unlimited", "Unavailable"};
+constexpr std::array quotas{"Any quota",   "90% to under 100%", "Quota reached",
+                            "Has a limit", "Unlimited",         "Unavailable"};
+
+std::string filter_summary(const Filters& filters)
+{
+    std::string summary;
+    const auto add = [&](const std::string& value) {
+        if (!summary.empty()) {
+            summary += " · ";
+        }
+        summary += value;
+    };
+    if (filters.status != Filters::Status::any) {
+        add(statuses[static_cast<int>(filters.status)]);
+    }
+    if (!filters.group.empty()) {
+        add("Group " + filters.group);
+    }
+    if (filters.expiry != Filters::Deadline::any) {
+        add(std::format("Expiry {}", deadlines[static_cast<int>(filters.expiry)]));
+    }
+    if (filters.quota != Filters::Quota::any) {
+        add(std::format("Traffic {}", quotas[static_cast<int>(filters.quota)]));
+    }
+    return summary;
+}
+
+void render_user_filters(ConfigUsersState& state)
+{
+    auto& filters = state.query.filters;
+    const bool active = filters != Filters{};
+    const char* label = active ? "Filters *###filters" : "Filters###filters";
+    same_line_if_fits(view::button_width(label));
+    const bool clicked = theme::button(label);
+    if (node_stats_control("popup", "Filter accounts") || clicked) {
+        ImGui::ClearActiveID();
+        ImGui::OpenPopup("Account filters");
+    }
+    if (!ImGui::IsPopupOpen("Account filters")) {
+        return;
+    }
+    // The native button also opens with Enter, when the pointer may be outside the canvas.
+    const auto viewport = visible_canvas(false);
+    const auto& style = ImGui::GetStyle();
+    const float margin = style.ItemSpacing.y;
+    const float padding = style.WindowPadding.x * 2 + style.ScrollbarSize + margin;
+    const float width = std::clamp(viewport.width - padding - margin, 1.0f, ImGui::GetFontSize() * 18);
+    const float right = viewport.left + viewport.width;
+    const float bottom = viewport.top + viewport.height;
+    const float left = std::min(ImGui::GetItemRectMin().x, right - width - padding);
+    const float top =
+        std::min(ImGui::GetItemRectMax().y + margin,
+                 std::max(viewport.top + margin, bottom - 9 * ImGui::GetFrameHeightWithSpacing()));
+    ImGui::SetNextWindowPos({left, top}, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints({0, 0}, {viewport.width, bottom - top - margin});
+    ImGui::SetNextWindowContentSize({width, 0});
+    if (!ImGui::BeginPopup("Account filters")) {
+        return;
+    }
+    const auto before = filters;
+    const auto combo = []<class Filter>(const char* title, Filter& filter, const auto& choices) {
+        int index = static_cast<int>(filter);
+        ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4);
+        if (ImGui::Combo(title, &index, choices.data(), choices.size())) {
+            filter = static_cast<Filter>(index);
+        }
+    };
+    combo("Status", filters.status, statuses);
+    combo("Expiry", filters.expiry, deadlines);
+    combo("Quota", filters.quota, quotas);
+    ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4);
+    ImGui::InputTextWithHint("Group", "Any group (0 for default)", &filters.group,
+                             ImGuiInputTextFlags_CharsDecimal);
+    const bool invalid = !filters.group.empty() && !parse_unsigned(filters.group);
+    if (invalid) {
+        view::wrapped("Enter a whole group ID.", Color::warning);
+    }
+    ImGui::Checkbox("Compact rows", &state.compact_rows);
+    ImGui::BeginDisabled(invalid || filters == Filters{} ||
+                         std::ranges::find(state.saved_filters, filters) != state.saved_filters.end());
+    if (theme::button("Save filters")) {
+        state.saved_filters.push_back(filters);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (theme::button("Clear")) {
+        filters = {};
+    }
+    ImGui::SameLine();
+    if (theme::button("Done")) {
+        ImGui::CloseCurrentPopup();
+    }
+    if (!state.saved_filters.empty()) {
+        ImGui::SeparatorText("Saved for this tab");
+        for (auto it = state.saved_filters.begin(); it != state.saved_filters.end(); ++it) {
+            ImGui::PushID(static_cast<int>(it - state.saved_filters.begin()));
+            const auto summary = filter_summary(*it);
+            if (theme::small_button("Remove")) {
+                state.saved_filters.erase(it);
+                ImGui::PopID();
+                break;
+            }
+            ImGui::SameLine();
+            if (clipped_cell("##apply", summary, filters == *it, true)) {
+                filters = *it;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopID();
+        }
+    }
+    state.query.dirty |= before != filters;
+    ImGui::EndPopup();
+}
+
 void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config_id, std::string_view node,
                     const UsersRoster* roster, bool narrow)
 {
@@ -3271,22 +3212,19 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
                         can_lookup(state) && state.source == Source::live;
     const auto draw_search = [&](float width) {
         ImGui::SetNextItemWidth(width);
-        if (ImGui::InputTextWithHint("##Search users", "Search ID or displayed name", &state.search_input)) {
-            const auto query = trim_query(state.search_input);
-            state.search_is_id = is_decimal(query);
-            state.search_key = state.search_is_id ? exact_id(query) : unicode_casefold(query);
-            state.order_dirty = true;
+        if (ImGui::InputTextWithHint("##Search users", "Search ID or displayed name", &state.query.search)) {
+            state.query.dirty = true;
         }
     };
     bool previous = false;
-    const auto next_control = [&] {
-        if (previous && ImGui::GetContentRegionAvail().x > 0) {
-            ImGui::SameLine();
+    const auto next_control = [&](float width) {
+        if (previous) {
+            same_line_if_fits(width);
         }
         previous = true;
     };
     if (show_create) {
-        next_control();
+        next_control(view::button_width("Create User"));
         ImGui::BeginDisabled(!create || !session.ready() || pending || state.mutation_uncertain);
         if (theme::button("Create User")) {
             select_user(state, Editor::add);
@@ -3294,11 +3232,11 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
         ImGui::EndDisabled();
     }
     if (list && !narrow) {
-        next_control();
+        next_control(270);
         draw_search(std::min(270.0f, ImGui::GetContentRegionAvail().x));
     }
     if (status) {
-        next_control();
+        next_control(view::button_width("Database status"));
         ImGui::BeginDisabled(state.status_request.has_value() || !session.ready());
         if (theme::button("Database status")) {
             state.status_open = true;
@@ -3311,7 +3249,7 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
         }
         ImGui::EndDisabled();
         if (state.status_open) {
-            ImGui::SameLine();
+            same_line_if_fits(view::button_width("Close status"));
             if (theme::button("Close status")) {
                 session.abandon(state.status_request);
                 state.status_open = false;
@@ -3321,7 +3259,7 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
     const bool retry = !session.ready() || list_stale(roster) || !state.list_error.empty() || !state.binding_error.empty();
     if (retry || (offline && list)) {
         if (!narrow || !previous || (!show_create || !status)) {
-            next_control();
+            next_control(view::button_width(retry ? "Retry" : "Refresh from disk"));
         }
         ImGui::BeginDisabled(!retry && (!roster || roster->state == UsersRoster::State::loading));
         if (theme::button(retry ? "Retry" : "Refresh from disk")) {
@@ -3346,6 +3284,9 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
     render_node_options_button(state, session, config_id, node, previous || lookup);
     if (lookup && !allowed(state, "list-users")) {
         view::wrapped("Browsing and name search require listing access.", Color::secondary_text);
+    }
+    if (list && !state.status_open) {
+        render_user_filters(state);
     }
     if (list && narrow) {
         draw_search(-1);
@@ -3377,7 +3318,7 @@ void render_user_roster(ConfigUsersState& state, PreviewSession& session, int co
     if (accessible) {
         render_toolbar(state, session, config_id, node, roster, narrow);
         roster = session.users_roster(state.subscription);
-        rebuild_order(state, state.binding_error.empty() ? roster : nullptr, emscripten_get_now());
+        state.query.update(state.binding_error.empty() ? roster : nullptr, emscripten_get_now());
     } else {
         if (!session.ready() && theme::button("Retry")) {
             session.start(true);
@@ -3393,7 +3334,14 @@ void render_user_roster(ConfigUsersState& state, PreviewSession& session, int co
         }
         ImGui::EndChild();
     } else if (rows && (rows->has_visible_baseline() || rows->transfer)) {
+        if (state.compact_rows) {
+            ImGui::PushStyleVarY(ImGuiStyleVar_CellPadding, 2);
+            ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, 2);
+        }
         render_rows(state, session, config_id, node, rows, narrow);
+        if (state.compact_rows) {
+            ImGui::PopStyleVar(2);
+        }
     }
 }
 
@@ -3769,8 +3717,7 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
     if (scope_changed || connection_lost || live_lookup_revoked) {
         session.unsubscribe_users_roster(state.subscription);
         state.editable = false;
-        state.order_dirty = true;
-        state.roster_generation = 0;
+        state.query.dirty = true;
         state.roster_commits = 0;
         state.selection.clear();
         state.selection_from_roster = false;
@@ -3810,9 +3757,9 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
                 select_user(state, Editor::none);
                 state.detail_id.clear();
                 state.mutation_id.clear();
-                state.search_key.clear();
-                state.search_input.clear();
-                state.search_is_id = false;
+                state.query = {};
+                state.saved_filters.clear();
+                state.viewed_table = {};
                 state.lookup_input.clear();
                 state.reconcile_needed = false;
                 state.mutation_uncertain = false;
@@ -3857,7 +3804,7 @@ void hide_config_users(ConfigUsersState& state, PreviewSession& session)
         session.unsubscribe_users_roster(state.subscription);
         state.options_id.clear();
         state.editable = false;
-        state.order_dirty = true;
+        state.query.dirty = true;
     }
 }
 
@@ -3990,8 +3937,14 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
         append(summary + '.');
     }
     if (roster && roster->has_visible_baseline() && state.binding_error.empty()) {
-        append(std::format("Sorted by {} {}.", column_label(state.sort_column),
-                           state.sort_descending ? "descending" : "ascending"));
+        append(std::format("Sorted by {} {}.", column_label(state.query.sort_column),
+                           state.query.descending ? "descending" : "ascending"));
+        if (state.query.filters != Filters{}) {
+            append("Filters · " + filter_summary(state.query.filters) + '.');
+        }
+        if (state.compact_rows) {
+            append("Compact rows.");
+        }
     }
     const auto* rows = state.binding_error.empty() ? roster : nullptr;
     if (const auto* selected = find_row(rows, state.selection)) {

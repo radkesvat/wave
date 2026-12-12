@@ -26,6 +26,14 @@ struct UsersRosterRates {
     double interval_ms;
 };
 
+enum class UserQuota {
+    unlimited,
+    available,
+    near_limit,
+    reached,
+    unavailable
+};
+
 struct UsersRosterRow {
     std::uint64_t id;
     std::string name;
@@ -40,6 +48,7 @@ struct UsersRosterRow {
     std::optional<std::uint64_t> first_use;
     bool enabled;
     bool limited_detail;
+    UserQuota quota;
 };
 
 std::optional<UsersRosterRow> users_roster_row(const nlohmann::json& row, bool detail = false);
@@ -86,6 +95,8 @@ struct UsersRoster {
     std::optional<std::uint64_t> sequence;
     std::uint64_t latest_attempt = 0;
     std::size_t generation = 0;
+    // Traffic reports usually leave the order and membership of the account list unchanged.
+    std::size_t profile_generation = 0;
     std::size_t commits = 0;
     Rows baseline;
     // Display rows from the last subscription while its replacement is loading.

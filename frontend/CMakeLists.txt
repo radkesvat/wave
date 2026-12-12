@@ -89,6 +89,7 @@ add_executable(wave
     panel.cpp
     preview_session.cpp
     users_roster.cpp
+    users_query.cpp
     theme.cpp
     views/about_view.cpp
     views/config_graph_changes.cpp
