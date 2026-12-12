@@ -68,6 +68,16 @@ unavailable. WaterWall applies reports as they arrive and can lose unreported
 traffic or usage accepted since its last successful save, so differences
 between snapshots cannot reliably recover calendar-month totals.
 
+## Saved stats reads
+
+When WaterWall is offline, simultaneous page opens and link copies can share
+one read of an unchanged JSON database. Wave keeps up to eight file snapshots
+in memory, with a combined limit of 100,000 accounts. Each entry contains only
+the ID, creation time, enabled flag, traffic counters and quotas. A file with
+more accounts still supports individual lookups without caching. Wave checks
+the file revision, database ownership, configuration and account identity on
+each request. Live reads always use WaterWall.
+
 ## When to share new URLs
 
 - After upgrading from the old User Stats tab, visit each previously configured

@@ -408,6 +408,50 @@ test('keeps independently authorized live nodes separate and refuses stale saved
     assert.equal((await read(guestLink)).status, 404);
 });
 
+test('concurrent saved stats share one read and recheck replaced, ambiguous and malformed accounts', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const { socket } = await openPreview(t, fixture.origin, await fixtureSession(fixture));
+    const { id, staffFile } = await createProfile(fixture, socket);
+    const first = await copy(socket, id, 'staff', account.id);
+    const second = await copy(socket, id, 'staff', neighbor.id);
+    const { read } = client(fixture);
+    const rows = Array.from({ length: 3000 }, (_, i) => ({ ...account, id: String(i + 100) }));
+    const data = JSON.stringify({ users: [account, ...rows, neighbor] });
+    await writeFile(staffFile, data);
+
+    // Linux counts bytes read even when the kernel serves a file from memory.
+    const bytesRead = async () => {
+        const io = await readFile(`/proc/${fixture.pid}/io`, 'utf8').catch(() => '');
+        return Number(/^rchar:\s+(\d+)$/m.exec(io)?.[1]);
+    };
+    const before = await bytesRead();
+    const started = performance.now();
+    await Promise.all([first, second, first, second, first, second].map(async url => {
+        const response = await read(url);
+        assert.equal(response.status, 200);
+        assert.deepEqual((await response.json()).traffic, url === first
+            ? { upload: '18446744073709551615', download: '0' } : { upload: null, download: '9' });
+    }));
+    const bytes = await bytesRead() - before;
+    if (Number.isFinite(bytes)) {
+        t.diagnostic(`Six saved stats reads in ${Math.round(performance.now() - started)} ms read ${bytes} bytes for a ${data.length}-byte file.`);
+        assert.ok(bytes < 2 * data.length, 'Concurrent reads should load the changed file only once.');
+    }
+
+    await writeFile(staffFile + '.new', JSON.stringify({ users: [
+        { ...account, stats: { traffic: { u: '1200' } } }, { ...neighbor, enabled: 'invalid' },
+    ] }), { mode: 0o600 });
+    await rename(staffFile + '.new', staffFile);
+    assert.deepEqual((await (await read(first)).json()).traffic, { upload: '1200', download: null });
+    assert.equal((await read(second)).status, 503);
+    await writeFile(staffFile, JSON.stringify({ users: [account, neighbor, { ...neighbor, id: ' 43 ' }] }));
+    assert.equal((await read(second)).status, 503);
+    assert.equal((await read(first)).status, 200);
+    await writeFile(staffFile, JSON.stringify({ users: [account, { ...neighbor, id: 'invalid' }] }));
+    assert.equal((await read(first)).status, 503);
+});
+
 test('saved stats verify cross-config database identity without changing file permissions or indexing the roster', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     const root = dirname(fixture.backend);

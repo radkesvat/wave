@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <list>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -61,6 +64,14 @@ class CoreConfigUsers {
                    const nlohmann::json& input, bool include_roster_change = false) const;
 
   private:
+    struct StatsSnapshot {
+        StatsFileRevision revision;
+        std::map<std::uint64_t, std::string> accounts;
+    };
+
+    mutable std::mutex stats_mutex_;
+    mutable std::list<StatsSnapshot> stats_snapshots_;
+
     std::string prepare(std::string_view config_name, std::string_view db_name, bool& created,
                         bool create_if_missing) const;
     std::filesystem::path root_;

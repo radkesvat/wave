@@ -537,27 +537,9 @@ Json public_user(const Json& row)
     return user;
 }
 
-Json stats_account(Json& database, std::uint64_t id)
+Json stats_account(const Json& account)
 {
-    const auto rows = database_rows(database);
-    const Json* account = nullptr;
-    for (const auto& row : rows) {
-        const auto* value = select_field(row, account_id, true);
-        const auto number = value ? unsigned_value(*value, true) : std::nullopt;
-        if (!number || *number == 0) {
-            throw UserError("The saved account identity is unavailable.");
-        }
-        if (*number == id) {
-            if (account) {
-                throw UserError("The saved account ID is ambiguous.");
-            }
-            account = &row;
-        }
-    }
-    if (!account) {
-        return nullptr;
-    }
-    if (const auto* name = select_field(*account, account_name, true);
+    if (const auto* name = select_field(account, account_name, true);
         name && name->is_string() && name->get_ref<const std::string&>().size() > max_public_user_bytes) {
         throw UserError("The saved account name is too large to verify.");
     }
@@ -569,17 +551,46 @@ Json stats_account(Json& database, std::uint64_t id)
                             {"time", Kind::object, {}, creation},
                             {"stats", Kind::object, {}, traffic},
                             {"limit", Kind::object, {}, quota}};
-    auto projected = read_fields(*account, fields, ReadMode::disk);
+    auto projected = read_fields(account, fields, ReadMode::disk);
+    projected.erase("name");
     if (!projected.contains("enabled")) {
         projected["enabled"] = true;
     }
-    if (const auto* created = select_field(*account, creation_time, true)) {
+    if (const auto* created = select_field(account, creation_time, true)) {
         auto value = read_value(*created, creation_time, ReadMode::disk, "created-at-ms");
         if (!value.is_null()) {
             projected["time"]["created-at-ms"] = std::move(value);
         }
     }
     return projected;
+}
+
+// Keep only the enabled flag and up to seven unsigned numbers per account.
+// Encoded rows avoid retaining a JSON tree or personal fields between requests.
+std::map<std::uint64_t, std::string> project_stats(const Json& rows, std::optional<std::uint64_t> only_id)
+{
+    std::map<std::uint64_t, std::string> accounts;
+    for (const auto& row : rows) {
+        const auto* value = select_field(row, account_id, true);
+        const auto id = value ? unsigned_value(*value, true) : std::nullopt;
+        if (!id || *id == 0) {
+            throw UserError("The saved account identity is unavailable.");
+        }
+        if (only_id && *only_id != *id) {
+            continue;
+        }
+        auto [entry, unique] = accounts.try_emplace(*id);
+        if (!unique) {
+            entry->second.clear();
+            continue;
+        }
+        try {
+            entry->second = stats_account(row).dump();
+        } catch (const UserError&) {
+            // An empty entry marks just this ID as malformed or ambiguous.
+        }
+    }
+    return accounts;
 }
 
 bool oversized_user(const Json& user)
@@ -1050,15 +1061,49 @@ CoreConfigUsers::SavedStats CoreConfigUsers::read_stats_account(std::string_view
         const File directory(open_users_directory(root_, config_name, db_name));
         const File file(openat(directory.get(), std::string(db_name).c_str(),
                                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        // This is independent of the workspace lock. Serialize cold loads so
+        // simultaneous page opens never parse large saved databases in parallel.
+        std::lock_guard lock(stats_mutex_);
         if (stats_fd_revision(file.get()) != expected) {
             return {};
+        }
+        const auto lookup = [&](const StatsSnapshot& snapshot) -> SavedStats {
+            const auto row = snapshot.accounts.find(*id);
+            if (row == snapshot.accounts.end()) {
+                return {expected, nullptr};
+            }
+            if (row->second.empty()) {
+                return {};
+            }
+            return {expected, Json::parse(row->second)};
+        };
+        const auto cached = std::ranges::find(stats_snapshots_, expected, &StatsSnapshot::revision);
+        if (cached != stats_snapshots_.end()) {
+            stats_snapshots_.splice(stats_snapshots_.begin(), stats_snapshots_, cached);
+            return lookup(*cached);
         }
         auto database = parse_database(read_database(file.get()));
-        auto account = stats_account(database, *id);
+        const auto rows = database_rows(database);
+        // Large imports can still serve individual accounts beyond the roster limit.
+        const bool cacheable = rows.size() <= max_users_roster_rows;
+        StatsSnapshot snapshot{expected, project_stats(rows, cacheable ? std::nullopt : id)};
         if (stats_fd_revision(file.get()) != expected) {
             return {};
         }
-        return {expected, std::move(account)};
+        if (!cacheable) {
+            return lookup(snapshot);
+        }
+        stats_snapshots_.push_front(std::move(snapshot));
+        std::size_t accounts = 0;
+        std::size_t files = 0;
+        for (auto it = stats_snapshots_.begin(); it != stats_snapshots_.end(); ++it) {
+            accounts += it->accounts.size();
+            if (++files > 8 || accounts > max_users_roster_rows) {
+                stats_snapshots_.erase(it, stats_snapshots_.end());
+                break;
+            }
+        }
+        return lookup(stats_snapshots_.front());
     } catch (const UserError&) {
         return {};
     }
