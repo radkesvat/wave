@@ -475,7 +475,7 @@ class Workspace {
         }
         saved_core_settings_ = stored.value("core_settings", Json::object());
         reload_core_settings();
-        load_core_configs(stored.value("core_configs", Json::array()));
+        auto accounts = load_core_configs(stored.value("core_configs", Json::array()));
         load_draft_restart();
         auto& core = data_["server"]["core"];
         core["available_versions"] = cached_waterwall_versions(waterwall_bin_);
@@ -485,13 +485,29 @@ class Workspace {
         }
         host_.update(data_["server"]);
         log("info", "Wave started.");
-        load_core_reboot_resume(stored);
+        // The panel database can change once the listener opens. Keep just
+        // the startup record, never another copy of the administrator data.
+        auto resume = stored.value("core_reboot_resume", Json{});
+        core_reboot_resume_["enabled"] = resume.is_null() || schematic_field(resume, "enabled") == true;
         sync_core();
         for (auto& worker : roster_workers_) {
             worker = std::jthread([this](std::stop_token stop) { poll_users_rosters(stop); });
         }
-        sampler_ = std::jthread([this](std::stop_token stop) {
+        sampler_ = std::jthread([this, resume = std::move(resume), accounts = std::move(accounts)](std::stop_token stop) {
             std::unique_lock lock(mutex_);
+            const bool review = recover_saved_accounts(accounts, resume, lock, stop);
+            if (stop.stop_requested() || shutting_down_) {
+                return;
+            }
+            checking_accounts_ = false;
+            if (review) {
+                reboot_resume_failed("the AuthenticationServer database needs review. Check Logs before starting WaterWall");
+            } else {
+                load_core_reboot_resume(resume);
+            }
+            sync_core();
+            ++revision_;
+            timer_.notify_all();
             auto updated_at = std::chrono::steady_clock::now();
             while (!stop.stop_requested()) {
                 timer_.wait_until(lock, stop, updated_at + workspace_update_interval, [] { return false; });
@@ -511,6 +527,13 @@ class Workspace {
             // Linux ties WaterWall's parent-death signal to the thread that started it.
             core_->shutdown();
         });
+        // Keep the first snapshot authoritative for ordinary installations.
+        // Old updaters allow only 15 seconds for the listener to become ready,
+        // even when startup must verify several large account files.
+        std::unique_lock lock(mutex_);
+        if (!timer_.wait_for(lock, workspace_update_interval, [this] { return !checking_accounts_; })) {
+            log("info", "Checking saved AuthenticationServer databases before starting WaterWall.");
+        }
     }
 
     void request_shutdown()
@@ -792,6 +815,9 @@ class Workspace {
     {
         std::unique_lock lock(mutex_);
         const auto base = user_stats_route_base(path);
+        if (checking_accounts_) {
+            throw std::runtime_error("User Stats source unavailable.");
+        }
         const auto* route = base ? user_stats_route(port, *base) : nullptr;
         if (!route) {
             return nullptr;
@@ -966,6 +992,9 @@ class Workspace {
   private:
     void require_workspace_backup_idle() const
     {
+        if (checking_accounts_) {
+            throw WorkspaceBackupBusy("Wait for Wave to finish checking saved user databases.");
+        }
         if (panel_process_action_ != PanelProcessAction::none || shutting_down_) {
             throw WorkspaceBackupBusy("Wave is stopping or restarting.");
         }
@@ -1004,8 +1033,15 @@ class Workspace {
         data_["core_settings"] = std::move(normalized.settings);
     }
 
-    void load_core_configs(const Json& saved_configs)
+    struct AccountFile {
+        int config;
+        std::string folder;
+        std::string database;
+    };
+
+    std::vector<AccountFile> load_core_configs(const Json& saved_configs)
     {
+        std::vector<AccountFile> accounts;
         if (const auto error = core_config_registry_error(saved_configs); !error.empty()) {
             throw std::runtime_error("core_configs in wave-db.json " + std::string(error));
         }
@@ -1020,9 +1056,57 @@ class Workspace {
             if (config_files_.has_draft(name)) {
                 configs.back()["has_draft"] = true;
             }
-            update_read_config_tabs(configs.back(), config_files_.read(name));
+            // A graph above the editor size limit can still be launched, so
+            // discover its managed account files independently of UI tabs.
+            const auto document = config_files_.read_for_launch(name);
+            update_read_config_tabs(configs.back(), document);
+            std::set<std::string> seen;
+            for (const auto& node : schematic_field(document.config, "nodes")) {
+                if (uses_auth_database(node)) {
+                    auto db = auth_database_name(node, name, database_->directory());
+                    if (!db.empty() && seen.insert(db).second) {
+                        accounts.push_back({id, name, std::move(db)});
+                    }
+                }
+            }
             next_config_id_ = std::max(next_config_id_, id + 1);
         }
+        return accounts;
+    }
+
+    bool recover_saved_accounts(const std::vector<AccountFile>& accounts, const Json& resume,
+                                std::unique_lock<std::mutex>& lock, std::stop_token stop)
+    {
+        const auto& launch = schematic_field(schematic_field(resume, "launch"), "configs");
+        bool review = false;
+        for (const auto& account : accounts) {
+            if (stop.stop_requested() || shutting_down_) {
+                break;
+            }
+            const bool automatic = std::ranges::any_of(launch, [&](const Json& file) {
+                return schematic_field(file, "id") == account.config;
+            });
+            // An older database may contain deleted accounts. Persistently
+            // disarm its launch before replacing the primary, even if killed
+            // before the next database can be checked.
+            const auto before_restore = [&] {
+                if (!automatic) {
+                    return true;
+                }
+                std::lock_guard guard(mutex_);
+                review = true;
+                core_reboot_resume_["boot_id"] = host_boot_.id;
+                return store_core_reboot_resume(core_reboot_resume_);
+            };
+            lock.unlock();
+            auto warning = config_users_.recover(account.folder, account.database, before_restore);
+            lock.lock();
+            if (!warning.empty()) {
+                review |= automatic;
+                log("warning", warning);
+            }
+        }
+        return review;
     }
 
     static Json saved_config_registry(const Json& configs)
@@ -1553,7 +1637,7 @@ class Workspace {
                 target->due = RosterTime::min();
                 wake_roster_workers();
             }
-            target->apply_saved_changes(Json::array({change}));
+            target->apply_saved_changes(change);
         }
     }
 
@@ -1589,7 +1673,7 @@ class Workspace {
             return {};
         }
         const bool roster_action = policy.target == ActionTarget::roster;
-        if (roster && roster_action && !too_large) {
+        if (roster && roster_action && !too_large && !checking_accounts_) {
             handle_users_roster(action, request, *roster);
             return {};
         }
@@ -1612,6 +1696,9 @@ class Workspace {
             }
             if (too_large) {
                 return {false, "That panel request is too large."};
+            }
+            if (checking_accounts_ && (policy.write || policy.target != panel)) {
+                return {false, "Wait for Wave to finish checking saved user databases."};
             }
             if (panel_process_action_ != PanelProcessAction::none || shutting_down_) {
                 return {false, "Wave is stopping or restarting."};
@@ -2069,12 +2156,8 @@ class Workspace {
         }
     }
 
-    void load_core_reboot_resume(const Json& database)
+    void load_core_reboot_resume(const Json& stored)
     {
-        const auto& stored = schematic_field(database, "core_reboot_resume");
-        if (database.contains("core_reboot_resume")) {
-            core_reboot_resume_["enabled"] = schematic_field(stored, "enabled") == true;
-        }
         if (host_boot_.id.empty()) {
             if (core_reboot_resume_["enabled"] == true) {
                 core_reboot_resume_["outcome"] = reboot_outcome(
@@ -3552,7 +3635,10 @@ class Workspace {
         std::string_view source = "blocked";
         std::string reason;
         std::uint64_t database_generation = 0;
-        if (state == "starting" || state == "stopping") {
+        if (checking_accounts_) {
+            source = "transition";
+            reason = "Wave is checking saved user databases.";
+        } else if (state == "starting" || state == "stopping") {
             source = "transition";
             reason = "WaterWall is " + std::string(state) + ". User actions will resume when it finishes.";
         } else if (state != "running") {
@@ -4737,17 +4823,54 @@ class Workspace {
         if (binding->database.empty()) {
             return {false, "Save the node with a database in its config folder before managing its users."};
         }
-        const bool watch_saved = policy.write && std::ranges::any_of(roster_targets_, [&](const auto& entry) {
-            const auto& [scope, target] = entry;
-            return !scope.live && target->config_name == name && target->database == binding->database;
-        });
-        auto result = config_users_.execute(action, name, binding->database, input, watch_saved);
+        const auto database = binding->database;
+        const auto scope = roster_scope(config, node, false);
+        const auto id_field = action == "create_config_user"
+                                  ? waterwall_schematic().at("ui").at("users").at("fields").at("id")
+                                  : Json{};
+        const auto current = [&] {
+            return !shutting_down_ && panel_process_action_ == PanelProcessAction::none &&
+                   !workspace_recovery_required_ && session() && scope &&
+                   roster_scope(config, node, false) == scope && refresh_roster_binding(config) &&
+                   roster_scope(config, node, false) == scope;
+        };
+
+        // Requests for one file queue outside the workspace mutex. Different nodes
+        // can share the same file. Drop expired gates when the next request arrives.
+        std::erase_if(saved_accounts_, [](const auto& entry) { return entry.second.expired(); });
+        auto& gate = saved_accounts_[{name, database}];
+        auto file_mutex = gate.lock();
+        if (!file_mutex) {
+            file_mutex = std::make_shared<std::mutex>();
+            gate = file_mutex;
+        }
+        lock.unlock();
+        std::lock_guard file_lock(*file_mutex);
+        lock.lock();
+        if (!current()) {
+            return {false, "The user database scope changed. Reopen the account before trying again."};
+        }
+        const auto revision = config_users_.stats_file_revision(name, database);
+        lock.unlock();
+        // Keep the lock from the final check through the two renames and roster
+        // publication. All parsing, validation, serialization and staging run outside it.
+        const auto before_commit = [&] {
+            lock.lock();
+            return current();
+        };
+        auto result = config_users_.execute(action, name, database, input, before_commit, id_field);
+        if (!lock.owns_lock()) {
+            lock.lock();
+            if (!current() || (revision && revision != config_users_.stats_file_revision(name, database))) {
+                return {false, "The user database changed. Reopen the account before trying again."};
+            }
+        }
         if (result.database_unavailable) {
-            invalidate_saved_rosters(name, binding->database, result.message);
+            invalidate_saved_rosters(name, database, result.message);
         }
         if (result.success && policy.write) {
-            if (result.roster_change) {
-                publish_saved_roster_change(name, binding->database, *result.roster_change);
+            if (!result.roster_change.empty()) {
+                publish_saved_roster_change(name, database, result.roster_change);
             }
             auto reply = complete(std::move(result.message));
             reply.result = std::move(result.result);
@@ -4852,6 +4975,8 @@ class Workspace {
     }
 
     std::mutex mutex_;
+    std::map<std::pair<std::string, std::string>, std::weak_ptr<std::mutex>> saved_accounts_;
+    bool checking_accounts_ = true;
     std::condition_variable_any timer_;
     std::condition_variable_any roster_timer_;
     HostMetricsRecorder host_;

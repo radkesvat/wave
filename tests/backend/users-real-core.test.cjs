@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
-const { chmod, copyFile } = require('node:fs/promises');
+const { chmod, copyFile, readFile } = require('node:fs/promises');
 const { createConnection, createServer } = require('node:net');
+const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview,
@@ -385,8 +386,11 @@ test('manages scoped users through a real WaterWall 1.6.0 deployment', {
     assert.equal(savedStats.current_month, null);
     assert.deepEqual(savedStats.traffic, liveStats.traffic);
     assert.equal((await apply('get_config_user_password', offline)).result.password === replacement, true);
+    const database = join(dirname(fixture.backend), restored.config.nodes.find(entry => entry.name === node).settings['db-path']);
+    const coreSaved = await readFile(database);
     const reset = await apply('reset_config_user_traffic', { ...offline, roster: true });
     assert.deepEqual(reset.result, { user_id: accountId });
+    assert.ok((await readFile(database + '.backup')).equals(coreSaved), 'Offline reset preserves the real core save.');
     const restarted = scope(managed, await start());
     const resetUser = (await firstList(restarted)).users.find(user => user.id === accountId);
     assert.deepEqual(resetUser.stats.traffic, { up: '0', down: '0' });

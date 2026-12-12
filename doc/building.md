@@ -669,6 +669,12 @@ Use the terminal manager (for example, 'wave start') or the original backend
 launch command to start it again. After restarting, reconnect in the browser;
 an automatically assigned panel port may have changed.
 
+Wave checks private JSON recovery copies at startup. The panel can open
+while large account files are being checked. Account access, workspace
+changes and WaterWall startup wait for these checks. If an account file in
+the saved launch requires recovery, review **Logs** and the affected
+accounts before starting manually. See [JSON storage and recovery](storage.md).
+
 **Resume WaterWall when Wave starts** under **Settings → Panel → WaterWall startup**
 is on by default for new installations. When enabled, Wave automatically attempts
 to resume the last healthy WaterWall launch whenever Wave starts, including after

@@ -39,7 +39,7 @@ class CoreConfigUsers {
         bool success;
         std::string message;
         nlohmann::json result = nullptr;
-        std::optional<nlohmann::json> roster_change;
+        nlohmann::json roster_change = nlohmann::json::array();
         bool database_unavailable = false;
     };
 
@@ -58,12 +58,18 @@ class CoreConfigUsers {
     std::string prepare(std::string_view config_name, std::string_view db_name, bool& created) const;
     std::string check_prepare(std::string_view config_name, std::string_view db_name) const;
     bool remove(std::string_view config_name, std::string_view db_name) const;
+    // At startup only. Cancel any pending automatic launch before restoring older account data.
+    std::string recover(std::string_view config_name, std::string_view db_name,
+                        const std::function<bool()>& before_restore) const;
     Result load_roster(std::string_view config_name, std::string_view db_name, UsersRosterVersion& version) const;
     std::optional<StatsFileRevision> stats_file_revision(std::string_view config_name, std::string_view db_name) const;
     SavedStats read_stats_account(std::string_view config_name, std::string_view db_name, std::string_view user_id,
                                   const StatsFileRevision& expected) const;
+    // The caller serializes writers and rechecks the stopped core and binding
+    // in before_commit, after staging both files and before either rename.
     Result execute(std::string_view action, std::string_view config_name, std::string_view db_name,
-                   const nlohmann::json& input, bool include_roster_change = false) const;
+                   const nlohmann::json& input, const std::function<bool()>& before_commit,
+                   const nlohmann::json& id_field) const;
 
   private:
     struct StatsSnapshot {

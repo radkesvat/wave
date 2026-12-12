@@ -235,6 +235,33 @@ test('resumes by default and preserves an explicit opt-out across backend restar
     await wave.assertKeptStopped(resumed);
 });
 
+test('recovering accounts disarms a saved launch across host reboots even for a launch-only graph', linuxOnly, async t => {
+    const wave = await rebootFixture(t);
+    const name = 'Accounts recovery';
+    const id = await wave.createConfig(name, true, [{ name: 'Accounts', type: 'AuthenticationServer' }, sink]);
+    const { config } = await wave.getConfig(id);
+    const primary = join(dirname(wave.fixture.backend), config.nodes[0].settings['db-path']);
+    const backup = '{"users":[{"id":"18","password":"old-account"}]}';
+    const graph = wave.file(name);
+    // The core can still run a graph above the 256 KiB editor limit.
+    await writeFile(graph, (await readFile(graph, 'utf8')).padEnd(300 * 1024, ' '));
+    const launch = await wave.startCore();
+    const recovered = await wave.restartWave({
+        coldBoot: true,
+        beforeStart: async () => {
+            await writeFile(primary + '.backup', backup, { mode: 0o600 });
+            await writeFile(primary, '{"users":[');
+        },
+    });
+    assert.equal(recovered.state, 'stopped');
+    assert.match(recovered.reboot_resume.message, /AuthenticationServer database needs review/);
+    assert.equal(await readFile(primary, 'utf8'), backup);
+    assert.equal(await wave.launchRecord(), undefined);
+    const again = await wave.restartWave({ coldBoot: true });
+    assert.equal(again.reboot_resume.status, 'kept_stopped');
+    await wave.assertKeptStopped(launch);
+});
+
 test('refuses missing or externally changed launch files and does not retry on the same boot', linuxOnly, async t => {
     const wave = await rebootFixture(t);
     const name = 'Required gateway';

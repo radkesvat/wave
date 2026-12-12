@@ -2,6 +2,7 @@
 
 #include "backup_archive.h"
 #include "core_config_name.h"
+#include "json_recovery.h"
 #include "schematic_users_ui.h"
 #include "unicode_casefold.h"
 #include "users_roster.h"
@@ -617,7 +618,35 @@ Json saved_roster_row(Json user)
 
 using UserIndex = std::map<std::uint64_t, std::size_t>;
 
-UserIndex index_users(const Json& rows, UsersRosterVersion* roster = nullptr)
+void check_export_limit(const Json& user, const Json& password)
+{
+    // WaterWall 1.6.0, 1.6.2 and 1.6.3 reserve the response header,
+    // authenticationserverInitializeExportLimit's page metadata and
+    // userExportFixedOverhead's worst-case scalar fields in each sync page.
+    constexpr std::size_t string_budget = 16 * 1024 * 1024 - 9 - 615 - 927;
+    const Json* fields[] = {&password, &schematic_field(user, "name"), &schematic_field(user, "email"),
+                            &schematic_field(user, "notes"), &schematic_field(user, "wireguard-allowed-ips")};
+    std::size_t bytes = 0;
+    for (const auto* field : fields) {
+        bytes += schematic_text(*field).size();
+    }
+    // An escaped byte costs at most six bytes. Only exceptional rows need encoding.
+    if (bytes <= string_budget / 6) {
+        return;
+    }
+    bytes = 0;
+    for (const auto* field : fields) {
+        if (field->is_string()) {
+            bytes += field->dump().size() - 2;
+        }
+    }
+    if (bytes > string_budget) {
+        throw UserDatabaseLimitError("Account " + user.at("id").get<std::string>() +
+                                     " exceeds WaterWall's synchronization limit. The database was preserved.");
+    }
+}
+
+UserIndex index_users(const Json& rows, UsersRosterVersion* roster = nullptr, bool check_export = false)
 {
     UserIndex index;
     std::set<std::string> names;
@@ -633,6 +662,9 @@ UserIndex index_users(const Json& rows, UsersRosterVersion* roster = nullptr)
         const auto* password = value ? value->get_ptr<const std::string*>() : nullptr;
         if (id == user.end() || *id == "0" || !password || password->empty()) {
             throw UserError("Every AuthenticationServer user needs a nonzero ID and a password.");
+        }
+        if (check_export) {
+            check_export_limit(user, *value);
         }
         const auto account_id = *decimal(id->get_ref<const std::string&>());
         if (!index.emplace(account_id, i).second) {
@@ -699,9 +731,8 @@ UserList public_users_page(const Json& rows, const UserIndex& index, std::uint64
     return result;
 }
 
-std::uint64_t new_user_id(const UserIndex& users)
+std::uint64_t new_user_id(const UserIndex& users, const Json& field)
 {
-    const auto& field = waterwall_schematic().at("ui").at("users").at("fields").at("id");
     const auto bounds = schematic_user_number_bounds(field, explicit_user_id_bounds);
     const auto id = next_sequential_user_id(users, bounds, field.value("gigabytes", false));
     if (!id) {
@@ -765,68 +796,123 @@ int open_users_directory(const fs::path& root, std::string_view config_name, std
     return directory;
 }
 
-Json read_saved_database(int directory, const std::string& name)
+using FileRevision = CoreConfigUsers::StatsFileRevision;
+
+// A missing file is distinct from a failed, partial or concurrent read.
+// A metadata-only check protects existing recovery files without parsing them.
+std::optional<FileRevision> inspect_database(int directory, const std::string& name, std::string* bytes = nullptr)
 {
-    const File file(openat(directory, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
-    if (!private_file(file.get())) {
+    File file(openat(directory, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (file.get() < 0 && errno == ENOENT) {
+        return std::nullopt;
+    }
+    struct stat info{};
+    if (!private_file(file.get()) || fstat(file.get(), &info) != 0 || info.st_size < 0) {
         throw UserDatabaseAccessError(
             "The AuthenticationServer database must be a private regular file owned by Wave's user.");
     }
-    return parse_database(read_database(file.get()));
+    const FileRevision revision(info);
+    if (bytes) {
+        if (static_cast<std::uintmax_t>(info.st_size) > max_database_bytes) {
+            throw UserDatabaseLimitError(database_too_large);
+        }
+        *bytes = read_database(file.get(), static_cast<std::size_t>(info.st_size));
+        if (bytes->size() != static_cast<std::size_t>(info.st_size) || stats_fd_revision(file.get()) != revision) {
+            throw UserError("The user database changed while it was being read. Retry the request.");
+        }
+    }
+    if (!file.close_file()) {
+        throw UserError("Could not close the AuthenticationServer database.");
+    }
+    return revision;
 }
 
-bool write_all(int fd, std::string_view data)
+FileRevision read_primary(int directory, const std::string& name, std::string& bytes)
 {
-    while (!data.empty()) {
-        const auto count = write(fd, data.data(), data.size());
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        if (count <= 0) {
-            return false;
-        }
-        data.remove_prefix(static_cast<std::size_t>(count));
+    auto revision = inspect_database(directory, name, &bytes);
+    if (!revision) {
+        throw UserDatabaseAccessError("The AuthenticationServer database is missing.");
     }
-    return fsync(fd) == 0;
+    return *revision;
+}
+
+bool valid_users(std::string_view bytes)
+{
+    try {
+        auto database = parse_database(bytes);
+        static_cast<void>(index_users(database_rows(database), nullptr, true));
+        return true;
+    } catch (const UserDatabaseLimitError&) {
+        // A Wave policy limit is not evidence that a WaterWall file is corrupt.
+        throw;
+    } catch (const UserError&) {
+        return false;
+    }
 }
 
 // A failed directory sync can only be reported as a warning after publishing
 // the new primary.
 enum class Publication { existing, saved, sync_failed };
-Publication publish(int directory, const std::string& name, std::string_view data, bool replace)
+std::string random_suffix()
 {
     std::uint64_t suffix;
     if (RAND_bytes(reinterpret_cast<unsigned char*>(&suffix), sizeof(suffix)) != 1) {
         throw UserError("Could not generate a temporary AuthenticationServer database filename.");
     }
-    const auto temporary = ".auth-tmp-" + std::to_string(suffix);
-    File file(
-        openat(directory, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
-    if (file.get() < 0) {
-        throw UserError("Could not stage the AuthenticationServer database.");
-    }
-    if (fchmod(file.get(), 0600) != 0 || !write_all(file.get(), data) || !file.close_file()) {
-        unlinkat(directory, temporary.c_str(), 0);
-        throw UserError("Could not write the AuthenticationServer database.");
-    }
-    if (replace) {
-        if (renameat(directory, temporary.c_str(), directory, name.c_str()) != 0) {
-            unlinkat(directory, temporary.c_str(), 0);
-            throw UserError("Could not replace the AuthenticationServer database.");
-        }
-    } else {
-        const int status = linkat(directory, temporary.c_str(), directory, name.c_str(), 0);
-        const int failure = errno;
-        unlinkat(directory, temporary.c_str(), 0);
-        if (status != 0) {
-            if (failure == EEXIST) {
-                return Publication::existing;
-            }
-            throw UserError("Could not create the AuthenticationServer database.");
-        }
-    }
-    return fsync(directory) == 0 ? Publication::saved : Publication::sync_failed;
+    return std::to_string(suffix);
 }
+
+class StagedDatabase {
+  public:
+    StagedDatabase(int directory, std::string_view data)
+        : directory_(directory), temporary_(".auth-tmp-" + random_suffix())
+    {
+        File file(openat(directory_, temporary_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+        if (file.get() < 0) {
+            throw UserError("Could not stage the AuthenticationServer database.");
+        }
+        if (fchmod(file.get(), 0600) != 0 || !json_storage::write_and_sync(file.get(), data) ||
+            !file.close_file()) {
+            unlinkat(directory_, temporary_.c_str(), 0);
+            throw UserError("Could not write the AuthenticationServer database.");
+        }
+    }
+
+    StagedDatabase(const StagedDatabase&) = delete;
+    StagedDatabase& operator=(const StagedDatabase&) = delete;
+
+    ~StagedDatabase()
+    {
+        if (!temporary_.empty()) {
+            unlinkat(directory_, temporary_.c_str(), 0);
+        }
+    }
+
+    Publication publish(const std::string& name, bool replace)
+    {
+        if (replace) {
+            if (renameat(directory_, temporary_.c_str(), directory_, name.c_str()) != 0) {
+                throw UserError("Could not replace the AuthenticationServer database.");
+            }
+        } else {
+            if (linkat(directory_, temporary_.c_str(), directory_, name.c_str(), 0) != 0) {
+                if (errno == EEXIST) {
+                    return Publication::existing;
+                }
+                throw UserError("Could not create the AuthenticationServer database.");
+            }
+            if (unlinkat(directory_, temporary_.c_str(), 0) != 0) {
+                return Publication::sync_failed;
+            }
+        }
+        temporary_.clear();
+        return fsync(directory_) == 0 ? Publication::saved : Publication::sync_failed;
+    }
+
+  private:
+    int directory_;
+    std::string temporary_;
+};
 
 } // namespace
 
@@ -915,13 +1001,10 @@ bool CoreConfigUsers::valid_filename(std::string_view db_name)
 
 bool CoreConfigUsers::valid_backup_database(std::string_view bytes)
 {
-    try {
-        auto database = parse_database(bytes);
-        static_cast<void>(index_users(database_rows(database)));
-        return true;
-    } catch (const UserError&) {
-        return false;
+    if (bytes.size() > max_database_bytes) {
+        throw UserDatabaseLimitError(database_too_large);
     }
+    return valid_users(bytes);
 }
 
 fs::path CoreConfigUsers::relative_path(std::string_view config_name, std::string_view db_name)
@@ -968,7 +1051,7 @@ std::string CoreConfigUsers::prepare(std::string_view config_name, std::string_v
                            ? std::string{}
                            : "Cannot create the AuthenticationServer database in its config folder.";
             }
-            const auto status = publish(directory.get(), name, "{\"users\":[]}\n", false);
+            const auto status = StagedDatabase(directory.get(), "{\"users\":[]}\n").publish(name, false);
             if (status != Publication::existing) {
                 created = true;
                 return status == Publication::saved ? std::string{}
@@ -1004,12 +1087,64 @@ bool CoreConfigUsers::remove(std::string_view config_name, std::string_view db_n
            fsync(directory.get()) == 0;
 }
 
+std::string CoreConfigUsers::recover(std::string_view config_name, std::string_view db_name,
+                                     const std::function<bool()>& before_restore) const
+{
+    const auto path = relative_path(config_name, db_name).generic_string();
+    std::string archive_notice;
+    try {
+        const File directory(open_users_directory(root_, config_name, db_name));
+        const int dir = directory.get();
+        const std::string name(db_name);
+        const auto backup = name + ".backup";
+        const auto recovery = inspect_database(dir, backup);
+        std::string previous;
+        const auto primary = inspect_database(dir, name, &previous);
+        if (primary && valid_users(previous)) {
+            return {};
+        }
+        std::string restored;
+        if (!recovery || inspect_database(dir, backup, &restored) != recovery || !valid_users(restored)) {
+            throw UserError("No valid recovery backup is available. The files were preserved.");
+        }
+
+        StagedDatabase replacement(dir, restored);
+        if (!before_restore()) {
+            throw UserError("Could not cancel the pending automatic WaterWall launch. The files were preserved.");
+        }
+        if (primary) {
+            const auto archive = name + ".corrupt-" + random_suffix();
+            if (StagedDatabase(dir, previous).publish(archive, false) != Publication::saved) {
+                throw UserError("Could not preserve the damaged primary. The files were preserved.");
+            }
+            archive_notice = " Preserved the damaged primary as " + archive + '.';
+        }
+        if (inspect_database(dir, name) != primary || inspect_database(dir, backup) != recovery) {
+            throw UserError("Files changed during recovery. The database was not replaced.");
+        }
+        const auto status = replacement.publish(name, primary.has_value());
+        if (status == Publication::existing) {
+            throw UserError("A primary appeared during recovery. The database was not replaced.");
+        }
+        auto message = "Recovered " + path + " from its .backup file. Recent changes may be missing." + archive_notice;
+        if (status == Publication::sync_failed) {
+            message += " The config directory could not be synced.";
+        }
+        return message;
+    } catch (const UserError& error) {
+        return "Could not recover " + path + ". " + error.what() + archive_notice;
+    }
+}
+
 CoreConfigUsers::Result CoreConfigUsers::load_roster(std::string_view config_name, std::string_view db_name,
                                                      UsersRosterVersion& version) const
 {
     try {
         const File directory(open_users_directory(root_, config_name, db_name));
-        auto database = read_saved_database(directory.get(), std::string(db_name));
+        std::string bytes;
+        read_primary(directory.get(), std::string(db_name), bytes);
+        auto database = parse_database(bytes);
+        bytes = std::string{};
         index_users(database_rows(database), &version);
         return {true, {}};
     } catch (const UserDatabaseAccessError& error) {
@@ -1096,7 +1231,8 @@ CoreConfigUsers::SavedStats CoreConfigUsers::read_stats_account(std::string_view
 
 CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::string_view config_name,
                                                  std::string_view db_name, const Json& input,
-                                                 bool include_roster_change) const
+                                                 const std::function<bool()>& before_commit,
+                                                 const Json& id_field) const
 {
     const bool list = action == "get_config_users";
     const bool detail = action == "get_config_user";
@@ -1129,13 +1265,58 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
     try {
         const File directory(open_users_directory(root_, config_name, db_name));
         const std::string name(db_name);
-        auto database = read_saved_database(directory.get(), name);
+        std::string previous;
+        const auto original = read_primary(directory.get(), name, previous);
+        auto database = parse_database(previous);
         const bool wrapper = database.contains("users");
         auto rows = database_rows(database);
-        const auto index = index_users(rows);
+        auto index = index_users(rows);
         if (list) {
             return {true, {}, public_users_page(rows, index, page, search).response(index.size())};
         }
+        const auto save = [&](Result result) -> Result {
+            if (!wrapper) {
+                database = Json::object();
+            }
+            database["users"] = std::move(rows);
+            auto serialized = database.dump() + '\n';
+            if (serialized.size() > max_database_bytes) {
+                return {false, database_too_large};
+            }
+            // Drop the parsed database before reacquiring the workspace lock.
+            database = nullptr;
+            index.clear();
+            const auto backup = name + ".backup";
+            const auto recovery = inspect_database(directory.get(), backup);
+            StagedDatabase next(directory.get(), serialized);
+            StagedDatabase rollback(directory.get(), previous);
+            const bool near_limit = serialized.size() >= max_database_bytes * 4 / 5;
+            serialized = std::string{};
+            previous = std::string{};
+            if (!before_commit()) {
+                return {false, "The user database scope changed. Reopen the account before trying again."};
+            }
+            const File current(open_users_directory(root_, config_name, name));
+            if (inspect_database(current.get(), name) != original ||
+                inspect_database(current.get(), backup) != recovery) {
+                return {false, "The saved user database changed on disk. Reload the account before saving."};
+            }
+            // Match AuthenticationServer. A failed operation must never leave
+            // the proposed edit in the recovery file. Only primary replacement commits.
+            if (rollback.publish(backup, true) != Publication::saved) {
+                return {false, "Could not sync the recovery backup. The primary database is unchanged."};
+            }
+            if (inspect_database(current.get(), name) != original) {
+                return {false, "The saved user database changed during backup. Reload before saving."};
+            }
+            if (next.publish(name, true) == Publication::sync_failed) {
+                result.message += " The config directory could not be synced.";
+            }
+            if (near_limit) {
+                result.message += " The database has reached 80% of Wave's 128 MiB editing limit.";
+            }
+            return result;
+        };
         Json patch;
         if (create || edit) {
             const auto user = input.find("user");
@@ -1158,7 +1339,7 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
                     return {false, "Choose a nonzero AuthenticationServer user ID."};
                 }
             } else {
-                patch["id"] = std::to_string(new_user_id(index));
+                patch["id"] = std::to_string(new_user_id(index, id_field));
             }
             const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch());
@@ -1218,29 +1399,16 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
         if (keep_editable && oversized_user(public_user(rows.at(*changed_row)))) {
             return {false, "Account details exceed the 16 KiB editing limit. Shorten the account fields."};
         }
-        const auto updated_index = index_users(rows);
-        auto reply = compact_reply
-                         ? Json{{"user_id", changed_id}}
-                         : public_users_page(rows, updated_index, page, search).response(updated_index.size());
-        std::optional<Json> roster_change;
-        if (include_roster_change) {
-            roster_change = Json{{"user_id", changed_id},
-                                 {"user", changed_row ? saved_roster_row(public_user(rows.at(*changed_row)))
-                                                      : Json(nullptr)}};
+        index.clear();
+        // A reset or deletion cannot introduce duplicate identities or network ranges.
+        if (create || edit || !compact_reply) {
+            index = index_users(rows);
         }
-        if (!wrapper) {
-            database = Json::object();
-        }
-        database["users"] = std::move(rows);
-        const auto serialized = database.dump() + '\n';
-        if (serialized.size() > max_database_bytes) {
-            return {false, database_too_large};
-        }
-        const auto status = publish(directory.get(), name, serialized, true);
-        return {true,
-                status == Publication::sync_failed ? "Users saved. The config directory could not be synced."
-                                                   : "Saved AuthenticationServer users.",
-                std::move(reply), std::move(roster_change)};
+        auto reply = compact_reply ? Json{{"user_id", changed_id}}
+                                   : public_users_page(rows, index, page, search).response(index.size());
+        Json change{{"user_id", changed_id},
+                    {"user", changed_row ? saved_roster_row(public_user(rows.at(*changed_row))) : Json(nullptr)}};
+        return save({true, "Saved AuthenticationServer users.", std::move(reply), Json::array({std::move(change)})});
     } catch (const UserDatabaseAccessError& error) {
         return {.success = false, .message = error.what(), .database_unavailable = true};
     } catch (const UserError& error) {

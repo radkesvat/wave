@@ -1,10 +1,11 @@
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
-const { readFile, rename, stat, symlink, unlink, utimes, writeFile } = require('node:fs/promises');
-const { dirname, join } = require('node:path');
+const { readdir, readFile, rename, stat, symlink, truncate, unlink, utimes, writeFile } = require('node:fs/promises');
+const { basename, dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-const { authFixture, fixtureSession, openPreview, requestPreview, timeout } = require('./auth_fixture.cjs');
+const { authFixture, fixtureSession, nextPreviewSnapshot, openPreview, requestPreview, timeout } =
+    require('./auth_fixture.cjs');
 
 const rosterType = 'users_roster';
 const profileName = 'Saved roster fixture';
@@ -84,6 +85,78 @@ async function recordMemory(t, fixture, label) {
         if (peak) t.diagnostic(`${label} reached ${peak} KiB peak backend RSS`);
     }
 }
+
+test('startup restores a missing or malformed user database only from a validated private backup', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const session = await fixtureSession(fixture);
+    const { socket } = await openPreview(t, fixture.origin, session);
+    const database = async name => {
+        const created = await requestPreview(socket, 'create_core_config', { name, add_auth_nodes: true });
+        const { id } = created.data.server.core.configs.find(profile => profile.name === name);
+        const { result: { config } } = await requestPreview(socket, 'get_core_config', { id });
+        return join(dirname(fixture.backend), config.nodes.find(entry => entry.type === 'AuthenticationServer')
+            .settings['db-path']);
+    };
+    const missing = await database('Missing');
+    const damaged = await database('Damaged');
+    const badRecord = await database('Record');
+    const both = await database('Unrecoverable');
+    const healthy = await database('Healthy');
+    const oversized = await database('Over limit');
+    const unsyncable = await database('Core export limit');
+    await fixture.stop();
+
+    const recovery = '\uFEFF{"users":[{"id":"84","pass":"private-fixture"}]}\n';
+    const malformed = Buffer.from('{"users":[\0bad');
+    const invalid = '{"users":[{"password":"missing-id"}]}';
+    for (const file of [missing, damaged, badRecord, oversized, unsyncable]) {
+        await writeFile(file + '.backup', recovery, { mode: 0o600 });
+    }
+    await unlink(missing);
+    await writeFile(damaged, malformed);
+    await writeFile(badRecord, invalid);
+    await writeFile(both, malformed);
+    await writeFile(both + '.backup', invalid, { mode: 0o600 });
+    await writeFile(healthy + '.backup', invalid, { mode: 0o600 });
+    const original = await readFile(healthy);
+    const overLimit = 128 * 1024 * 1024 + 1;
+    await truncate(oversized, overLimit);
+    // One escaped byte above the real 1.6.0 sync string budget. This is a
+    // valid account with a policy refusal, so automatic rollback would be wrong.
+    const largeRow = JSON.stringify({ users: [{ id: '1', pass: 'x', notes: '\n'.repeat(8387832) + 'x' }] });
+    await writeFile(unsyncable, largeRow);
+    await fixture.start();
+    const restarted = await openPreview(t, fixture.origin, session);
+    // The listener can become available before large files finish validation.
+    const ready = data => data.server.core.configs.every(profile =>
+        Object.values(profile.users_access).every(access => access.source === 'offline'));
+    const initial = ready(restarted.initial) ? restarted.initial :
+        (await nextPreviewSnapshot(restarted.socket, frame => ready(frame.data), timeout)).data;
+    const archives = async file => (await readdir(dirname(file)))
+        .filter(name => name.startsWith(basename(file) + '.corrupt-'));
+    for (const file of [missing, damaged, badRecord]) {
+        assert.equal(await readFile(file, 'utf8'), recovery);
+        assert.equal((await stat(file)).mode & 0o777, 0o600);
+        assert.equal(await readFile(file + '.backup', 'utf8'), recovery);
+    }
+    for (const [file, bytes] of [[damaged, malformed], [badRecord, Buffer.from(invalid)]]) {
+        const preserved = await archives(file);
+        assert.equal(preserved.length, 1);
+        const archive = join(dirname(file), preserved[0]);
+        assert.deepEqual(await readFile(archive), bytes);
+        assert.equal((await stat(archive)).mode & 0o777, 0o600);
+        assert.ok(initial.logs.some(log => log.message.includes(preserved[0])));
+    }
+    for (const file of [missing, both, healthy, oversized, unsyncable]) assert.deepEqual(await archives(file), []);
+    assert.deepEqual(await readFile(healthy), original);
+    assert.deepEqual(await readFile(both), malformed);
+    assert.equal(await readFile(both + '.backup', 'utf8'), invalid);
+    assert.equal((await stat(oversized)).size, overLimit);
+    assert.ok((await readFile(unsyncable, 'utf8')) === largeRow);
+    assert.ok(initial.logs.some(log => log.message.includes('synchronization limit')));
+    assert.doesNotMatch(JSON.stringify(initial.logs), /private-fixture|missing-id/);
+});
 
 test('resets only the selected saved user’s traffic and publishes the updated row', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
@@ -337,6 +410,7 @@ test('streams a complete saved roster and reconciles edits across sessions and d
     await first.wait(raceAt, frame => frame.type === rosterType && frame.subscription === '2' &&
         frame.rows?.some(row => row.id === '1' && row.name === 'Concurrent edit'));
     assert.equal(observedRows(first, '2', raceAt).filter(row => row.id === '1').at(-1).name, 'Concurrent edit');
+    assert.ok((await readFile(staffFile + '.backup', 'utf8')) === largeFile);
     await recordMemory(t, fixture, 'Over 16 MiB refresh and concurrent saved edit');
 
     const moved = staffFile + '.fixture-backup';
