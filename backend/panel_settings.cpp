@@ -3,6 +3,8 @@
 #include "listener_socket.h"
 
 #include "auth_store.h"
+#include "core_config_files.h"
+#include "json_recovery.h"
 #include "panel_base_path.h"
 #include "session_settings.h"
 #include "waterwall_schematic.h"
@@ -17,6 +19,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <stdexcept>
@@ -244,7 +247,7 @@ class DatabaseFile {
     }
 #endif
 
-    std::optional<Json> read_settings(bool protect_permissions = true) const
+    std::optional<std::string> read_bytes(bool protect_permissions) const
     {
         std::string serialized;
         char buffer[4096];
@@ -306,16 +309,11 @@ class DatabaseFile {
             serialized.append(buffer, static_cast<std::size_t>(count));
         }
 #endif
-        auto contents = Json::parse(serialized, nullptr, false);
-        if (!contents.is_object()) {
-            throw std::runtime_error("wave-db.json must contain a JSON object.");
-        }
-        return contents;
+        return serialized;
     }
 
-    void save(const Json& contents)
+    void save(const std::string& serialized)
     {
-        const auto serialized = contents.dump(2) + '\n';
         const auto temporary = ".wave-db-" + std::to_string(std::random_device{}());
 #ifdef _WIN32
         const auto pending = path_.parent_path() / temporary;
@@ -440,6 +438,19 @@ struct LoadedDatabase {
     bool changed;
 };
 
+Json parse_settings(std::string_view bytes)
+{
+    if (bytes.find('\0') != bytes.npos) {
+        return Json(Json::value_t::discarded);
+    }
+    std::string error;
+    auto settings = parse_plain_core_config_json(bytes, "", error);
+    if (!error.empty()) {
+        throw std::runtime_error("Invalid wave-db.json. " + error);
+    }
+    return settings;
+}
+
 LoadedDatabase load_database(Json settings)
 {
     const auto [admins, added_admins] = settings.emplace("admin", Json::array());
@@ -497,22 +508,51 @@ bool tls_backup_text(const Json& value)
 
 struct PanelDatabase::Impl {
     Impl(const char* executable, const fs::path& document_root, bool check_only)
-        : directory(database_directory(executable, document_root)), site_dir(document_root), file(directory)
+        : directory(database_directory(executable, document_root)), site_dir(document_root), file(directory),
+          recovery(directory / "wave-db.json.backup")
     {
         std::optional<DatabaseWriteLock> lock;
         if (!check_only) {
             file.lock();
             lock.emplace(write_mutex, directory);
         }
-        auto loaded = load_database(file.read_settings(!check_only).value_or(Json::object()));
+        const auto primary = file.read_bytes(!check_only);
+        auto parsed = primary ? parse_settings(*primary) : Json::object();
+        std::optional<std::string> backup;
+        if (!check_only && (!primary || (parsed.is_discarded() && json_storage::has_syntax_error(*primary)))) {
+            backup = recovery.read(std::numeric_limits<std::size_t>::max());
+            if (backup) {
+                parsed = parse_settings(*backup);
+            }
+        }
+        if (!parsed.is_object()) {
+            throw std::runtime_error("wave-db.json must contain a JSON object.");
+        }
+        auto loaded = load_database(std::move(parsed));
         if (const auto path = loaded.contents.find(panel_base_path_key); path != loaded.contents.end()) {
             if (!path->is_string() || !valid_panel_base_path(path->get_ref<const std::string&>())) {
                 throw std::runtime_error("Invalid panel-base-path in wave-db.json.");
             }
             base_path = path->get<std::string>();
         }
-        if (loaded.changed && !check_only) {
-            save(loaded.contents);
+        if (!check_only) {
+            // Validate before touching either file. A well-formed primary with
+            // invalid settings is a configuration error, never a rollback cue.
+            PanelDatabase::validate_settings(loaded.contents);
+            if (backup) {
+                if (loaded.changed) {
+                    throw std::runtime_error("The wave-db.json recovery file lacks required settings.");
+                }
+                if (primary && !json_storage::archive_corrupt(directory / database_name, *primary)) {
+                    throw std::runtime_error("Could not preserve the damaged wave-db.json.");
+                }
+                file.save(*backup);
+                std::cerr << "Wave restored wave-db.json from wave-db.json.backup.\n";
+            } else if (loaded.changed) {
+                save(loaded.contents);
+            } else if (!recovery.refresh(*primary)) {
+                throw std::runtime_error("Cannot secure the wave-db.json recovery file.");
+            }
         }
         contents = std::move(loaded.contents);
         settings = std::move(loaded.settings);
@@ -527,21 +567,31 @@ struct PanelDatabase::Impl {
 
     Json read_existing() const
     {
-        auto current = file.read_settings();
-        if (!current) {
+        const auto bytes = file.read_bytes(true);
+        if (!bytes) {
             throw std::runtime_error("Cannot find wave-db.json.");
         }
-        return std::move(*current);
+        auto current = parse_settings(*bytes);
+        if (!current.is_object()) {
+            throw std::runtime_error("wave-db.json must contain a JSON object.");
+        }
+        return current;
     }
 
     void save(const Json& next)
     {
+        const auto bytes = next.dump(2) + '\n';
+        if (!recovery.stage(bytes)) {
+            throw std::runtime_error("Cannot stage the wave-db.json recovery file.");
+        }
         try {
-            file.save(next);
+            file.save(bytes);
         } catch (const DatabaseDirectorySyncError& error) {
             // The replacement is already visible. Do not roll back its associated config files.
             std::cerr << error.what() << '\n';
+            return;
         }
+        recovery.publish();
     }
 
     void save_fields(std::initializer_list<std::pair<std::string_view, std::reference_wrapper<const Json>>> fields)
@@ -564,6 +614,7 @@ struct PanelDatabase::Impl {
     fs::path directory;
     fs::path site_dir;
     DatabaseFile file;
+    json_storage::RecoveryCopy recovery;
     std::mutex write_mutex;
     Json contents;
     PanelSettings settings{};
@@ -573,6 +624,20 @@ struct PanelDatabase::Impl {
     theme::Preset theme_preset = theme::Preset::standard;
     bool listener_restart_pending = false;
 };
+
+void PanelDatabase::validate_settings(const Json& saved)
+{
+    AuthStore::validate_database(saved);
+    if (const auto version = saved.find("waterwall_version"); version != saved.end() &&
+        !valid_waterwall_version(schematic_text(*version))) {
+        throw std::runtime_error("Invalid waterwall_version in wave-db.json.");
+    }
+    if (const auto configs = saved.find("core_configs"); configs != saved.end()) {
+        if (const auto error = core_config_registry_error(*configs); !error.empty()) {
+            throw std::runtime_error("core_configs in wave-db.json " + std::string(error));
+        }
+    }
+}
 
 PanelDatabase::PanelDatabase(const char* executable, const fs::path& site_dir, bool check_only)
     : impl_(std::make_unique<Impl>(executable, site_dir, check_only))

@@ -197,7 +197,19 @@ edit_settings() (
             fail 'Wave settings changed while Nano was open. Reopen Edit settings to try again.'
             return 1
         fi
-        mv -fT -- "$draft" "$database"
+        # Match the backend's backup-first commit while holding its writer lock.
+        local backup=$database.backup pending=$database.backup.pending file
+        for file in "$backup" "$pending"; do
+            if [[ -e $file || -L $file ]] && ! private_update_file "$file" 600; then
+                fail 'Wave requires private recovery files beside wave-db.json.'
+                return 1
+            fi
+        done
+        cp -- "$draft" "$work/recovery" && chmod 0600 "$work/recovery" &&
+            sync -- "$draft" "$work/recovery" &&
+            mv -fT -- "$work/recovery" "$pending" && sync -- "$instance_dir" &&
+            mv -fT -- "$draft" "$database" && sync -- "$instance_dir" &&
+            mv -fT -- "$pending" "$backup" && sync -- "$instance_dir"
     ) 8<"$state_dir" || return 1
 
     printf 'Wave settings saved.\n'

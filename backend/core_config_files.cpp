@@ -1,6 +1,7 @@
 #include "core_config_files.h"
 
 #include "core_config_name.h"
+#include "json_recovery.h"
 #include "user_panel_config.h"
 
 #include <openssl/sha.h>
@@ -8,6 +9,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
+#include <iostream>
 #include <limits>
 #include <set>
 
@@ -21,6 +23,7 @@ namespace {
 namespace fs = std::filesystem;
 constexpr char configs_directory[] = "configs";
 constexpr char config_file[] = "config.json";
+constexpr char invalid_json[] = "The config file must contain a valid JSON object.";
 constexpr char draft_file[] = ".wave-draft.json";
 constexpr char apply_journal[] = ".wave-draft-apply.json";
 constexpr std::size_t max_core_launch_config_bytes = 5 * 1024 * 1024;
@@ -46,49 +49,9 @@ bool prepare_root(const fs::path& path)
     return (::mkdir(path.c_str(), 0700) == 0 || errno == EEXIST) && trusted_path(path, S_IFDIR);
 }
 
-bool write_config(int fd, std::string_view remaining)
-{
-    while (!remaining.empty()) {
-        const auto written = ::write(fd, remaining.data(), remaining.size());
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-        if (written <= 0) {
-            return false;
-        }
-        remaining.remove_prefix(static_cast<std::size_t>(written));
-    }
-    return ::fsync(fd) == 0;
-}
-
-bool sync_directory(const fs::path& path)
-{
-    const int directory = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (directory < 0) {
-        return false;
-    }
-    const bool saved = ::fsync(directory) == 0;
-    ::close(directory);
-    return saved;
-}
-
-bool write_atomically(const fs::path& directory, const fs::path& path, std::string_view contents,
-                      bool require_directory_sync = false)
-{
-    auto pending = (directory / ".config-XXXXXX").string();
-    const int file = ::mkostemp(pending.data(), O_CLOEXEC);
-    if (file < 0) {
-        return false;
-    }
-    const bool saved = write_config(file, contents);
-    ::close(file);
-    if (!saved || ::rename(pending.c_str(), path.c_str()) != 0) {
-        ::unlink(pending.c_str());
-        return false;
-    }
-    // Once renamed, readers can see the new record.
-    return sync_directory(directory) || !require_directory_sync;
-}
+using json_storage::read_file;
+using json_storage::sync_directory;
+using json_storage::write_atomically;
 
 bool remove_file(const fs::path& directory, const fs::path& path)
 {
@@ -102,55 +65,15 @@ bool remove_file(const fs::path& directory, const fs::path& path)
     return true;
 }
 
-std::optional<std::string> read_file(const fs::path& path, std::size_t limit, std::string& error,
-                                     std::string_view too_large = "The config file exceeds Wave's size limit.")
-{
-    const int file = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (file < 0) {
-        error = "Could not open the config file.";
-        return std::nullopt;
-    }
-    struct stat info{};
-    if (::fstat(file, &info) != 0 || !S_ISREG(info.st_mode) || (info.st_mode & (S_IWGRP | S_IWOTH)) ||
-        (info.st_uid != ::geteuid() && info.st_uid != 0)) {
-        ::close(file);
-        error = "The config file is unsafe.";
-        return std::nullopt;
-    }
-    std::string contents;
-    char buffer[4096];
-    for (;;) {
-        const auto count = ::read(file, buffer, sizeof(buffer));
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        if (count < 0) {
-            error = "Could not read the config file.";
-            break;
-        }
-        if (count == 0) {
-            break;
-        }
-        if (static_cast<std::size_t>(count) > limit - contents.size()) {
-            error = too_large;
-            break;
-        }
-        contents.append(buffer, static_cast<std::size_t>(count));
-    }
-    ::close(file);
-    return error.empty() ? std::optional(std::move(contents)) : std::nullopt;
-}
-
 CoreConfigDocument parse_config(std::string contents)
 {
-    constexpr char invalid[] = "The config file must contain a valid JSON object.";
     std::string error;
-    auto value = parse_plain_core_config_json(contents, invalid, error);
+    auto value = parse_plain_core_config_json(contents, invalid_json, error);
     if (!error.empty()) {
         return {{}, {}, std::move(error), std::move(contents)};
     }
     if (!value.is_object()) {
-        return {{}, {}, invalid, std::move(contents)};
+        return {{}, {}, invalid_json, std::move(contents)};
     }
     auto revision = CoreConfigFiles::revision_of(contents);
     return {std::move(value), std::move(revision), {}, std::move(contents)};
@@ -266,6 +189,64 @@ bool CoreConfigFiles::available(std::string_view name) const
            trusted_path(directory / config_file, S_IFREG);
 }
 
+bool CoreConfigFiles::recover(std::string_view name)
+{
+    const auto directory = root_ / name;
+    if (!trusted_path(root_, S_IFDIR) || !trusted_path(directory, S_IFDIR)) {
+        return false;
+    }
+    const auto path = directory / config_file;
+    const json_storage::RecoveryCopy recovery(directory / config_recovery_file);
+    std::optional<std::string> bytes;
+    try {
+        if (trusted_path(path, S_IFREG)) {
+            std::string error;
+            bytes = read_file(path, max_core_launch_config_bytes, error);
+            if (!bytes) {
+                return false;
+            }
+            const auto primary = parse_config(*bytes);
+            if (!core_config_syntax_error(name, primary).empty()) {
+                return false;
+            }
+            if (primary.error.empty()) {
+                if (!primary.config.contains("nodes") || !primary.config.at("nodes").is_array()) {
+                    return false;
+                }
+                if (!recovery.refresh(*bytes)) {
+                    std::cerr << "Wave could not prepare a recovery copy for " << path << ".\n";
+                }
+                return false;
+            }
+            if ((primary.error != invalid_json && bytes->find('\0') == bytes->npos) ||
+                !json_storage::has_syntax_error(*bytes)) {
+                return false;
+            }
+        } else if (errno != ENOENT) {
+            return false;
+        }
+        const auto backup = recovery.read(max_core_launch_config_bytes);
+        if (!backup) {
+            return false;
+        }
+        const auto candidate = parse_config(*backup);
+        if (!candidate.error.empty() || !core_config_syntax_error(name, candidate).empty() ||
+            !candidate.config.contains("nodes") || !candidate.config.at("nodes").is_array() ||
+            (bytes && !json_storage::archive_corrupt(path, *bytes)) ||
+            !write_atomically(directory, path, *backup)) {
+            std::cerr << "Wave could not restore " << path << " from its recovery file.\n";
+            return false;
+        }
+    } catch (const std::runtime_error& error) {
+        // A broken profile must not prevent an administrator opening the panel.
+        std::cerr << "Wave could not recover " << path << ". " << error.what() << '\n';
+        return false;
+    }
+    recovered_.emplace(name);
+    std::cerr << "Wave restored " << path << " from its recovery file.\n";
+    return true;
+}
+
 CoreConfigDocument CoreConfigFiles::read(std::string_view name) const
 {
     return read(name, max_core_config_bytes, core_config_editor_size_error);
@@ -292,9 +273,12 @@ std::optional<std::string> CoreConfigFiles::save(std::string_view name, std::str
         return std::nullopt;
     }
     const auto directory = root_ / name;
-    return write_atomically(directory, directory / config_file, serialized)
-               ? std::optional(revision_of(serialized))
-               : std::nullopt;
+    const json_storage::RecoveryCopy recovery(directory / config_recovery_file);
+    if (!recovery.stage(serialized) || !write_atomically(directory, directory / config_file, serialized)) {
+        return std::nullopt;
+    }
+    recovery.publish();
+    return revision_of(serialized);
 }
 
 bool CoreConfigFiles::has_draft(std::string_view name) const
@@ -398,15 +382,20 @@ bool CoreConfigFiles::create(std::string_view name, const nlohmann::json& config
         }
         return false;
     }
-    const bool saved = write_config(file, contents);
-    ::close(file);
-    if (!saved || !sync_directory(directory) || !sync_directory(root_)) {
+    const json_storage::RecoveryCopy recovery(directory / config_recovery_file);
+    const bool staged = recovery.stage(contents);
+    const bool saved = staged && json_storage::write_and_sync(file, contents);
+    if (::close(file) != 0 || !saved || !sync_directory(directory) || !sync_directory(root_)) {
         ::unlink(path.c_str());
+        if (staged) {
+            recovery.remove();
+        }
         if (new_directory) {
             ::rmdir(directory.c_str());
         }
         return false;
     }
+    recovery.publish();
     return true;
 }
 
@@ -419,7 +408,9 @@ bool CoreConfigFiles::remove(std::string_view name) const
     if (!trusted_path(directory, S_IFDIR)) {
         return errno == ENOENT;
     }
-    if (!remove_file(directory, directory / draft_file) || !remove_file(directory, directory / config_file)) {
+    if (!remove_file(directory, directory / draft_file) ||
+        !json_storage::RecoveryCopy(directory / config_recovery_file).remove() ||
+        !remove_file(directory, directory / config_file)) {
         return false;
     }
     // Preserve auxiliary files an operator put next to the config.

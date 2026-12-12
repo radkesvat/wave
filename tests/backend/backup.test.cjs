@@ -1378,7 +1378,8 @@ async function exerciseRestoreStorage(t, { runAs, separateFilesystem } = {}) {
             assert.equal(rolledBack.uid, original.uid);
             assert.equal(rolledBack.mode, original.mode);
             assert.deepEqual(await readdir(root), [configs[0].name]);
-            assert.deepEqual(await readdir(dirname(oldPath)), ['config.json']);
+            assert.deepEqual((await readdir(dirname(oldPath))).sort(), ['.wave-config.json.backup', 'config.json']);
+            assert.equal(await readFile(join(dirname(oldPath), '.wave-config.json.backup'), 'utf8'), oldConfig);
         } finally {
             await writeFile(target.database, before);
         }
@@ -1390,7 +1391,8 @@ async function exerciseRestoreStorage(t, { runAs, separateFilesystem } = {}) {
             const path = configPath(root, row);
             assert.equal(await readFile(path, 'utf8'), newConfig(row));
             assert.equal((await stat(path)).mode & 0o777, 0o600);
-            assert.deepEqual(await readdir(dirname(path)), ['config.json']);
+            assert.deepEqual((await readdir(dirname(path))).sort(), ['.wave-config.json.backup', 'config.json']);
+            assert.equal(await readFile(join(dirname(path), '.wave-config.json.backup'), 'utf8'), newConfig(row));
         }
         assert.deepEqual((await readdir(root)).sort(), configs.map(row => row.name).sort());
         assert.deepEqual(JSON.parse(await readFile(target.database, 'utf8')).core_configs, configs);

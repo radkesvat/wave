@@ -32,7 +32,9 @@ configured values. The service account needs write access to the directory
 so Wave can replace the file atomically. Run one Wave process per database.
 On POSIX hosts the database is owned by the service account with mode
 `0600`. Keep the database outside web document roots and restrict access to
-the service account and trusted operators.
+the service account and trusted operators. Give `wave-db.json.backup` and
+any corruption archives the same protection. See
+[JSON storage and recovery](storage.md) for startup and recovery behavior.
 
 The `admin` array holds one administrator after setup. Its object contains
 the `username`, a salted Argon2id PHC string in `password`, and an optional

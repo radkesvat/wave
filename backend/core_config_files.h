@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -14,6 +15,7 @@ namespace wave {
 
 inline constexpr std::size_t max_workspace_configs = 64;
 inline constexpr char core_config_editor_size_error[] = "Wave can edit configs up to 256 KiB.";
+inline constexpr char config_recovery_file[] = ".wave-config.json.backup";
 
 std::string_view core_config_registry_error(const nlohmann::json& configs, bool exact_rows = false);
 
@@ -42,6 +44,8 @@ class CoreConfigFiles {
     bool create(std::string_view name, const nlohmann::json& config) const;
     bool remove(std::string_view name) const;
     bool available(std::string_view name) const;
+    bool recover(std::string_view name);
+    bool recovered(std::string_view name) const { return recovered_.contains(name); }
     CoreConfigDocument read(std::string_view name) const;
     CoreConfigDocument read_for_launch(std::string_view name) const;
     std::optional<std::string> save(std::string_view name, std::string_view serialized) const;
@@ -59,6 +63,7 @@ class CoreConfigFiles {
   private:
     CoreConfigDocument read(std::string_view name, std::size_t limit, std::string_view too_large) const;
     std::filesystem::path root_;
+    std::set<std::string, std::less<>> recovered_;
 };
 
 } // namespace wave

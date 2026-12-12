@@ -147,6 +147,127 @@ test('initializes a private database beside the executable and preserves existin
     await assert.rejects(stat(join(cwd, 'wave-db.json')), { code: 'ENOENT' });
 });
 
+test('recovers the latest committed private JSON copies and keeps the damaged bytes for inspection', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const session = await fixtureSession(fixture);
+    const { socket } = await connectPreview(t, fixture.origin, session);
+    const row = await createCoreConfig(socket, 'Original');
+    const { result } = await requestPreview(socket, 'get_core_config', { id: row.id });
+    const changed = await requestPreview(socket, 'save_core_config', {
+        id: row.id, revision: result.revision, config: { ...result.config, name: 'Latest' },
+    });
+    assert.equal(changed.ok, true, changed.feedback);
+    await fixture.stop();
+    const config = join(dirname(fixture.database), 'configs', row.storage_id, 'config.json');
+    const records = [
+        [fixture.database, fixture.database + '.backup', '\0'.repeat(32)],
+        [config, join(dirname(config), '.wave-config.json.backup'), '{"nodes":'],
+    ];
+    for (const [file, backup, damaged] of records) {
+        assert.deepEqual(await readFile(file), await readFile(backup));
+        assert.equal((await stat(backup)).mode & 0o777, 0o600);
+        assert.notEqual((await stat(file)).ino, (await stat(backup)).ino);
+        await writeFile(file, damaged);
+    }
+    await assert.rejects(run(fixture.backend, ['--check-settings'], { cwd: fixture.cwd, timeout }), /JSON object/);
+    assert.equal(await readFile(fixture.database, 'utf8'), records[0][2], 'Validation is read-only.');
+    await fixture.start();
+    const recovered = await connectPreview(t, fixture.origin, session);
+    assert.equal(recovered.initial.server.core.configs[0].name, 'Latest');
+    for (const [file, backup, damaged] of records) {
+        assert.deepEqual(await readFile(file), await readFile(backup));
+        const [archive] = (await readdir(dirname(file))).filter(name => name.startsWith(basename(file) + '.corrupt-'));
+        assert.ok(archive);
+        assert.equal(await readFile(join(dirname(file), archive), 'utf8'), damaged);
+        assert.equal((await stat(join(dirname(file), archive))).mode & 0o777, 0o600);
+    }
+    const removed = await requestPreview(recovered.socket, 'remove_core_config', { id: row.id });
+    assert.equal(removed.ok, true, removed.feedback);
+    await fixture.stop();
+    await unlink(fixture.database);
+    await fixture.start();
+    const reopened = await connectPreview(t, fixture.origin, session);
+    assert.deepEqual(reopened.initial.server.core.configs, []);
+    await assert.rejects(stat(config), { code: 'ENOENT' });
+    await assert.rejects(stat(records[1][1]), { code: 'ENOENT' });
+});
+
+test('preserves unsupported JSON and its last good mirror instead of treating policy limits as damage', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const session = await fixtureSession(fixture);
+    const { socket } = await connectPreview(t, fixture.origin, session);
+    const documents = [
+        '{"nodes":[],"nested":' + '['.repeat(65) + '0' + ']'.repeat(65) + '}',
+        '{"nodes":[],"nodes":[]}',
+        '{"nodes":[],"text":"\\u0000"}',
+        '["wrong shape"]',
+        '{"nodes":[],"number":1e999}',
+    ];
+    const cases = [];
+    for (const [index, document] of documents.entries()) {
+        const row = await createCoreConfig(socket, 'Unsupported ' + index);
+        const directory = join(dirname(fixture.database), 'configs', row.storage_id);
+        const copy = join(directory, '.wave-config.json.backup');
+        cases.push({ directory, copy, original: await readFile(copy), document });
+    }
+    await fixture.stop();
+    for (const { directory, document } of cases) {
+        await writeFile(join(directory, 'config.json'), document);
+    }
+    await fixture.start();
+    for (const { directory, copy, original, document } of cases) {
+        assert.equal(await readFile(join(directory, 'config.json'), 'utf8'), document);
+        assert.deepEqual(await readFile(copy), original);
+        assert.deepEqual((await readdir(directory)).sort(), ['.wave-config.json.backup', 'config.json']);
+    }
+    await fixture.stop();
+    const saved = await readFile(fixture.database);
+    for (const document of documents) {
+        await writeFile(fixture.database, document);
+        await assert.rejects(fixture.start(), /wave-db\.json/);
+        await fixture.stop();
+        assert.equal(await readFile(fixture.database, 'utf8'), document);
+        assert.deepEqual(await readFile(fixture.database + '.backup'), saved);
+    }
+});
+
+test('does not recover panel credentials from an incomplete, unsafe or malformed copy', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    await fixtureSession(fixture);
+    await fixture.stop();
+    const backup = fixture.database + '.backup';
+    const pending = backup + '.pending';
+    const saved = await readFile(fixture.database);
+    await writeFile(pending, saved, { mode: 0o600 });
+    await writeFile(fixture.database, 'broken');
+    await assert.rejects(fixture.start(), /interrupted write/);
+    await fixture.stop();
+    assert.equal(await readFile(fixture.database, 'utf8'), 'broken');
+    await unlink(pending);
+    await writeFile(backup, '{}');
+    await assert.rejects(fixture.start(), /lacks required settings/);
+    await fixture.stop();
+    assert.equal(await readFile(fixture.database, 'utf8'), 'broken');
+    await writeFile(backup, JSON.stringify({ ...JSON.parse(saved), admin: [{ username: 'incomplete' }] }));
+    await assert.rejects(fixture.start(), /Argon2id/);
+    await fixture.stop();
+    assert.equal(await readFile(fixture.database, 'utf8'), 'broken');
+    await unlink(backup);
+    await symlink(fixture.database, backup);
+    await assert.rejects(fixture.start(), /private regular/);
+    await fixture.stop();
+    assert.equal(await readFile(fixture.database, 'utf8'), 'broken');
+    await unlink(backup);
+    await writeFile(fixture.database, saved);
+    await writeFile(pending, '{}', { mode: 0o600 });
+    await fixture.start();
+    assert.deepEqual(await readFile(backup), saved);
+    await assert.rejects(stat(pending), { code: 'ENOENT' });
+});
+
 test('checks staged settings without saving defaults, creating a cache, or binding a port', async () => {
     const staged = await copyBackend(backend, cwd, 'staged settings');
     const db = join(dirname(staged), 'wave-db.json');
@@ -2461,7 +2582,8 @@ test('persists config graphs and isolates AuthenticationServer users by node', a
         [{ name: 'bad path', type: 'AuthenticationServer', settings: { 'db-path': '../../wave-db.json' } }],
     ]) {
         assert.equal((await save({ ...skeleton, nodes }, revision)).ok, false);
-        assert.deepEqual(await readdir(dir), ['config.json']);
+        assert.deepEqual((await readdir(dir)).sort(), ['.wave-config.json.backup', 'config.json']);
+        assert.equal(await readFile(join(dir, '.wave-config.json.backup'), 'utf8'), await readFile(file, 'utf8'));
     }
     const invalidText = await save({ ...skeleton, author: 'a\0b' }, revision);
     assert.equal(invalidText.ok, false);

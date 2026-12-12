@@ -758,6 +758,12 @@ void AuthStore::validate_admin_backup(const Json& admins)
     read_backup_admin(admins);
 }
 
+void AuthStore::validate_database(const Json& database)
+{
+    load_admin(database);
+    load_setup_token(database);
+}
+
 bool AuthStore::restore_admin(const Json& admins, std::string_view session_id, std::string_view restored_base_path,
                               const std::function<void(const Json& local_auth_state)>& commit)
 {

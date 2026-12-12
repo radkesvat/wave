@@ -374,7 +374,7 @@ fi
 name=$(basename -- "$instance")
 [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail 'Use letters, digits, dots, underscores or hyphens in the instance name.'
 case $name in
-    wave-db.json|configs|waterwall_bin|logs|schematics) fail "The name $name is reserved by Wave." ;;
+    wave-db.json|wave-db.json.backup|wave-db.json.backup.pending|configs|waterwall_bin|logs|schematics) fail "The name $name is reserved by Wave." ;;
 esac
 check_install_metrics_path "$instance"
 check_install_metrics_path "${bin_dir%/}/$name"

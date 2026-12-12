@@ -1,7 +1,6 @@
 #include "auth.h"
 #include "auth_store.h"
 #include "console.h"
-#include "core_config_files.h"
 #include "host_metrics_recorder.h"
 #include "local_cli.h"
 #include "panel_listeners.h"
@@ -226,18 +225,8 @@ int main(int argc, char* argv[])
             return EXIT_SUCCESS;
         }
         if (options.check_settings) {
-            const wave::AuthStore auth(database);
             // The editor stages the database without copying the release cache or configs.
-            const auto& saved = database->initial_contents();
-            if (const auto version = saved.find("waterwall_version"); version != saved.end() &&
-                !wave::valid_waterwall_version(wave::schematic_text(*version))) {
-                throw std::runtime_error("Invalid waterwall_version in wave-db.json.");
-            }
-            if (const auto configs = saved.find("core_configs"); configs != saved.end()) {
-                if (const auto error = wave::core_config_registry_error(*configs); !error.empty()) {
-                    throw std::runtime_error("core_configs in wave-db.json " + std::string(error));
-                }
-            }
+            wave::PanelDatabase::validate_settings(database->initial_contents());
             std::cout << "Wave settings are valid.\n";
             return EXIT_SUCCESS;
         }

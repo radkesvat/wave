@@ -1146,6 +1146,9 @@ class Preview {
             const auto& name = row.at("name").get_ref<const std::string&>();
             const auto id = row.at("id").get<int>();
             configs.push_back({{"id", id}, {"name", name}, {"enabled", row.at("enabled")}, {"active", false}});
+            if (config_files_.recover(name)) {
+                log("warning", "Recovered " + name + " from its private JSON backup. Review it before starting WaterWall.");
+            }
             if (config_files_.has_draft(name)) {
                 configs.back()["has_draft"] = true;
             }
@@ -2449,6 +2452,9 @@ class Preview {
             const auto& name = config->at("name").get_ref<const std::string&>();
             const auto saved_label = schematic_text(schematic_field(file, "display_name"));
             const std::string label(valid_core_node_name(saved_label) ? saved_label : registered_config_label(*config));
+            if (config_files_.recovered(name)) {
+                return "Review the recovered configuration for " + label + " before starting WaterWall.";
+            }
             if (!config_files_.available(name)) {
                 return "The configuration file for " + label + " is missing or unsafe.";
             }

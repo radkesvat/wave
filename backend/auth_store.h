@@ -94,6 +94,7 @@ class AuthStore {
     BasePathResult update_panel_base_path(std::string_view token, std::string_view previous,
                                          std::string_view path, std::string_view setup_token);
     static void validate_admin_backup(const nlohmann::json& admins);
+    static void validate_database(const nlohmann::json& database);
     bool restore_admin(const nlohmann::json& admins, std::string_view session_id, std::string_view restored_base_path,
                        const std::function<void(const nlohmann::json& local_auth_state)>& commit);
 

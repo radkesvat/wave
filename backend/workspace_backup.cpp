@@ -170,7 +170,8 @@ bool valid_workspace_path(std::string_view name)
         return false;
     }
     auto filename = name.substr(slash + 1);
-    if (filename == "config.json") {
+    if (filename == "config.json" || filename == config_recovery_file ||
+        filename == std::string(config_recovery_file) + ".pending") {
         return true;
     }
     constexpr std::string_view recovery_suffix = ".backup";
@@ -474,7 +475,7 @@ void recover_journal(const fs::path& directory, const fs::path& journal, const J
     const auto& stored_directories = schematic_field(record, "new_directories");
     if (!id.is_string() || schematic_text(id).empty() || !stored_files.is_array() ||
         (stage_on_destination && (*version != 2 || !valid_restore_id(payload_id))) ||
-        stored_files.size() > max_backup_entries * 2 || !stored_directories.is_array() ||
+        stored_files.size() > max_backup_entries * 2 + max_workspace_configs * 2 || !stored_directories.is_array() ||
         stored_directories.size() > max_workspace_configs) {
         throw std::runtime_error("The workspace restore journal is invalid.");
     }
@@ -693,6 +694,14 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
     }
     if (entries.size() != expected.size()) {
         throw std::runtime_error("The workspace backup contains an unexpected file.");
+    }
+    // Generate private mirrors locally, after rejecting unexpected ZIP entries.
+    // Restore or roll back both copies in the same journalled transaction.
+    for (const auto& row : manifest.at("configs")) {
+        const auto path = CoreConfigFiles::relative_path(schematic_text(row.at("name")));
+        const auto mirror = (path.parent_path() / config_recovery_file).generic_string();
+        entries.emplace(mirror, entries.at(path.generic_string()));
+        absent.push_back(mirror + ".pending");
     }
     return {std::move(manifest), std::move(entries), std::move(absent), std::move(missing), std::move(warnings),
             std::move(schematic), std::move(stats_paths)};

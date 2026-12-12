@@ -252,11 +252,12 @@ test('refuses missing or externally changed launch files and does not retry on t
     assert.equal(failed.reboot_resume.status, 'failed');
     assert.equal(failed.state, 'stopped');
     assert.match(failed.reboot_resume.message, /Required gateway/);
+    assert.match(failed.reboot_resume.message, /recovered configuration/);
+    assert.deepEqual(await readFile(file), saved);
     assert.notEqual(failed.reboot_resume.retryable, true);
     assert.equal((await wave.resumeRecord()).attempts, 1);
     await wave.assertKeptStopped(first);
 
-    await writeFile(file, saved, { mode: 0o600 });
     const sameBoot = await wave.restartWave();
     assert.equal(sameBoot.state, 'stopped');
     assert.equal(sameBoot.reboot_resume.enabled, true);

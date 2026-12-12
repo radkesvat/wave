@@ -200,6 +200,10 @@ PY
         || fail 'Declining the settings restart restarted Wave.'
     settings=$(manage "$first_name" settings)
     [[ $settings == *'Session expiry: 4 days'* ]] || fail 'Declining the restart lost the saved settings.'
+    "${admin[@]}" cmp -s -- "$database" "$database.backup" \
+        || fail 'Editing settings left a stale database recovery copy.'
+    [[ $("${admin[@]}" stat -c '%u:%a' -- "$database.backup") == 0:600 ]] \
+        || fail 'The database recovery copy must remain private.'
 
     printf '11\nyes\n0\n' | "${edit[@]}" WAVE_SMOKE_EDIT=6 "$XDG_BIN_HOME/$first_name"
     check_running_service "$first_unit"

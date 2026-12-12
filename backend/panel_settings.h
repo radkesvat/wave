@@ -28,6 +28,7 @@ class PanelDatabase {
 
     const std::filesystem::path& directory() const;
     PanelSettings settings() const;
+    static void validate_settings(const nlohmann::json& saved);
     const nlohmann::json& initial_contents() const;
     std::string panel_base_path() const;
     void observe_listener(std::function<void(const PanelSettings&, std::string_view)> publish);
