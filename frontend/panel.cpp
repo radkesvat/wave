@@ -53,6 +53,7 @@ constexpr float header_button_height = 34;
 constexpr std::size_t narrow_config_rows = 3;
 constexpr float narrow_work_height = 660;
 constexpr float narrow_logs_height = 232;
+constexpr float collapsed_logs_height = 54;
 constexpr float desktop_logs_min_height = 195;
 constexpr float server_min_work_height = 120;
 constexpr char panel_connection_help[] = "Check your connection to the Wave server and try again.";
@@ -939,11 +940,13 @@ float panel_height(float viewport_width, const PanelState& state)
     if (layout.narrow) {
         const float work_height =
             compact_work_height(state, layout.stack_server_status(state, viewport_width));
-        return layout.workspace.y + work_height + pane_gap + narrow_logs_height + outer_gutter;
+        return layout.workspace.y + work_height + pane_gap +
+               (state.logs.collapsed ? collapsed_logs_height : narrow_logs_height) + outer_gutter;
     }
-    return state.page == PanelPage::server ? layout.workspace.y + server_min_work_height + pane_gap +
-                                                 desktop_logs_min_height + outer_gutter
-                                           : 666;
+    return state.page == PanelPage::server
+               ? layout.workspace.y + server_min_work_height + pane_gap +
+                     (state.logs.collapsed ? collapsed_logs_height : desktop_logs_min_height) + outer_gutter
+               : 666;
 }
 
 void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_viewport, int browser_focus)
@@ -993,8 +996,9 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
         const float width = layout.work_width(viewport.x);
         const bool stacked_status = layout.stack_server_status(state, browser_viewport.x);
         const float logs_height =
-            layout.narrow ? narrow_logs_height
-                          : std::floor(std::clamp(viewport.y * 0.25f, desktop_logs_min_height, 244.0f));
+            state.logs.collapsed ? collapsed_logs_height
+            : layout.narrow ? narrow_logs_height
+                            : std::floor(std::clamp(viewport.y * 0.25f, desktop_logs_min_height, 244.0f));
         const float work_height =
             layout.narrow
                 ? compact_work_height(state, stacked_status)

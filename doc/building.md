@@ -242,7 +242,9 @@ uses `~/.local/state/`. Pass `--metrics-root /absolute/path` to use a separate
 The Logs pane shows panel activity alongside WaterWall's Core, DNS, Network,
 and Internal messages. The five source checkboxes control what appears in the
 list and what **Copy** includes. The pane also provides search and auto-scroll.
-**Clear** clears the panel's view.
+**Clear** clears the panel's view. Select **Logs** to collapse the pane.
+The filtered warning and error counts and latest message remain visible.
+Select **Logs** again to reopen it with the same filters.
 
 Workspace operation results appear in **Logs**.
 

@@ -48,6 +48,78 @@ bool show_record(const LogsViewState& state, const view::Json& record)
     return state.search.PassFilter(text.c_str());
 }
 
+struct LogSummary {
+    std::size_t visible = 0;
+    std::size_t warnings = 0;
+    std::size_t errors = 0;
+    std::string_view latest;
+
+    std::string counts() const
+    {
+        return std::format("{} warning{} · {} error{}", warnings, warnings == 1 ? "" : "s", errors,
+                           errors == 1 ? "" : "s");
+    }
+};
+
+LogSummary summarize_logs(const LogsViewState& state, const view::Json& logs)
+{
+    LogSummary summary;
+    for (const auto& log : logs) {
+        if (show_record(state, log)) {
+            ++summary.visible;
+            summary.latest = view::string_field(log, "message");
+            const auto level = view::string_field(log, "level");
+            summary.warnings += level == "warning";
+            summary.errors += level == "error" || level == "fatal";
+        }
+    }
+    return summary;
+}
+
+void render_log_toggle(LogsViewState& state)
+{
+    constexpr float arrow_width = 12;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() - 4);
+    const auto position = ImGui::GetCursorScreenPos();
+    const float width = arrow_width + ImGui::CalcTextSize("Logs").x;
+    if (ImGui::InvisibleButton("Logs", {width, ImGui::GetFrameHeight()}, ImGuiButtonFlags_EnableNav)) {
+        state.collapsed = !state.collapsed;
+    }
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    ImGui::SetItemTooltip("%s", state.collapsed ? "Expand logs" : "Collapse logs");
+    auto* draw = ImGui::GetWindowDrawList();
+    const auto color = theme::packed(hovered ? Color::accent : Color::primary_text);
+    ImGui::RenderArrow(draw, {position.x, position.y + (ImGui::GetFrameHeight() - arrow_width) / 2}, color,
+                       state.collapsed ? ImGuiDir_Right : ImGuiDir_Down, arrow_width / ImGui::GetFontSize());
+    draw->AddText({position.x + arrow_width, position.y + ImGui::GetStyle().FramePadding.y}, color, "Logs");
+}
+
+void render_log_summary(const LogsViewState& state, const view::Json& logs)
+{
+    const auto summary = summarize_logs(state, logs);
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (!summary.visible) {
+        ImGui::TextDisabled("%s", logs.empty() ? "No log entries" : "No matching entries");
+        return;
+    }
+    const auto color = summary.errors     ? Color::error
+                       : summary.warnings ? Color::warning
+                                          : Color::secondary_text;
+    ImGui::TextColored(theme::rgba(color), "%s", summary.counts().c_str());
+    ImGui::SameLine();
+    auto start = ImGui::GetCursorScreenPos();
+    start.y += ImGui::GetStyle().FramePadding.y;
+    const float right = start.x + ImGui::GetContentRegionAvail().x;
+    const auto line = summary.latest.substr(0, summary.latest.find_first_of("\r\n"));
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), start,
+                              {right, start.y + ImGui::GetTextLineHeight()}, right, line.data(),
+                              line.data() + line.size(), nullptr);
+}
+
 bool source_checkbox(const char* label, float label_width, bool& selected)
 {
     ImGui::PushID(label);
@@ -70,7 +142,7 @@ bool render_source_filters(LogsViewState& state)
 {
     const auto& style = ImGui::GetStyle();
     const float available = ImGui::GetContentRegionAvail().x;
-    const float spacing = style.ItemSpacing.x + style.FramePadding.x;
+    float spacing = style.ItemSpacing.x;
     float used = ImGui::GetItemRectSize().x;
     bool changed = false;
     const auto draw = [&](std::string_view source, const char* label) {
@@ -94,6 +166,7 @@ bool render_source_filters(LogsViewState& state)
         used += width;
     };
     draw("panel", "Panel");
+    spacing += style.FramePadding.x;
     for (const auto& source : core_sources()) {
         draw(schematic_text(source.at("name")), source.at("label").get_ref<const std::string&>().c_str());
     }
@@ -129,6 +202,16 @@ void update_logs_view(LogsViewState& state, PreviewSession& session)
 
 void render_logs(LogsViewState& state, PreviewSession& session, bool narrow)
 {
+    ImGui::PushID("logs");
+    // The parent sized this frame using the previous toggle state.
+    const bool collapsed = state.collapsed;
+    render_log_toggle(state);
+    if (collapsed) {
+        render_log_summary(state, session.logs());
+        ImGui::PopID();
+        return;
+    }
+
     constexpr char search_hint[] = "Message, source, or time";
     constexpr char auto_scroll_label[] = "Auto-scroll";
     const auto& style = ImGui::GetStyle();
@@ -143,9 +226,6 @@ void render_logs(LogsViewState& state, PreviewSession& session, bool narrow)
                                  search_label_space + spinner_space;
     const float controls_gap = style.ItemSpacing.x + style.FramePadding.x;
 
-    ImGui::PushID("logs");
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Logs");
     const bool source_changed = render_source_filters(state);
     const bool ready = session.ready();
     bool turned_on = false;
@@ -266,18 +346,12 @@ void render_logs(LogsViewState& state, PreviewSession& session, bool narrow)
 
 std::string describe_logs(const LogsViewState& state, const nlohmann::json& logs)
 {
-    std::size_t visible = 0;
-    std::string_view latest;
-    for (const auto& log : logs) {
-        if (show_record(state, log)) {
-            ++visible;
-            latest = view::string_field(log, "message");
-        }
-    }
-    auto description = std::format("{} log entries.", visible);
-    if (!latest.empty()) {
+    const auto summary = summarize_logs(state, logs);
+    auto description = state.collapsed ? std::format("Logs collapsed. {}. ", summary.counts()) : "";
+    description += std::format("{} log entries.", summary.visible);
+    if (!summary.latest.empty()) {
         description += " Latest log: ";
-        description += latest;
+        description += summary.latest;
     }
     return description;
 }

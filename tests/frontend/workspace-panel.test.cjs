@@ -1679,7 +1679,7 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
         await page.waitForFunction(async () => (await navigator.clipboard.readText()).length > 0, null, { timeout });
         return (await page.evaluate(() => navigator.clipboard.readText())).trimEnd().split('\n');
     };
-    await mockPreview(page, data);
+    const preview = await mockPreview(page, data);
     try {
         await page.goto(workspace.url);
         await openView(page, 'About');
@@ -1705,6 +1705,13 @@ test('filters Logs by source for display, search, and clipboard copy', async () 
         await replaceText(page, 941, toolbarY, 'dns');
         await status(page, /1 log entr(?:y|ies)\. Latest log: Fixture log 3/);
         assert.deepEqual(await copy(), [lines[2]]);
+        await click(page, 207, toolbarY);
+        await status(page, /Logs collapsed\. 1 warning · 0 errors\. 1 log entries\./);
+        data.logs.push({ source: 'dns', ts: '09:41:05', level: 'error', message: 'New DNS error' });
+        await preview.broadcast();
+        await status(page, /Logs collapsed\. 1 warning · 1 error\. 2 log entries\. Latest log: New DNS error/);
+        await click(page, 207, desktop.height - 37);
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Logs collapsed/);
         await click(page, 415, toolbarY); // The DNS label also toggles its checkbox.
         await status(page, /0 log entries\./);
     } finally {

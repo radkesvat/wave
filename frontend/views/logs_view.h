@@ -16,6 +16,7 @@ struct LogsViewState {
     ImGuiTextFilter search;
     std::set<std::string, std::less<>> hidden_sources;
     bool auto_scroll = true;
+    bool collapsed = false;
     std::optional<std::uint64_t> clear_request;
 };
 
