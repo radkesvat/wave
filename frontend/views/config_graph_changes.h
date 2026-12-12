@@ -12,6 +12,7 @@ struct ConfigGraphChanges {
     std::vector<std::string> runtime;
     std::vector<std::string> layout;
     std::size_t moved = 0;
+    bool identical = false;
 };
 
 ConfigGraphChanges describe_graph_changes(const nlohmann::json& running, const nlohmann::json& draft);

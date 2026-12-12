@@ -238,6 +238,11 @@ void describe_node(ConfigGraphChanges& changes, const Json& previous, const Json
 ConfigGraphChanges describe_graph_changes(const nlohmann::json& running, const nlohmann::json& draft)
 {
     ConfigGraphChanges changes;
+    // JSON's numeric equality can treat UINT64_MAX and -1 as the same value.
+    changes.identical = running.dump() == draft.dump();
+    if (changes.identical) {
+        return changes;
+    }
     std::map<std::string_view, const Json*> previous;
     std::set<std::string_view> remaining;
     std::vector<std::string_view> old_order;

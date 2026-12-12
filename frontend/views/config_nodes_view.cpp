@@ -2315,7 +2315,7 @@ void render_draft_dialog(State& state, PreviewSession& session)
         const bool save_only = field(state.preflight, "apply_mode") == "save";
         const bool can_apply =
             current && field(core_status(session), "draft_apply").is_null() &&
-            field(state.preflight, "token").is_string() && state.base != state.saved &&
+            field(state.preflight, "token").is_string() && !state.changes.identical &&
             (save_only ? !state.active : state.active && !array_field(state.preflight, "affected_configs").empty());
         Dialog popup(review_draft_title, 640,
                      {{"Cancel", pending && state.operation == State::Request::apply},
@@ -2374,7 +2374,7 @@ void render_draft_dialog(State& state, PreviewSession& session)
                 wrapped(check, Color::secondary_text);
             }
         }
-        if (state.base == state.saved) {
+        if (state.changes.identical) {
             wrapped("This draft matches the base graph.", Color::secondary_text);
         }
         if (!state.error.empty()) {

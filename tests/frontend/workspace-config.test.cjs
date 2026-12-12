@@ -457,8 +457,9 @@ test('reviews and applies a pending draft after the core stops without restartin
     const data = fixture('running');
     const [row] = data.server.core.configs;
     row.has_draft = true;
-    const running = { name: row.name, nodes: [{ name: 'Running sink', type: 'BlackHole' }] };
-    const changed = { ...running, nodes: [{ name: 'Edited sink', type: 'BlackHole' }] };
+    // The Apply button must stay enabled even when signed/unsigned JSON equality would hide the edit.
+    const running = { name: row.name, nodes: [{ name: 'Running sink', type: 'BlackHole' }], sequence: 18446744073709551615n };
+    const changed = { ...running, sequence: -1 };
     const baseline = { config: running, revision: 'running-revision', editable: false,
         draft: { config: changed, base_revision: 'running-revision', revision: 'current-draft' } };
     const preview = await mockPreview(page, data);
@@ -487,6 +488,7 @@ test('reviews and applies a pending draft after the core stops without restartin
         preflight.reply({ result: { apply_mode: 'save', token: 'save-only-token', affected_configs: [],
             checks: [{ id: 'inactive', label: 'Configuration can be saved without restarting WaterWall', status: 'passed' }] } });
         await status(page, /Applying this draft saves the configuration without starting or restarting WaterWall\. Apply draft\./);
+        await status(page, /Configuration setting “sequence” changed/);
         assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /interrupts these configurations/);
         await confirmDialog(page, (x, y) => click(page, x, y), 640);
         const apply = await preview.action(3);
