@@ -120,3 +120,43 @@ that finishes after list permission is lost. They also cover a create whose
 target becomes unverifiable before its reply, after an absent lookup, and
 during reconnect. The original ID remains in Logs and the replacement
 database receives no automatic lookup or repeated create.
+
+## 0.0.26 large account checks
+
+The [optional real-core regression](building.md#backend-tests) ran against
+WaterWall 1.6.0, 1.6.2 and 1.6.3 on loopback. Each run started with
+50,000 synthetic accounts including names, email, notes, quotas and traffic
+counters. The file grew from 14,905,583 bytes to 20,955,602 bytes after
+a live edit and checkpoint. Saved lookup returned the changed account.
+Restoring the downloaded ZIP reproduced the exact primary and recovery
+bytes on all three releases.
+
+A separate startup trial created eight managed databases in a temporary
+0.0.25-beta installation, each with 50,000 synthetic accounts. The 0.0.26-beta
+upgrade helper seeded private mirrors and left all eight account files
+byte-for-byte intact. The new backend reported its listener after 548 ms
+and finished checking all files after 5.57 seconds. During validation the
+account source reported a transition and Wave rejected an early core start.
+The existing administrator session could then read the last account.
+
+Separate measurements used the release backend and a Node WebSocket
+client on the same host. The 50,000-row saved list with short names and
+traffic counters used 111 chunks and 14,439,888 bytes of chunk payloads.
+A passive client received the full list in 2.63 seconds, including 1.42
+seconds from the first transfer frame to the last. The earlier run took
+13.15 seconds, including 11.24 seconds transferring chunks. The client
+sent no commands to speed up either transfer.
+
+A second signed-in client could fetch its configuration in 1 ms during
+both a saved lookup and a saved edit in a 50,000-account database. The
+edit itself took 956 ms. Four concurrent public stats reads took 8 ms
+after the first read built the projected cache in 850 ms. These measurements
+depend on the machine, file contents and concurrent work. A separate
+two-viewer trial on a 23 MB JSON file reached about 426 MiB of backend
+resident memory while applying a 500-account batch. Reserve memory for
+JSON parsing and copies of in-flight transfers when sizing a deployment.
+
+A changed live database revision still requires reading the full WaterWall
+cursor chain. The 50,000-user WaterWall 1.6.0 fixture took about three
+seconds to deliver a one-row change even though the update transfer was
+only 660 bytes. The browser only received the changed row.
