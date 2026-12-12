@@ -1,10 +1,12 @@
 #include "core_config_users.h"
 
+#include "backup_archive.h"
 #include "core_config_name.h"
 #include "schematic_users_ui.h"
 #include "unicode_casefold.h"
 #include "users_roster.h"
 #include "waterwall_schematic.h"
+#include "workspace_snapshot.h"
 
 #include <openssl/rand.h>
 
@@ -33,7 +35,9 @@ namespace {
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
-constexpr std::size_t max_database_bytes = 16 * 1024 * 1024;
+// Every manageable primary and its previous version must fit as individual ZIP entries.
+constexpr std::size_t max_database_bytes = max_backup_entry_bytes;
+constexpr auto database_too_large = "This AuthenticationServer database exceeds Wave's 128 MiB editing limit.";
 constexpr std::size_t users_per_page = 50;
 constexpr std::size_t max_public_user_bytes = 16 * 1024;
 constexpr std::string_view whitespace = " \n\r\t\v\f";
@@ -44,6 +48,11 @@ class UserError : public std::runtime_error {
 };
 
 class UserDatabaseAccessError : public UserError {
+  public:
+    using UserError::UserError;
+};
+
+class UserDatabaseLimitError : public UserError {
   public:
     using UserError::UserError;
 };
@@ -408,9 +417,10 @@ void patch_fields(Json& row, const Json& patch, std::span<const Field> fields)
     }
 }
 
-std::string read_database(int fd)
+std::string read_database(int fd, std::size_t size = 0)
 {
     std::string data;
+    data.reserve(size);
     std::array<char, 8192> buffer{};
     for (;;) {
         const auto count = read(fd, buffer.data(), buffer.size());
@@ -424,8 +434,7 @@ std::string read_database(int fd)
             return data;
         }
         if (static_cast<std::size_t>(count) > max_database_bytes - data.size()) {
-            throw UserError("This AuthenticationServer database exceeds Wave's 16 "
-                            "MiB editing limit.");
+            throw UserDatabaseLimitError(database_too_large);
         }
         data.append(buffer.data(), static_cast<std::size_t>(count));
     }
@@ -439,7 +448,7 @@ Json parse_database(std::string_view data)
     std::vector<std::set<std::string>> keys;
     auto check = [&](int depth, Json::parse_event_t event, Json& value) {
         if (depth > 64) {
-            throw UserError("The AuthenticationServer database is nested too deeply.");
+            throw UserDatabaseLimitError("The AuthenticationServer database is nested too deeply.");
         }
         if (event == Json::parse_event_t::object_start) {
             keys.emplace_back();
@@ -1166,10 +1175,19 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
                 return {false, "That AuthenticationServer user is unavailable."};
             }
             auto& record = rows.at(row->second);
-            if (read_password) {
-                // Indexing validated the credential in every row.
-                const auto* password = select_field(record, password_field, true);
-                return {true, {}, {{"password", *password}}};
+            const Json* password = nullptr;
+            if (read_password || include_password) {
+                // Indexing validated the credential. Reject oversized imports before
+                // copying them into a reply. JSON escapes can use six bytes per byte.
+                password = select_field(record, password_field, true);
+                const auto bytes = password->get_ref<const std::string&>().size();
+                if (bytes >= max_snapshot_bytes ||
+                    (bytes > max_snapshot_bytes / 6 && password->dump().size() >= max_snapshot_bytes)) {
+                    return {false, "This saved password is too large to display in Wave."};
+                }
+                if (read_password) {
+                    return {true, {}, {{"password", *password}}};
+                }
             }
             if (detail || (edit && compact_reply)) {
                 auto user = public_user(record);
@@ -1178,10 +1196,8 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
                 }
                 if (detail) {
                     Json result{{"user", std::move(user)}};
-                    if (include_password) {
-                        // The offline detail action uses the same access checks as
-                        // the password read.
-                        result["password"] = *select_field(record, password_field, true);
+                    if (password) {
+                        result["password"] = *password;
                     }
                     return {true, {}, std::move(result)};
                 }
@@ -1218,8 +1234,7 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
         database["users"] = std::move(rows);
         const auto serialized = database.dump() + '\n';
         if (serialized.size() > max_database_bytes) {
-            return {false, "This AuthenticationServer database exceeds Wave's 16 MiB "
-                           "editing limit."};
+            return {false, database_too_large};
         }
         const auto status = publish(directory.get(), name, serialized, true);
         return {true,

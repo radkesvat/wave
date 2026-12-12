@@ -71,7 +71,7 @@ std::string write_backup_archive(const BackupEntries& entries)
             throw std::runtime_error("The workspace has an invalid backup file name.");
         }
         if (contents.size() > max_backup_entry_bytes || contents.size() > max_backup_archive_bytes - total) {
-            throw std::runtime_error("The workspace exceeds the backup size limit.");
+            throw std::runtime_error("The workspace exceeds the backup size limit of 128 MiB per file or 512 MiB total.");
         }
         total += contents.size();
     }
@@ -97,7 +97,7 @@ std::string write_backup_archive(const BackupEntries& entries)
 BackupEntries read_backup_archive(std::string_view bytes)
 {
     if (bytes.size() > max_backup_archive_bytes) {
-        throw std::runtime_error("The backup ZIP exceeds the size limit.");
+        throw std::runtime_error("The backup ZIP exceeds the 512 MiB size limit.");
     }
     ZipHandle archive;
     if (!mz_zip_reader_init_mem(&archive.zip, bytes.data(), bytes.size(), MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY)) {
@@ -124,7 +124,7 @@ BackupEntries read_backup_archive(std::string_view bytes)
             throw std::runtime_error("The backup ZIP contains an invalid file name.");
         }
         if (entry.m_uncomp_size > max_backup_entry_bytes || entry.m_uncomp_size > max_backup_archive_bytes - total) {
-            throw std::runtime_error("The expanded backup ZIP exceeds the size limit.");
+            throw std::runtime_error("The expanded backup ZIP exceeds 128 MiB per file or 512 MiB total.");
         }
         const auto [file, inserted] = entries.try_emplace(std::string(name));
         if (!inserted) {

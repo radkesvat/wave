@@ -106,7 +106,9 @@ std::optional<std::string> read_file(const fs::path& path, std::size_t limit, bo
             return bytes;
         }
         if (static_cast<std::size_t>(count) > limit - bytes.size()) {
-            throw std::runtime_error("A workspace backup file exceeds its size limit.");
+            throw std::runtime_error(limit == max_backup_entry_bytes
+                                         ? "An AuthenticationServer database or recovery file exceeds 128 MiB."
+                                         : "A workspace backup file exceeds its size limit.");
         }
         bytes.append(buffer.data(), static_cast<std::size_t>(count));
     }
@@ -580,7 +582,7 @@ BackupEntries capture_workspace_backup(const PanelDatabase& database, Json panel
             return false;
         }
         if (bytes->size() > max_backup_archive_bytes - size || entries.size() >= max_backup_entries) {
-            throw std::runtime_error("This workspace exceeds the backup size limit.");
+            throw std::runtime_error("This workspace exceeds the backup limit of 512 MiB or 4,096 files.");
         }
         size += bytes->size();
         entries.emplace(path, std::move(*bytes));
@@ -677,6 +679,11 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
         for (const auto& database : databases.paths) {
             const auto recovery = database + ".backup";
             validate_database_pair(entries, database, recovery, label);
+            if (const auto primary = entries.find(database);
+                primary != entries.end() && primary->second.size() >= max_backup_entry_bytes * 4 / 5) {
+                warnings.push_back("Config " + std::string(label) +
+                                   " has a user database at or above 80% of Wave's 128 MiB editing limit.");
+            }
             for (const auto& candidate : {database, recovery}) {
                 if (const auto found = entries.find(candidate); found != entries.end()) {
                     expected.insert(candidate);

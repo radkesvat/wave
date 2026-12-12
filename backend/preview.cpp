@@ -1669,7 +1669,17 @@ class Workspace {
         sent_revision = revision_;
         const auto process_action = reply.ok && (action == "stop_panel" || action == "restart_panel")
                                         ? panel_process_action_ : PanelProcessAction::none;
-        return {frame.dump(-1, ' ', false, Json::error_handler_t::replace), std::move(listener_restart), process_action};
+        lock.unlock();
+        auto payload = frame.dump(-1, ' ', false, Json::error_handler_t::replace);
+        // The enclosing workspace and schematic count toward the browser's
+        // frame limit too, including for large imported saved passwords.
+        if (payload.size() > max_snapshot_bytes && (action == "get_config_user" || action == "get_config_user_password")) {
+            frame.erase("result");
+            frame["ok"] = false;
+            frame["feedback"] = "This saved account reply is too large to display in Wave.";
+            payload = frame.dump(-1, ' ', false, Json::error_handler_t::replace);
+        }
+        return {std::move(payload), std::move(listener_restart), process_action};
     }
 
     void add_log(std::string_view source, std::string_view timestamp, std::string_view level,
@@ -4975,7 +4985,7 @@ void configure_backup_routes(httplib::Server& server, const std::shared_ptr<Auth
                             return true;
                         })) {
                         const auto status = too_large || res.status == 413 ? 413 : 400;
-                        backup_error(res, status, status == 413 ? "The workspace backup exceeds 128 MiB."
+                        backup_error(res, status, status == 413 ? "The workspace backup exceeds 512 MiB."
                                                                  : "Could not read the workspace backup upload.");
                         return;
                     }

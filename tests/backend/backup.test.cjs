@@ -914,12 +914,21 @@ test('relocates absolute database paths without expanding a compact config past 
     assert.deepEqual(JSON.parse(restored), config);
 });
 
-test('preserves empty rosters and byte-exact AuthenticationServer recovery pairs in ZIPs', async t => {
+test('preserves byte-exact AuthenticationServer recovery pairs in ZIPs for empty and large rosters', async t => {
     const source = await authFixture(t, undefined, { encrypted: false });
     await source.start();
     const sourceSession = await fixtureSession(source);
     const { socket } = await openPreview(t, source.origin, sourceSession);
+    const notes = 'Account renewal and usage notes. '.repeat(48);
+    const users = Array.from({ length: 10_000 }, (_, i) => ({
+        id: String(i + 1), name: `Member ${i + 1}`, password: `fixture-password-${i}`, notes,
+        limit: { traffic: { total: '10000000000' } }, stats: { traffic: { u: String(i), d: String(i * 5) } },
+    }));
+    const largeRecovery = Buffer.from(JSON.stringify({ users }));
+    assert.ok(largeRecovery.length > 16 * 1024 * 1024);
+    users.at(-1).enabled = false;
     const pairs = [
+        { name: 'Large roster', primary: Buffer.from(JSON.stringify({ users })), recovery: largeRecovery },
         { name: 'Empty roster', primary: Buffer.from('null\n') },
         { name: 'Healthy primary', primary: Buffer.from('{"users":[]}\n'), recovery: Buffer.from('malformed backup\n') },
         { name: 'Healthy recovery', primary: Buffer.from('{"users":[{}]}\n'), recovery: Buffer.from('{"users":null}\n') },
@@ -950,7 +959,7 @@ test('preserves empty rosters and byte-exact AuthenticationServer recovery pairs
     const proposal = await readReply(await prepare(destination, destinationSession, archive), true);
     await readReply(await apply(destination, destinationSession, proposal.token), true);
     for (const [path, bytes] of files) {
-        assert.deepEqual(await readFile(join(dirname(destination.backend), path)), bytes);
+        assert.ok((await readFile(join(dirname(destination.backend), path))).equals(bytes), path);
     }
 });
 

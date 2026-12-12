@@ -1206,9 +1206,9 @@ You can cancel while uploading a ZIP. If a release check delays Apply, retry
 after it finishes. If the Apply response times out, check Server Status and
 Logs for the outcome before attempting another restore.
 
-The backend accepts ZIPs up to 128 MiB compressed and 128 MiB expanded, with
+The backend accepts ZIPs up to 512 MiB compressed and 512 MiB expanded, with
 at most 4096 files. Config files are limited to 256 KiB and user databases
-to 16 MiB each. The authenticated HTTP routes relative to the panel base path
+to 128 MiB each, including each recovery file. The authenticated HTTP routes relative to the panel base path
 are `GET /api/backup`, `POST /api/backup/prepare` with a ZIP body, and
 `POST /api/backup/apply` with the proposal token as JSON. POST requests use
 the panel's origin and CSRF checks. A proposal expires after five minutes.
@@ -1348,6 +1348,15 @@ deployment when it finishes.
 WAVE_BACKEND="$PWD/build/backend-release/wave-backend" \
 WAVE_WATERWALL_V160="$PWD/build/backend-release/waterwall_bin/1.6.0/Waterwall" \
 node --test tests/backend/users-real-core.test.cjs
+```
+
+Use a supported 1.6.0, 1.6.2 or 1.6.3 executable for the 50,000-account
+checkpoint, offline read and exact ZIP restore regression.
+
+```sh
+WAVE_BACKEND="$PWD/build/backend-release/wave-backend" \
+WAVE_WATERWALL="$PWD/build/backend-release/waterwall_bin/1.6.0/Waterwall" \
+node --test tests/backend/users-real-scale.test.cjs
 ```
 
 [Users roster validation and measurements](users-roster-validation.md)

@@ -7,8 +7,8 @@
 
 namespace wave {
 
-inline constexpr std::size_t max_backup_archive_bytes = 128 * 1024 * 1024;
-inline constexpr std::size_t max_backup_entry_bytes = 16 * 1024 * 1024;
+inline constexpr std::size_t max_backup_archive_bytes = 512 * 1024 * 1024;
+inline constexpr std::size_t max_backup_entry_bytes = 128 * 1024 * 1024;
 inline constexpr std::size_t max_backup_entries = 4096;
 
 using BackupEntries = std::map<std::string, std::string, std::less<>>;

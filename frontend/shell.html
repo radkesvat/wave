@@ -1476,7 +1476,7 @@
             if (file.size === 0 || file.size > maxBytes) {
               backupRequest = {
                 operation: "prepare",
-                reply: { ok: false, error: "Choose a nonempty backup ZIP up to 128 MiB." }
+                reply: { ok: false, error: "Choose a nonempty backup ZIP up to 512 MiB." }
               };
               return;
             }

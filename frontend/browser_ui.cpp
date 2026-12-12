@@ -54,7 +54,7 @@ EM_JS(void, play_audio, (const char* path, bool core_startup), {
 
 EM_JS(void, start_backup_download, (), { Module['startBackupRequest']('download'); });
 
-EM_JS(void, choose_backup_file, (), { Module['chooseWorkspaceBackup'](128 * 1024 * 1024); });
+EM_JS(void, choose_backup_file, (), { Module['chooseWorkspaceBackup'](512 * 1024 * 1024); });
 
 EM_JS(void, start_backup_apply, (const char* token), {
     Module['startBackupRequest']('apply', UTF8ToString(token));

@@ -174,6 +174,41 @@ test('rejects saved roster writes that would make an account too large to reopen
     assert.deepEqual((await detail()).result, full.result);
 });
 
+test('rejects oversized saved passwords without exposing a partial value or losing redacted access', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const { socket } = await openPreview(t, fixture.origin, await fixtureSession(fixture));
+    const created = await requestPreview(socket, 'create_core_config', { name: 'Large import', add_auth_nodes: true });
+    const [profile] = created.data.server.core.configs;
+    const [node] = profile.auth_nodes;
+    const { source, run_id } = profile.users_access[node];
+    const scope = { config_id: profile.id, node, source, run_id, user_id: '1' };
+    const { result: { config } } = await requestPreview(socket, 'get_core_config', { id: profile.id });
+    const file = join(dirname(fixture.backend), config.nodes.find(entry => entry.name === node).settings['db-path']);
+    const limit = 16 * 1024 * 1024;
+    const marker = 'private-fixture-';
+    for (const [action, field, value] of [
+        ['get_config_user_password', 'password', 'x'.repeat(limit)],
+        // The unescaped value fits, but the encoded reply exceeds the frame limit.
+        ['get_config_user', 'pass', '\n'.repeat(limit / 2)],
+        // This one fits by itself but leaves no room for the workspace snapshot.
+        ['get_config_user', 'password', 'x'.repeat(limit - marker.length - 100)],
+    ]) {
+        const original = JSON.stringify({ users: [{ id: '1', [field]: marker + value }] });
+        await writeFile(file, original);
+        const refused = await requestPreview(socket, action, { ...scope, include_password: true });
+        assert.equal(refused.ok, false);
+        assert.match(refused.feedback, /too large to display/i);
+        assert.equal(refused.result, undefined);
+        assert.doesNotMatch(JSON.stringify(refused), /private-fixture/);
+        assert.ok((await readFile(file, 'utf8')) === original);
+    }
+    const redacted = await requestPreview(socket, 'get_config_user', { ...scope });
+    assert.equal(redacted.ok, true, redacted.feedback);
+    assert.deepEqual(redacted.result.user, { id: '1', enabled: true });
+    assert.equal(redacted.result.password, undefined);
+});
+
 test('streams a complete saved roster and reconciles edits across sessions and database bindings', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     await fixture.start();
@@ -285,11 +320,10 @@ test('streams a complete saved roster and reconciles edits across sessions and d
     assert.equal(refreshed.total, 1000);
     assert.equal(refreshed.rows.find(row => row.id === '1').name, 'External edit');
 
-    for (const account of external.users.slice(2)) account.notes = 'x'.repeat(16450);
-    const nearLimit = JSON.stringify(external);
-    assert.ok(Buffer.byteLength(nearLimit) > 15 * 1024 * 1024);
-    assert.ok(Buffer.byteLength(nearLimit) < 16 * 1024 * 1024);
-    await writeFile(staffFile, nearLimit);
+    for (const account of external.users.slice(2)) account.notes = 'x'.repeat(17000);
+    const largeFile = JSON.stringify(external);
+    assert.ok(Buffer.byteLength(largeFile) > 16 * 1024 * 1024);
+    await writeFile(staffFile, largeFile);
     const raceAt = first.frames.length;
     first.send('users_roster_refresh', { subscription: '2' });
     const loading = await first.wait(raceAt, frame => frame.type === rosterType && frame.subscription === '2' &&
@@ -303,7 +337,7 @@ test('streams a complete saved roster and reconciles edits across sessions and d
     await first.wait(raceAt, frame => frame.type === rosterType && frame.subscription === '2' &&
         frame.rows?.some(row => row.id === '1' && row.name === 'Concurrent edit'));
     assert.equal(observedRows(first, '2', raceAt).filter(row => row.id === '1').at(-1).name, 'Concurrent edit');
-    await recordMemory(t, fixture, 'Near-limit refresh and concurrent saved edit');
+    await recordMemory(t, fixture, 'Over 16 MiB refresh and concurrent saved edit');
 
     const moved = staffFile + '.fixture-backup';
     await rename(staffFile, moved);
