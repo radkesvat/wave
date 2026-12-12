@@ -31,6 +31,7 @@ const {
     confirmDialog,
     graphCanvasBounds,
     waitForServerStatus,
+    selectConfigTab,
 } = require('./workspace_fixture.cjs');
 
 const workspace = setupWorkspace();
@@ -298,15 +299,15 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         const archive = { id: 2, name: 'Archive', enabled: false, active: false };
         configs.push(archive);
         await preview.broadcast();
-        await expectLinks(['Server Status', 'Default', 'Archive', 'Console', 'Settings', 'About']);
+        await expectLinks(['Server Status', 'Users', 'Default', 'Archive', 'Console', 'Settings', 'About']);
         await page.getByRole('link', { name: 'Default' }).focus();
         configs.reverse();
         await preview.broadcast();
-        await expectLinks(['Server Status', 'Archive', 'Default', 'Console', 'Settings', 'About']);
+        await expectLinks(['Server Status', 'Users', 'Archive', 'Default', 'Console', 'Settings', 'About']);
         assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Default');
         configs.shift();
         await preview.broadcast();
-        await expectLinks(['Server Status', 'Default', 'Console', 'Settings', 'About']);
+        await expectLinks(['Server Status', 'Users', 'Default', 'Console', 'Settings', 'About']);
         Object.assign(data.server, {
             cpu_percent: null, cpu_history: [25, null],
             upload_rate: 0.5 / 1024, download_rate: 1.5 / 1024,
@@ -315,7 +316,7 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
         await preview.broadcast();
         await status(page, /CPU Unavailable.*Upload 0\.5 KiB\/s\. Download 1\.5 KiB\/s/);
 
-        await click(page, 80, 115);
+        await click(page, 80, 149);
         const opened = await preview.action(0);
         assertRequest(opened.request, { action: 'get_core_config', id: 1 });
         opened.reply({ result: { config: { name: 'Default', nodes: [] }, revision: 'saved', editable: false } });
@@ -337,6 +338,63 @@ test('opens the authenticated workspace, updates host metrics, and navigates the
             [[aboutDivider[1], shortHeight - 85]], 'The About highlight reaches the divider above it.');
     } finally {
         firstSnapshot.resolve();
+        await page.close();
+    }
+});
+
+test('Users opens one roster directly or lets the operator choose a configuration and node', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const data = fixture('stopped');
+    const access = database_generation => ({ source: 'offline', run_id: 'saved', database_generation });
+    const office = { id: 11, name: 'Office', auth_nodes: ['staff'], users_access: { staff: access('office') } };
+    const lab = { id: 12, name: 'Lab', auth_nodes: ['staff', 'visitors'],
+        users_access: { staff: access('lab'), visitors: access('guests') } };
+    data.server.core.configs = [office];
+    const preview = await mockPreview(page, data);
+    async function expectRoster(index, config, node) {
+        const request = await preview.rosterAction(index);
+        assert.deepEqual(request, { action: 'users_roster_subscribe', config_id: config.id, node,
+            ...config.users_access[node], subscription: request.subscription });
+        await preview.roster(request.subscription, [{ id: '1', name: config.name, enabled: true }]);
+        await status(page, new RegExp(`^Wave Users\\. ${config.name}\\. ${node} tab\\..*Saved · 1 users`));
+        return request.subscription;
+    }
+    try {
+        await page.goto(workspace.url);
+        await openView(page, 'Users');
+        const first = await expectRoster(0, office, 'staff');
+        data.server.core.configs.push(lab);
+        await preview.broadcast();
+        await click(page, 215, 77);
+        await status(page, /Find configuration or node/);
+        assert.deepEqual(await preview.rosterAction(1), { action: 'users_roster_unsubscribe', subscription: first });
+        await replaceText(page, 260, 103, 'VISITORS');
+        await page.keyboard.press('Enter');
+        const second = await expectRoster(2, lab, 'visitors');
+        lab.auth_nodes.pop();
+        await preview.broadcast();
+        await status(page, /Find configuration or node/);
+        assert.deepEqual(await preview.rosterAction(3), { action: 'users_roster_unsubscribe', subscription: second });
+        await settleCanvas(page);
+        assert.equal(preview.rosterActions.length, 4, 'Removal does not silently select a replacement node.');
+        assert.equal(preview.actions.length, 0, 'No configuration graph or account details were loaded.');
+
+        await page.getByRole('link', { name: office.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const graph = await preview.action(0);
+        assertRequest(graph.request, { action: 'get_core_config', id: office.id });
+        graph.reply({ result: { config: { name: office.name, nodes: [{ name: 'staff', type: 'AuthenticationServer' }] },
+            revision: 'saved', editable: true } });
+        await selectConfigTab(page, 'staff');
+        const { subscription } = await preview.rosterAction(4);
+        await preview.roster(subscription, []);
+        await status(page, /staff tab\..*0 users/);
+        await click(page, 235, 137);
+        await status(page, /Add user\. Account section\./);
+        await openView(page, 'Users');
+        await status(page, /Wave Users\. Office\. staff tab\..*Add user\. Account section\./);
+        assert.equal(preview.rosterActions.length, 5, 'The same open roster and draft survive the shortcut.');
+    } finally {
         await page.close();
     }
 });

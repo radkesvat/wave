@@ -4332,7 +4332,7 @@ class Workspace {
             return {false, "Open Wave over HTTPS or directly on a loopback listener to copy a private User Stats URL."};
         }
         if (!user_stats_enabled(*node)) {
-            return {false, "Enable per-user stats in this AuthenticationServer's Options first."};
+            return {false, "Enable per-user stats in Node options first."};
         }
         if (const auto error = user_stats_route_error(target); !error.empty()) {
             return {false, error};

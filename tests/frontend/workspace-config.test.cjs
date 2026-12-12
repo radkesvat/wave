@@ -772,7 +772,7 @@ test('uses the sidebar and creates, toggles, and deletes a config on touch', asy
         await tap(164, y);
     };
     const configHeaderY = 269 + donationSlotHeight;
-    const toggleConfig = () => tap(282, configHeaderY);
+    const toggleConfig = () => tap(238, configHeaderY);
     const deleteConfig = () => tap(340, configHeaderY);
     try {
         await page.goto(workspace.url);

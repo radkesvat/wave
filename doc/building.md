@@ -751,7 +751,7 @@ New configs start disabled. Names are case-sensitive,
 can contain up to 64 UTF-8 bytes, and must be unique after trimming surrounding
 spaces. Blank names, `.` and `..`, path separators, and ASCII control
 characters are invalid. Open a config in the sidebar and use the switch in its
-header to enable or disable it. The header's **Delete** button asks for
+**Nodes** header to enable or disable it. **Delete config** asks for
 confirmation before removing its `config.json`, any saved draft, and any empty
 config folder.
 Configs in use by the running core can be edited as drafts.
@@ -1201,7 +1201,7 @@ opens the restored path and port using the TLS domain for HTTPS or its current
 hostname for HTTP. If the port is unavailable or Wave cannot load the TLS
 files, the restore saves the settings, keeps the previous listener active, and
 reports the error in Logs. Stats use the surviving listener's bind address and
-protocol. Check AuthenticationServer **Options** for inactive restored routes.
+protocol. Check AuthenticationServer **Node options** for inactive restored routes.
 A version 1 backup restores the WaterWall workspace and keeps the destination
 panel settings and sessions.
 Wave keeps unrelated files in the config folders, including

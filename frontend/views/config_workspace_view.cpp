@@ -9,6 +9,20 @@
 #include <format>
 
 namespace wave {
+
+std::vector<std::string> config_user_nodes(const nlohmann::json& config)
+{
+    std::vector<std::string> nodes;
+    if (!waterwall_version().empty()) {
+        for (const auto& item : view::array_field(config, "auth_nodes")) {
+            if (const auto name = view::string_value(item); !name.empty()) {
+                nodes.emplace_back(name);
+            }
+        }
+    }
+    return nodes;
+}
+
 namespace {
 
 using Tab = ConfigWorkspaceTab;
@@ -18,13 +32,8 @@ void sync_node_tabs(ConfigWorkspaceState& state, PreviewSession& session, const 
 {
     state.tabs.clear();
     state.tabs.emplace_back();
-    if (!waterwall_version().empty()) {
-        for (const auto& item : view::array_field(config, "auth_nodes")) {
-            const auto node = view::string_value(item);
-            if (!node.empty()) {
-                state.tabs.push_back({std::string(node), TabKind::users});
-            }
-        }
+    for (auto& node : config_user_nodes(config)) {
+        state.tabs.push_back({std::move(node), TabKind::users});
     }
     const auto& core = view::field(view::field(session.data(), "server"), "core");
     const auto core_state = view::string_field(core, "state");
@@ -52,6 +61,18 @@ void sync_node_tabs(ConfigWorkspaceState& state, PreviewSession& session, const 
     }
 }
 
+std::string users_id(std::string_view node)
+{
+    // Keep the ID independent from node names that contain ImGui's ## delimiters.
+    std::string id = "###Users/";
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned char byte : node) {
+        id += hex[byte >> 4];
+        id += hex[byte & 0x0f];
+    }
+    return id;
+}
+
 bool begin_tab(const ConfigWorkspaceState& state, const Tab& tab)
 {
     const auto flags = state.requested == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
@@ -59,13 +80,7 @@ bool begin_tab(const ConfigWorkspaceState& state, const Tab& tab)
         return theme::begin_tab_item("Nodes", flags);
     }
 
-    // Keep the tab ID independent from a name that may contain ImGui's ## delimiters.
-    std::string id = "###Users/";
-    constexpr char hex[] = "0123456789abcdef";
-    for (unsigned char byte : tab.node) {
-        id += hex[byte >> 4];
-        id += hex[byte & 0x0f];
-    }
+    const auto id = users_id(tab.node);
     const auto label = tab.label();
     const auto* end = label.data() + label.size();
     const auto* tab_bar = ImGui::GetCurrentContext()->CurrentTabBar;
@@ -132,14 +147,49 @@ void sync_config_workspace(ConfigWorkspaceState& state, PreviewSession& session,
     }
 }
 
+ConfigUsersState* render_users_workspace(ConfigWorkspaceState& state, PreviewSession& session,
+                                         const nlohmann::json& config, int config_id, bool narrow)
+{
+    sync_config_workspace(state, session, config, true);
+    state.nodes.viewport = {};
+    if (state.selected.kind != TabKind::users) {
+        return nullptr;
+    }
+    const auto& node = state.selected.node;
+    auto& users = state.users.at(node);
+    if (theme::button("Switch node")) {
+        hide_config_users(users, session);
+        return nullptr;
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    view::wrapped(std::format("{} / {}", view::config_display_name(config), node));
+    ImGui::Separator();
+    ImGui::PushID(config_id);
+    ImGui::PushID(users_id(node).c_str());
+    render_config_users(users, session, config_id, node, narrow);
+    ImGui::PopID();
+    ImGui::PopID();
+    return &users;
+}
+
 ConfigUsersState* render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& controls,
                                           PreviewSession& session, const nlohmann::json& config,
                                           int config_id, bool narrow)
 {
     sync_config_workspace(state, session, config, true);
     state.nodes.viewport = {};
-    render_config_header(controls, session, config, config_id, state.nodes.dirty, narrow,
-                         config_workspace_name(state, view::config_display_name(config)));
+    const auto name = config_workspace_name(state, view::config_display_name(config));
+    if (state.selected.kind == TabKind::users) {
+        // Keep configuration controls away from account actions, without shifting the tabs.
+        const float height = narrow ? 44.0f : ImGui::GetTextLineHeight();
+        ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, (height - ImGui::GetFontSize()) / 2);
+        ImGui::AlignTextToFramePadding();
+        view::wrapped(name);
+        ImGui::PopStyleVar();
+    } else {
+        render_config_header(controls, session, config, config_id, state.nodes.dirty, narrow, name);
+    }
     ImGui::PushID(config_id);
     if (!theme::begin_tab_bar("Config tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
         ImGui::PopID();

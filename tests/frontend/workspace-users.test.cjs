@@ -279,7 +279,7 @@ test('scopes stats options to the node and copies each account URL from its row'
         await copyRow();
         await page.evaluate(() => { window.blockClipboard = true; });
         (await request('user_stats_copy_url', { ...customers, user_id: john.id })).reply({ result: { url: link(john.id) } });
-        await status(page, /Latest log: Clipboard unavailable\. Copy the stats URL from the Others tab\./);
+        await status(page, /Latest log: Clipboard unavailable\. Copy the stats URL from the Access tab\./);
         const copyFailure = await page.locator('#canvas').getAttribute('aria-label');
         assert.equal(copyFailure.split('Clipboard unavailable').length - 1, 1);
         assert.equal(copyFailure.includes(mac), false);
@@ -398,7 +398,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await saveUser(page);
         assert.equal(preview.actions.length, actionIndex, 'The saved password alone leaves the editor unchanged.');
         await click(page, ...othersTab);
-        await status(page, /Edit user\. Others section\./);
+        await status(page, /Edit user\. Access section\./);
         const statsRequest = await preview.action(actionIndex++);
         const statsSelector = { action: 'user_stats_copy_url', config_id: 11, node: 'staff', user_id: user.id };
         assertRequest(statsRequest.request, statsSelector);
@@ -413,7 +413,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         await page.getByRole('button', { name: 'Copy stats URL', exact: true }).press('Enter');
         await page.waitForFunction(async url => (await navigator.clipboard.readText()) === url, statsUrl, { timeout });
         await page.evaluate(() => navigator.clipboard.writeText(''));
-        assert.equal(preview.actions.length, actionIndex, 'Copy uses the link already loaded in Others.');
+        assert.equal(preview.actions.length, actionIndex, 'Copy uses the link already loaded in Access.');
         await assertDrawerKeepsDocumentExtent(page);
         await assertDrawerFrame(page, 1200);
         await assertInlineFrames(page, groupId, 1152, 'group and enabled');
@@ -429,7 +429,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
 
         // The two recorded tables add one shaded time row and three shaded usage rows.
         const statsRows = () => verticalRuns(page, 1200, 100, 1000, [31, 27, 34], 14);
-        assert.deepEqual(await statsRows(), [], 'Others has no recorded tables.');
+        assert.deepEqual(await statsRows(), [], 'Access has no recorded tables.');
         await click(page, ...statsTab);
         await status(page, /Edit user\. Stats section\./);
         await statsField.waitFor({ state: 'detached', timeout });
@@ -527,7 +527,7 @@ test('edits WaterWall user access and limits and creates a user with an exact ID
         const id = '9007199254740995';
         await replaceText(page, ...accountPassword, password);
         await click(page, ...othersTab);
-        await status(page, /Add user\. Others section\./);
+        await status(page, /Add user\. Access section\./);
         assert.equal(preview.actions.length, actionIndex, 'Add does not request a private URL.');
         await replaceText(page, ...userIdField, id);
         await createUser(page);
@@ -602,7 +602,7 @@ test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', asyn
             'The drawer uses 40% of the Users content width and the five-pixel right gutter.');
         const [divider] = await horizontalRuns(page, 75, 846, 1248, [61, 58, 67], 30);
         assert.ok(divider && accountTab[0] < divider[0] && divider[0] < othersTab[0] && othersTab[0] < divider[1],
-            'The divider opens beneath Account and continues beneath Others.');
+            'The divider opens beneath Account and continues beneath Access.');
         await click(page, ...statsTab);
         await status(page, /Add user\. Account section\./);
         await assertInlineFrames(page, expireAfter, startAfterFirstUse[0], 'expiry');
@@ -620,7 +620,7 @@ test('uses adapter ranges, automatic IDs, and whole-megabyte quota bounds', asyn
         await replaceText(page, ...totalTraffic, '1.5');
         await click(page, ...trafficMode);
         await click(page, ...othersTab);
-        await status(page, /Add user\. Others section\./);
+        await status(page, /Add user\. Access section\./);
         await assertDrawerFrame(page, 1200);
         await replaceText(page, ...userIdField, '0');
         await status(page, /User ID requires a whole number from 1 to 18446744073709551615\./);

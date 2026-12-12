@@ -1,15 +1,17 @@
 # Per-user stats
 
-Open **Configuration** and select the AuthenticationServer whose accounts you
-want to share. In the toolbar above its user list, choose **Options**. In the
-drawer, turn on **Enable per-user stats**, enter a **Path** and **Port**, and
-choose **Save stats options**. The drawer stays open for further edits. Save and copy
-results appear in **Logs** under **Panel**. Select **Close** or click outside the drawer
-to dismiss it.
-Wave suggests the panel’s current listening port, including when the operating
-system assigned it.
-The saved port stays with the node if the panel moves. Apply or discard a
-configuration draft before editing these options.
+Open **Users**, find the configuration or AuthenticationServer and choose
+**Open**. You can also select the node's user tab in the configuration.
+Choose **Node options** above its user list. In the drawer, turn on **Enable
+per-user stats**, enter a **Path** and **Port**, and choose **Save stats
+options**. The drawer stays open for further edits. Save and copy results
+appear in **Logs** under **Panel**. Select **Close** or click outside the
+drawer to dismiss it.
+
+Wave suggests the panel’s current listening port, including when the
+operating system assigned it. The saved port stays with the node if the
+panel moves. Apply or discard a configuration draft before editing these
+options.
 
 Paths start with `/` and use ASCII letters, digits, underscores, and hyphens in
 each segment. Wave lowercases letters and removes one trailing slash. The base
@@ -18,10 +20,10 @@ stay outside the admin and setup routes. Nodes can share a port with distinct
 paths, including nested paths such as `/staff` and `/staff/team`. Two nodes can
 use the same path on different ports. If another process already owns the
 requested port, Wave records the bind error in **Logs** and keeps the previous
-settings. If a dedicated listener stops serving requests, open its Options
+settings. If a dedicated listener stops serving requests, open **Node options**
 to check the listener and consult **Logs** for the affected port. Correct
-the reported problem and save Options to retry. Existing bookmarks work
-when the listener recovers.
+the reported problem and choose **Save stats options** to retry. Existing
+bookmarks work when the listener recovers.
 
 For a panel at `https://panel.example:8443/panel`, select `/staff` and port
 `8443` to share the panel listener. Accounts with IDs `1` and `2` then get URLs
@@ -32,8 +34,8 @@ panel's active bind address, TLS certificate, and configured TLS hostname on
 both ports. Plain HTTP is available only on an explicitly bound numeric
 loopback address with a direct loopback connection.
 
-Open the account row's **Options** and choose **Copy stats URL**, or open
-**Others** in the account drawer to view and copy its link. Saving the node
+Open the account row's **Actions** and choose **Copy stats URL**, or open
+**Access** in the account drawer to view and copy its link. Saving the node
 makes this action available for existing and future accounts. While WaterWall
 runs the config, Wave reads the account with `get-user`. When the config is
 offline, Wave uses the managed primary database after verifying that it
@@ -41,7 +43,7 @@ belongs to the node. Shared or aliased databases can make stats unavailable.
 For legacy accounts with a creation time assigned in memory, let WaterWall
 save the database before sharing a bookmark that needs to survive a core restart.
 
-To copy the link manually, select it in **Others** and use the browser's Copy
+To copy the link manually, select it in **Access** and use the browser's Copy
 command. The private URL stays out of the logs.
 
 Give each link only to its intended recipient. A user can open it in a fresh

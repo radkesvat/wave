@@ -27,6 +27,7 @@ enum class PanelPage {
     console = 103,
     about = 106,
     config = 107,
+    users = 108,
 };
 enum class PanelDialog {
     none,
@@ -48,6 +49,7 @@ struct PanelConfigItem {
     int id;
     std::string name;
     std::string storage_name;
+    std::vector<std::string> auth_nodes;
 
     bool operator==(const PanelConfigItem&) const = default;
 };
@@ -56,6 +58,7 @@ struct PanelState {
     PanelPage page = PanelPage::server;
     int config_id = 0;
     std::vector<PanelConfigItem> config_items;
+    std::string users_filter;
     std::map<int, ConfigWorkspaceState> workspaces;
     AuthSession auth;
     EntryViewState entry;
@@ -64,6 +67,7 @@ struct PanelState {
     SettingsViewState settings;
     CanvasViewport console{};
     CanvasViewport config_nav_scroll_bounds{};
+    CanvasViewport users_directory_scroll_bounds{};
     PanelControlsState panel_controls;
     HostMetricsCharts host_metrics;
     float stacked_server_status_height = 0;

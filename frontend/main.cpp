@@ -393,6 +393,7 @@ struct Application {
                 panel.page = wave::PanelPage::server;
                 panel.config_id = 0;
                 panel.config_items.clear();
+                panel.users_filter.clear();
                 decltype(panel.workspaces) receipts;
                 for (auto& [config_id, workspace] : panel.workspaces) {
                     for (auto& [node, users] : workspace.users) {
@@ -506,7 +507,7 @@ struct Application {
             update_config_links(links.dump().c_str(), static_cast<int>(wave::PanelPage::console));
             displayed_config_links = panel.config_items;
         }
-        if (const auto* config = panel.config_workspace()) {
+        if (const auto* config = panel.config_workspace(); panel.page == wave::PanelPage::config && config) {
             const auto selected = std::ranges::find(config->tabs, config->selected);
             const int tab =
                 selected == config->tabs.end() ? 0 : static_cast<int>(selected - config->tabs.begin());
@@ -687,7 +688,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_settings_tab(int index)
 
 extern "C" EMSCRIPTEN_KEEPALIVE void wave_activate_config_tab(int index)
 {
-    if (application.panel.entry.page != wave::EntryPage::workspace || wave::dialog_open() || index < 0) {
+    if (application.panel.entry.page != wave::EntryPage::workspace ||
+        application.panel.page != wave::PanelPage::config || wave::dialog_open() || index < 0) {
         return;
     }
     if (auto* config = application.panel.config_workspace();
@@ -754,7 +756,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool wave_scroll_window_at(float x, float y)
     if (wave::dialog_at(x, y) || wave::panel_tool_window_at(application.panel, x, y) ||
         within(application.panel.settings.scroll_bounds) ||
         within(application.panel.settings.core.scroll_bounds) ||
-        within(application.panel.config_nav_scroll_bounds)) {
+        within(application.panel.config_nav_scroll_bounds) ||
+        within(application.panel.users_directory_scroll_bounds)) {
         return true;
     }
     if (auto* config = application.panel.config_workspace()) {

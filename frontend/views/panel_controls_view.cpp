@@ -1009,7 +1009,7 @@ void render_create_config_menu(PanelControlsState& state, const PreviewSession& 
 void render_config_header(PanelControlsState& state, PreviewSession& session, const Json& config,
                           int config_id, bool dirty, bool narrow, std::string_view name)
 {
-    constexpr char delete_label[] = "Delete";
+    constexpr char delete_label[] = "Delete config";
     const auto& style = ImGui::GetStyle();
     const float height = narrow ? 44.0f : ImGui::GetTextLineHeight();
     const ImVec2 switch_hit{narrow ? 44.0f : 50.0f, height};

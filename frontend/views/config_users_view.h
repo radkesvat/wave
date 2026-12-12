@@ -28,7 +28,7 @@ struct ConfigUsersState {
     };
     enum class Section {
         account,
-        others,
+        access,
         stats
     };
     enum class Detail {

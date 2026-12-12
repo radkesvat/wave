@@ -483,8 +483,8 @@ const char* section_name(Section section)
     switch (section) {
     case Section::account:
         return "Account";
-    case Section::others:
-        return "Others";
+    case Section::access:
+        return "Access";
     case Section::stats:
         return "Stats";
     }
@@ -1661,7 +1661,7 @@ void update_user_share(ConfigUsersState& state, PreviewSession& session)
     if (!share.loading_account) {
         auto settings = read_user_share_template(view::field(reply->result, "template"));
         if (!settings || settings->syntax.empty()) {
-            share.error = "Set the QR code syntax in the Users toolbar Options first.";
+            share.error = "Set the QR code syntax in Node options first.";
             return;
         }
         share.error = validate_user_share_template(*settings);
@@ -1753,7 +1753,7 @@ void update_stats_link(ConfigUsersState::StatsLink& link, PreviewSession& sessio
             link.clipboard = 0;
             const char* paste_hint = link.action == StatsUrlAction::display
                                          ? "Clipboard unavailable. Select the stats URL to copy it manually."
-                                         : "Clipboard unavailable. Copy the stats URL from the Others tab.";
+                                         : "Clipboard unavailable. Copy the stats URL from the Access tab.";
             session.add_local_log(result > 0 ? "success" : "warning",
                                   result > 0 ? "Stats URL copied." : paste_hint);
         }
@@ -2170,7 +2170,7 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
         view::wrapped(std::format("Account {}", state.user_id));
         edit_password(state, "New password", "Required", {}, writable);
     } else if (theme::begin_tab_bar("User editor sections")) {
-        for (const auto section : {Section::account, Section::others, Section::stats}) {
+        for (const auto section : {Section::account, Section::access, Section::stats}) {
             if (creating && section == Section::stats) {
                 continue;
             }
@@ -2180,7 +2180,7 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
                 continue;
             }
             state.section = section;
-            if (section != Section::others && state.stats_link.action == StatsUrlAction::display) {
+            if (section != Section::access && state.stats_link.action == StatsUrlAction::display) {
                 clear_config_user_stats_link(state, session);
             }
             if (reset_account) {
@@ -2233,7 +2233,7 @@ void render_editor(ConfigUsersState& state, PreviewSession& session, int config_
                         render_other_fields(state, creating, suggestion.id);
                         ImGui::EndDisabled();
                     }
-                    if (!creating && section == Section::others) {
+                    if (!creating && section == Section::access) {
                         render_drawer_stats_link(state, session, config_id, node);
                         render_saved_policies(state.selected_user);
                     }
@@ -2692,7 +2692,8 @@ const char* column_label(Column column)
     case Column::id: return "ID";
     case Column::name: return "Name";
     case Column::enabled: return "Enable";
-    case Column::options: return "Options";
+    case Column::options:
+        return "Actions";
     case Column::traffic_usage: return "Traffic usage";
     case Column::upload_speed: return "Avg upload speed";
     case Column::download_speed: return "Avg download speed";
@@ -2785,7 +2786,7 @@ void render_options(ConfigUsersState& state, PreviewSession& session, int config
     if (offline) {
         ImGui::Separator();
         ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(Color::error));
-        remove = ImGui::MenuItem("Delete", nullptr, false, can_confirm);
+        remove = ImGui::MenuItem("Delete user", nullptr, false, can_confirm);
         ImGui::PopStyleColor();
     }
     if (remove || reset) {
@@ -2933,7 +2934,7 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
             if (ImGui::TableSetColumnIndex(3)) {
                 const bool options_allowed = can_lookup(state);
                 ImGui::BeginDisabled(!ready || !options_allowed);
-                if (theme::button("Options", {-1, enable_switch_size.y})) {
+                if (theme::button("Actions", {-1, enable_switch_size.y})) {
                     select_account(state, session, id);
                     state.options_id = id;
                     open = true;
@@ -3209,16 +3210,21 @@ void render_roster_status(ConfigUsersState& state, PreviewSession& session, cons
     }
 }
 
+void same_line_if_fits(float width)
+{
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) {
+        ImGui::SameLine();
+    }
+}
+
 void render_node_options_button(ConfigUsersState& state, PreviewSession& session, int config_id,
                                 std::string_view node, bool has_previous)
 {
-    const auto& style = ImGui::GetStyle();
-    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-    const float width = ImGui::CalcTextSize("Options").x + 2 * style.FramePadding.x;
-    if (has_previous && ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right) {
-        ImGui::SameLine();
+    if (has_previous) {
+        same_line_if_fits(view::button_width("Node options"));
     }
-    const bool open = theme::button("Options##node-settings");
+    const bool open = theme::button("Node options##node-settings");
     const bool native_open = node_stats_control("open", "Node options");
     if (state.focus_options_after_close && state.editor == Editor::none) {
         state.focus_options_after_close = false;

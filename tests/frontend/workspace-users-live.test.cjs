@@ -43,7 +43,7 @@ async function drawerTabY(page) {
 async function fillCreateCredential(page, field, value) {
     if (field === 'id') {
         await click(page, 953, await drawerTabY(page));
-        await status(page, /Add user\. Others section\./);
+        await status(page, /Add user\. Access section\./);
     }
     await fillDrawerInput(page, field === 'password' ? 1 : 0, value);
 }
@@ -441,12 +441,12 @@ test('opens a read-only detail with its exact result clock and clears the accoun
         await status(page, /Account details\. Stats section\..*Account 42 .*Traffic usage 1 B.*Days Left 1 day/);
         assert.equal(actions.length, 2, 'Account and Stats leave the private URL unloaded.');
         const statsUrl = page.getByRole('textbox', { name: 'Private stats URL' });
-        const openOthers = async () => {
+        const openAccess = async () => {
             await click(page, 953, await drawerTabY(page));
-            await status(page, /Account details\. Others section\./);
+            await status(page, /Account details\. Access section\./);
             return next('user_stats_copy_url', { config_id: run.config_id, node: run.node, user_id: '42' });
         };
-        const unavailable = await openOthers();
+        const unavailable = await openAccess();
         unavailable.reply({ ok: false, feedback: 'Enable per-user stats in the node options.' });
         await expectLoggedOnce(page, 'Enable per-user stats in the node options.');
         assert.equal(await statsUrl.count(), 0, 'A rejected request leaves the private URL hidden.');
@@ -455,7 +455,7 @@ test('opens a read-only detail with its exact result clock and clears the accoun
         repeat.reply({ result: { user: detail, if_match: '60'.repeat(24), host_time_ms: String(wall) } });
         await status(page, /Account details\. Account section\..*Account 42 .*Days Left Unavailable/);
         assert.equal(actions.length, 4, 'Reopening the drawer leaves the private URL unloaded.');
-        const available = await openOthers();
+        const available = await openAccess();
         const url = 'https://stats.example:8443/staff/42#fixture-private-link';
         available.reply({ result: { url } });
         await statsUrl.waitFor();
@@ -867,7 +867,7 @@ for (const failure of ['detail rejection', 'write grant loss', 'unverified targe
             } else if (failure === 'replacement binding') {
                 await settleCanvas(page);
                 assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'),
-                    /(?:Account|Others|Stats) section\./);
+                    /(?:Account|Access|Stats) section\./);
             } else {
                 await saveEdit(page);
             }

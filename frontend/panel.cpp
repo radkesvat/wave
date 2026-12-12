@@ -4,6 +4,7 @@
 #include "dialog.h"
 #include "preview_session.h"
 #include "theme.h"
+#include "unicode_casefold.h"
 #include "views/donation_face.h"
 #include "views/server_status_view.h"
 #include "views/view_helpers.h"
@@ -11,6 +12,7 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <misc/cpp/imgui_stdlib.h>
 
 #ifdef WAVE_ENABLE_UI_DEMOS
 #include <implot.h>
@@ -31,11 +33,12 @@ using theme::pane_gap;
 
 constexpr std::array navigation{
     PanelNavigationItem{"Server Status", PanelPage::server},
+    PanelNavigationItem{"Users", PanelPage::users},
     PanelNavigationItem{"Console", PanelPage::console},
     PanelNavigationItem{"Settings", PanelPage::settings},
     PanelNavigationItem{"About", PanelPage::about},
 };
-constexpr auto footer_item_count = navigation.size() - 1;
+constexpr auto footer_item_count = navigation.size() - 2;
 
 constexpr float outer_gutter = pane_gap;
 constexpr float sidebar_width = 168;
@@ -369,13 +372,14 @@ void sync_configs(PanelState& state, PreviewSession& session)
             const auto id = key.get<std::uint64_t>();
             if (id > 0 && id <= std::numeric_limits<int>::max()) {
                 items.push_back({static_cast<int>(id), std::string(view::config_display_name(config)),
-                                 std::string(view::string_field(config, "storage_id", name))});
+                                 std::string(view::string_field(config, "storage_id", name)),
+                                 config_user_nodes(config)});
             }
         }
     }
     const auto& configs = config_registry(session);
     for (auto& [id, workspace] : state.workspaces) {
-        if (state.page == PanelPage::config && state.config_id == id) {
+        if ((state.page == PanelPage::config || state.page == PanelPage::users) && state.config_id == id) {
             continue;
         }
         const auto config = std::ranges::find_if(configs, [id](const view::Json& item) {
@@ -388,12 +392,15 @@ void sync_configs(PanelState& state, PreviewSession& session)
     if (!session.ready() || state.config_items == items) {
         return;
     }
-    if (state.page == PanelPage::config) {
+    if (state.page == PanelPage::config || state.page == PanelPage::users) {
         const auto previous = std::ranges::find(state.config_items, state.config_id, &PanelConfigItem::id);
         const auto selected = previous == state.config_items.end()
                                   ? items.end()
                                   : std::ranges::find(items, previous->storage_name, &PanelConfigItem::storage_name);
-        if (selected == items.end()) {
+        // A replaced configuration must never silently select a different roster.
+        if (state.page == PanelPage::users && (selected == items.end() || selected->id != state.config_id)) {
+            state.config_id = 0;
+        } else if (selected == items.end()) {
             state.page = PanelPage::server;
             state.config_id = 0;
         } else {
@@ -414,6 +421,36 @@ void sync_configs(PanelState& state, PreviewSession& session)
     }
 }
 
+void select_users(PanelState& state, int id, const std::string& node)
+{
+    state.config_id = id;
+    state.workspaces[id].selected = {node, ConfigWorkspaceTab::Kind::users};
+    state.users_filter.clear();
+}
+
+void open_users(PanelState& state)
+{
+    const auto* current = state.config_workspace();
+    if (current && current->selected.kind == ConfigWorkspaceTab::Kind::users) {
+        return;
+    }
+    state.config_id = 0;
+    state.users_filter.clear();
+    const PanelConfigItem* only = nullptr;
+    for (const auto& source : state.config_items) {
+        if (source.auth_nodes.empty()) {
+            continue;
+        }
+        if (only || source.auth_nodes.size() > 1) {
+            return;
+        }
+        only = &source;
+    }
+    if (only) {
+        select_users(state, only->id, only->auth_nodes.front());
+    }
+}
+
 void select_page(PanelState& state, int control)
 {
     if (control < 0) {
@@ -427,6 +464,9 @@ void select_page(PanelState& state, int control)
     const auto item =
         std::ranges::find(navigation, static_cast<PanelPage>(control), &PanelNavigationItem::page);
     if (item != navigation.end()) {
+        if (item->page == PanelPage::users) {
+            open_users(state);
+        }
         state.page = item->page;
     }
 }
@@ -582,7 +622,7 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
                                                         pane_gap - layout.donation_height);
     const float footer_y = height - nav_inset.y - (layout.narrow ? 1 : footer_item_count) * row_height;
     const float footer_divider_y = footer_y - 2;
-    const float status_divider_y = nav_inset.y + row_height;
+    const float status_divider_y = nav_inset.y + (layout.narrow ? 1 : 2) * row_height;
     constexpr float status_divider_thickness = 2 * theme::border_width;
     const float config_y = status_divider_y + nav_status_gap;
     const float config_height = std::min(state.config_items.size() * row_height, footer_divider_y - config_y);
@@ -611,7 +651,17 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
                             item_height, layout.narrow, highlight_above, highlight_below);
             draw.PopClipRect();
         };
-        pinned_link(navigation.front(), 0, nav_inset.y, width, 0, row_height - item_height);
+        const float header_width = layout.narrow ? std::floor(width / 2) : width;
+        pinned_link(navigation[0], 0, nav_inset.y, header_width, 0, row_height - item_height);
+        if (layout.narrow) {
+            pinned_link(navigation[1], header_width, nav_inset.y, width - header_width, 0,
+                        row_height - item_height);
+            draw.AddLineV(origin.x + header_width, origin.y + nav_inset.y, origin.y + status_divider_y,
+                          packed(Color::divider), theme::border_width);
+        } else {
+            pinned_link(navigation[1], 0, nav_inset.y + row_height, width, 0, row_height - item_height);
+            navigation_divider(width, nav_inset.y + row_height);
+        }
         navigation_divider(width, status_divider_y, status_divider_thickness);
 
         render_config_links(state, width, config_y, config_height, row_height, layout.narrow);
@@ -619,7 +669,7 @@ void render_navigation(PanelState& state, const PanelLayout& layout, float canva
             navigation_divider(width, footer_divider_y);
         }
         for (std::size_t row = 0; row < footer_item_count; ++row) {
-            const auto& item = navigation[row + 1];
+            const auto& item = navigation[row + 2];
             if (layout.narrow) {
                 const float left = std::floor(row * width / footer_item_count);
                 const float right = std::floor((row + 1) * width / footer_item_count);
@@ -820,6 +870,59 @@ void render_dialogs(PanelState& state, PreviewSession& session)
 #endif
 }
 
+void render_users_directory(PanelState& state)
+{
+    ImGui::SeparatorText("Users");
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 420.0f));
+    const bool submitted =
+        ImGui::InputTextWithHint("##find-roster", "Find configuration or node", &state.users_filter,
+                                 ImGuiInputTextFlags_EnterReturnsTrue);
+    const auto query = unicode_casefold(state.users_filter);
+    if (!ImGui::BeginTable("User directories", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+        return;
+    }
+    if (ImGui::GetScrollMaxY() > 0) {
+        const auto position = ImGui::GetWindowPos();
+        const auto size = ImGui::GetWindowSize();
+        state.users_directory_scroll_bounds = {position.x, position.y, size.x, size.y};
+    }
+    ImGui::TableSetupColumn("Configuration", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Node", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("##open", ImGuiTableColumnFlags_WidthFixed, view::button_width("Open"));
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableHeadersRow();
+    int matches = 0;
+    for (const auto& item : state.config_items) {
+        const bool include_all =
+            query.empty() || unicode_casefold(item.name).find(query) != std::string::npos;
+        for (const auto& node : item.auth_nodes) {
+            if (!include_all && unicode_casefold(node).find(query) == std::string::npos) {
+                continue;
+            }
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            view::wrapped(item.name);
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            view::wrapped(node);
+            ImGui::TableNextColumn();
+            ImGui::PushID(matches);
+            if (theme::button("Open") || (submitted && matches == 0)) {
+                select_users(state, item.id, node);
+            }
+            ImGui::PopID();
+            ++matches;
+        }
+    }
+    if (matches == 0) {
+        ImGui::TableNextColumn();
+        view::wrapped(query.empty() ? "No authentication nodes are available." : "No matching nodes.",
+                      Color::secondary_text);
+    }
+    ImGui::EndTable();
+}
+
 ConfigUsersState* render_view(PanelState& state, PreviewSession& session, bool narrow, bool stacked_status)
 {
     switch (state.page) {
@@ -862,13 +965,26 @@ ConfigUsersState* render_view(PanelState& state, PreviewSession& session, bool n
     case PanelPage::console:
         state.console = render_console();
         break;
+    case PanelPage::users:
     case PanelPage::config: {
+        if (state.page == PanelPage::users && state.config_id == 0) {
+            render_users_directory(state);
+            break;
+        }
         const auto& configs = config_registry(session);
         const auto config = std::ranges::find_if(
             configs, [&](const view::Json& item) { return view::field(item, "id") == state.config_id; });
         if (config != configs.end()) {
-            return render_config_workspace(state.workspaces[state.config_id], state.panel_controls, session,
-                                           *config, state.config_id, narrow);
+            auto& workspace = state.workspaces[state.config_id];
+            if (state.page == PanelPage::users) {
+                auto* users = render_users_workspace(workspace, session, *config, state.config_id, narrow);
+                if (!users) {
+                    state.config_id = 0;
+                }
+                return users;
+            }
+            return render_config_workspace(workspace, state.panel_controls, session, *config, state.config_id,
+                                           narrow);
         } else {
             view::wrapped("Config unavailable.", Color::warning);
             if (!session.ready() && session.status() != PreviewStatus::loading &&
@@ -911,7 +1027,9 @@ int PanelState::page_control() const
 ConfigWorkspaceState* PanelState::config_workspace()
 {
     const auto config = workspaces.find(config_id);
-    return page == PanelPage::config && config != workspaces.end() ? &config->second : nullptr;
+    return (page == PanelPage::config || page == PanelPage::users) && config != workspaces.end()
+               ? &config->second
+               : nullptr;
 }
 
 bool panel_tool_window_at(const PanelState& state, float x, float y)
@@ -954,6 +1072,7 @@ void render_panel(PanelState& state, PreviewSession& session, ImVec2 browser_vie
     state.console = {};
     state.mini_keyboard_open = false;
     state.config_nav_scroll_bounds = {};
+    state.users_directory_scroll_bounds = {};
     state.settings.scroll_bounds = {};
     state.settings.core.scroll_bounds = {};
     for (auto& chart : state.host_metrics) {
@@ -1072,6 +1191,15 @@ std::string describe_workspace_page(const PanelState& state, const PreviewSessio
         description += ' ' + describe_settings(state.settings, state.auth, session);
     } else if (state.page == PanelPage::about) {
         description += ' ' + describe_about(state.about, session);
+    } else if (state.page == PanelPage::users) {
+        const auto item = std::ranges::find(state.config_items, state.config_id, &PanelConfigItem::id);
+        const auto workspace = state.workspaces.find(state.config_id);
+        if (item == state.config_items.end() || workspace == state.workspaces.end()) {
+            description += " Find configuration or node.";
+        } else {
+            description +=
+                std::format(" {}. {}", item->name, describe_config_workspace(workspace->second, session));
+        }
     } else if (state.page == PanelPage::config) {
         const auto item = std::ranges::find(state.config_items, state.config_id, &PanelConfigItem::id);
         const auto workspace = state.workspaces.find(state.config_id);

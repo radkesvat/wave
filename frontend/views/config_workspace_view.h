@@ -34,8 +34,11 @@ struct ConfigWorkspaceState {
 };
 
 std::string_view config_workspace_name(const ConfigWorkspaceState& state, std::string_view saved_name);
+std::vector<std::string> config_user_nodes(const nlohmann::json& config);
 void sync_config_workspace(ConfigWorkspaceState& state, PreviewSession& session,
                            const nlohmann::json& config, bool visible);
+ConfigUsersState* render_users_workspace(ConfigWorkspaceState& state, PreviewSession& session,
+                                         const nlohmann::json& config, int config_id, bool narrow);
 ConfigUsersState* render_config_workspace(ConfigWorkspaceState& state, PanelControlsState& controls,
                                           PreviewSession& session, const nlohmann::json& config,
                                           int config_id, bool narrow);
