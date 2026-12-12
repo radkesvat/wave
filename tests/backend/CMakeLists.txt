@@ -16,12 +16,13 @@ set_tests_properties(backend.smoke backend.console backend.users-transport backe
     ENVIRONMENT "WAVE_BACKEND=$<TARGET_FILE:wave-backend>"
     LABELS backend
 )
-# The full smoke suite includes process and catalog fixtures that wait for scheduled checks.
-set_tests_properties(backend.smoke PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,90,60>")
-set_tests_properties(backend.console backend.users-transport backend.users-roster-saved backend.user-stats PROPERTIES TIMEOUT 45)
-# The draft suite waits for WaterWall startup and recovery checks.
-set_tests_properties(backend.config-drafts PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,60,45>")
-set_tests_properties(backend.backup PROPERTIES TIMEOUT 60)
+# These limits cover entire Node suites. Individual requests have their own deadlines.
+# Smoke includes multiple process restarts and scheduled catalog checks.
+set_tests_properties(backend.smoke PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,180,120>")
+set_tests_properties(backend.console backend.users-transport backend.user-stats PROPERTIES TIMEOUT 45)
+# Debug builds spend more time parsing large rosters, configs and backup fixtures.
+set_tests_properties(backend.users-roster-saved PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,75,45>")
+set_tests_properties(backend.config-drafts backend.backup PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,120,75>")
 # Startup-resume coverage includes several five-second healthy-launch observations.
 set_tests_properties(backend.core-reboot-resume PROPERTIES TIMEOUT 240)
 set_tests_properties(backend.host-metrics PROPERTIES TIMEOUT 45)
@@ -47,4 +48,5 @@ if(WAVE_ENABLE_AUTH)
         LABELS backend
         TIMEOUT 60
     )
+    set_tests_properties(backend.auth PROPERTIES TIMEOUT "$<IF:$<CONFIG:Debug>,120,60>")
 endif()

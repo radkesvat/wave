@@ -1214,6 +1214,14 @@ test('uses saved detail before editing and blocks a draft when its roster row is
         await preview.roster(subscription, [row], { sequence: '2' });
         await status(page, /Saved · 1 users/);
 
+        await click(page, 642, 137);
+        assert.deepEqual(await preview.rosterAction(2), { action: 'users_roster_refresh', subscription, resync: false });
+        await status(page, /Refreshing accounts/);
+        await click(page, rosterColumnX.enable, 226);
+        assert.equal(preview.actions.length, 1, 'Refresh leaves the saved rows read-only until revalidated.');
+        await preview.rosterFrame(subscription, { event: 'state', state: 'ready' });
+        await status(page, /Saved · 1 users/);
+
         await openOfflineEditor(page, 226, 0);
         const detail = await preview.action(1);
         assertRequest(detail.request, { action: 'get_config_user', ...scope, user_id: row.id, include_password: true });
@@ -1225,7 +1233,7 @@ test('uses saved detail before editing and blocks a draft when its roster row is
         await status(page, /This account was removed\. Its draft can no longer be saved/);
         await saveUser(page);
         assert.equal(preview.actions.length, 2);
-        assert.equal(preview.rosterActions.length, 2);
+        assert.equal(preview.rosterActions.length, 3);
     } finally {
         await page.close();
     }

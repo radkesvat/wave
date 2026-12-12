@@ -33,23 +33,10 @@ using namespace std::chrono_literals;
 
 constexpr std::string_view github_api = "https://api.github.com/repos/radkesvat/wave";
 constexpr std::string_view catalog_path = "/contents/backend/schematics?ref=main";
-constexpr std::string_view file_prefix = "waterwall-";
-constexpr std::string_view file_suffix = ".json";
 constexpr std::size_t max_listing_bytes = 2 * 1024 * 1024;
 constexpr auto request_timeout = 12s;
 constexpr auto refresh_timeout = 2min;
 constexpr std::string_view cancelled = "WaterWall schematic check cancelled.";
-
-std::string_view release_version(std::string_view name)
-{
-    if (name.size() <= file_prefix.size() + file_suffix.size() || !name.starts_with(file_prefix) ||
-        !name.ends_with(file_suffix)) {
-        return {};
-    }
-    name.remove_prefix(file_prefix.size());
-    name.remove_suffix(file_suffix.size());
-    return valid_waterwall_version(name) ? name : std::string_view{};
-}
 
 std::array<unsigned, 3> version_parts(std::string_view version)
 {
@@ -200,7 +187,7 @@ std::string fetch_waterwall_schematics(const fs::path& bin, std::string_view sel
             return "WaterWall schematic check timed out.";
         }
         const auto name = schematic_text(schematic_field(item, "name"));
-        const auto version = release_version(name);
+        const auto version = waterwall_version_from_filename(name);
         if (schematic_field(item, "type") != "file" || version.empty()) {
             continue;
         }

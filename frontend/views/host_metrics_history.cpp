@@ -540,12 +540,9 @@ std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& serve
         if (!time) {
             continue;
         }
-        if (timeline.points.empty()) {
-            timeline.from_ms = *time;
-            timeline.to_ms = *time;
-        } else {
-            timeline.from_ms = std::min(timeline.from_ms, *time);
-            timeline.to_ms = std::max(timeline.to_ms, *time);
+        // A host clock correction can move backwards. Keep the newest ordered run for plot searches.
+        if (!timeline.points.empty() && *time < timeline.points.back().start_ms) {
+            timeline.points.clear();
         }
         auto& point = timeline.points.emplace_back(
             HostMetricPoint{*time, *time, 1, row < breaks.size() && breaks[row] == true, true, {}});
@@ -560,8 +557,9 @@ std::optional<HostMetricsTimeline> live_host_metrics(const nlohmann::json& serve
         }
     }
     if (!timeline.points.empty()) {
+        timeline.to_ms = timeline.points.back().start_ms;
         const auto earliest = timeline.to_ms - host_metrics_live_window.count();
-        timeline.from_ms = std::max(timeline.from_ms, earliest);
+        timeline.from_ms = std::max(timeline.points.front().start_ms, earliest);
         std::erase_if(timeline.points,
                       [earliest](const HostMetricPoint& point) { return point.start_ms < earliest; });
         if (timeline.to_ms == timeline.from_ms) {

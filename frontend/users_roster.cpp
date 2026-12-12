@@ -161,7 +161,7 @@ void UsersRoster::reset_rates()
     }
 }
 
-void UsersRoster::reset_transfer(bool discard_rate_history)
+void UsersRoster::reset_transfer(bool invalidate_baseline)
 {
     if (!has_visible_baseline() && transfer) {
         ++generation;
@@ -169,7 +169,8 @@ void UsersRoster::reset_transfer(bool discard_rate_history)
     transfer.reset();
     state = State::loading;
     message.clear();
-    if (discard_rate_history) {
+    if (invalidate_baseline) {
+        fresh = false;
         reset_rates();
     }
 }
@@ -185,7 +186,6 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
         }
         if (status == "lost" || status == "error" || status == "stale") {
             reset_transfer();
-            fresh = false;
             if (status == "lost") {
                 const auto cause = view::string_field(frame, "cause");
                 loss_cause = cause == "permission"          ? LossCause::permission
@@ -207,6 +207,7 @@ bool UsersRoster::receive(const Json& frame, std::size_t bytes, double now)
                 state = State::ready;
             }
         } else if (status == "loading") {
+            fresh = false;
             state = State::loading;
         } else {
             return false;

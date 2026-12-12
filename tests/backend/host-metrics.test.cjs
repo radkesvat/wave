@@ -342,8 +342,8 @@ test('protects dated UTC history and aggregates a month without inventing sample
         upload_rate: minuteSeries(0, 4, 6, 3),
         download_rate: minuteSeries(1, 3, 4, 2),
     };
-    await writeFile(join(archive, firstFile.replace('.ndjson', '.minutes.ndjson')), JSON.stringify(index) + '\n',
-        { mode: 0o600 });
+    const indexPath = join(archive, firstFile.replace('.ndjson', '.minutes.ndjson'));
+    await writeFile(indexPath, JSON.stringify(index) + '\n', { mode: 0o600 });
     const panel = await open('/test/nested-panel');
     await panel.start();
     const query = { from_ms: from, to_ms: to, buckets: 30 };
@@ -385,6 +385,11 @@ test('protects dated UTC history and aggregates a month without inventing sample
     assert.equal(month.points[1].count, 1);
     assert.deepEqual(month.points[1].cpu_percent, aggregate(80, 80, 80, 1));
     assert.equal(month.points[1].break_before, true);
+
+    // An incomplete index must fall back to the raw rows, preserving recorded CPU readings.
+    delete index.cpu_percent;
+    await writeFile(indexPath, JSON.stringify(index) + '\n');
+    assert.deepEqual(await panel.history(from, to, 30), month);
 
     const acrossMidnight = await panel.history(endOfMonth, to + sampleInterval, 4);
     assert.deepEqual(acrossMidnight.points.map(point => point.start_ms), [endOfMonth, to]);

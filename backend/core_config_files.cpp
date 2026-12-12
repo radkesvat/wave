@@ -204,6 +204,15 @@ std::string core_runtime_config(const CoreConfigDocument& document)
     return strip_managed_user_settings(runtime) ? runtime.dump() : document.contents;
 }
 
+std::string serialize_core_config(const nlohmann::json& config)
+{
+    auto contents = format_core_config_json(config);
+    if (contents.size() < max_core_config_bytes) {
+        contents += '\n';
+    }
+    return contents;
+}
+
 std::string CoreConfigFiles::revision_of(std::string_view contents)
 {
     unsigned char digest[SHA256_DIGEST_LENGTH];
@@ -374,7 +383,7 @@ bool CoreConfigFiles::create(std::string_view name, const nlohmann::json& config
 {
     const auto directory = root_ / name;
     const auto path = directory / config_file;
-    const auto contents = config.dump(2) + '\n';
+    const auto contents = serialize_core_config(config);
     if (contents.size() > max_core_config_bytes || !prepare_root(root_)) {
         return false;
     }
@@ -410,15 +419,7 @@ bool CoreConfigFiles::remove(std::string_view name) const
     if (!trusted_path(directory, S_IFDIR)) {
         return errno == ENOENT;
     }
-    if (!remove_draft(name)) {
-        return false;
-    }
-    const auto path = directory / config_file;
-    if (trusted_path(path, S_IFREG)) {
-        if (::unlink(path.c_str()) != 0 && errno != ENOENT) {
-            return false;
-        }
-    } else if (errno != ENOENT) {
+    if (!remove_file(directory, directory / draft_file) || !remove_file(directory, directory / config_file)) {
         return false;
     }
     // Preserve auxiliary files an operator put next to the config.

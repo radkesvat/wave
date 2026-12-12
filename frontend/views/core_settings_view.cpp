@@ -408,7 +408,8 @@ void render_core_settings(CoreSettingsDraft& draft, PreviewSession& session)
         return;
     }
     ImGui::BeginDisabled(draft.request.has_value());
-    const auto& message = draft.errors.empty() ? draft.validation : draft.errors.begin()->second;
+    // Editing a field or reverting below can erase its error before the footer is drawn.
+    const auto message = draft.errors.empty() ? draft.validation : draft.errors.begin()->second;
     const float width = ImGui::GetContentRegionAvail().x;
     const auto spacing = ImGui::GetStyle().ItemSpacing;
     const float controls_width =

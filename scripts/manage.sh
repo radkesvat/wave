@@ -186,7 +186,7 @@ edit_settings() (
 
     # The backend checks the database beside its executable.
     if ! private_update_file "$draft" 600 || ! cp -- "$backend" "$work/wave-backend" ||
-        ! "$work/wave-backend" --local-settings >/dev/null; then
+        ! "$work/wave-backend" --check-settings --site-dir "$site_dir" >/dev/null; then
         fail 'Wave could not save the edited settings.'
         return 1
     fi

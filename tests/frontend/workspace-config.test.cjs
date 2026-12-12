@@ -306,6 +306,23 @@ test('persists draft edits, reviews and confirms the shared restart, and offers 
             assertRequest(reload.request, { action: 'get_core_config', id: row.id });
             reload.reply({ result: edited });
             await status(first, /Draft version.*Draft saved/);
+
+            // A second finger cancels the gesture, but the node already moved and must autosave.
+            const { left, top: graphTop } = await graphCanvasBounds(first);
+            const touch = { pointerType: 'touch', pointerId: 1, isPrimary: true,
+                clientX: left + 150, clientY: graphTop + 140 };
+            const canvas = first.locator('#canvas');
+            await canvas.dispatchEvent('pointerdown', touch);
+            await canvas.dispatchEvent('pointermove', { ...touch, clientX: touch.clientX + 30 });
+            await status(first, /Unsaved draft changes/);
+            assert.equal(preview.actions.length, 5, 'The drag is still in progress.');
+            await canvas.dispatchEvent('pointerdown', { ...touch, pointerId: 2, isPrimary: false });
+            await canvas.dispatchEvent('pointerup', touch);
+            const autosave = await preview.action(5);
+            assert.equal(autosave.request.action, 'save_core_config_draft');
+            assert.deepEqual(autosave.request.config.nodes[0]['panel-settings'], { x: 140, y: 120 });
+            autosave.reply({ result: descriptor(saved(autosave.request.config, 'moved-draft')) });
+            await status(first, /Draft version.*Draft saved/);
         } finally {
             await first.close();
         }
@@ -1352,7 +1369,14 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
             settings: { 'file-save-rate-ms': 15000 }, 'panel-settings': { x: 240, y: 180 },
         };
         const savedInlet = { ...inlet, next: authNode.name, settings: { ...inlet.settings, port: 2047 } };
-        const pastedAuth = { ...authNode, settings: { ...authNode.settings, 'db-path': '../other/users.json' } };
+        const pastedAuth = {
+            ...authNode, settings: { ...authNode.settings, 'db-path': '../other/users.json' },
+            'panel-settings': {
+                ...authNode['panel-settings'],
+                'user-stats': { enabled: false, 'base-path': '/imported' },
+                'user-share': { syntax: 'fixture://{id}', variables: [] },
+            },
+        };
         const branchNodes = target => [
             { name: target, type: 'HalfDuplexServer', next: 'accounts', 'panel-settings': { x: 700, y: 50 } },
             { name: 'downlink', type: 'BlackHole', 'panel-settings': { x: 700, y: 145 } },
@@ -1495,12 +1519,12 @@ test('edits a WaterWall node graph and reopens the saved JSON', async () => {
     }
 });
 
-test('keeps unchanged JSON with User Stats settings clean in the graph and draft', async () => {
+test('keeps unchanged and reverted JSON clean with managed settings and missing node coordinates', async () => {
     const name = 'JSON metadata fixture';
     const node = {
         name: 'accounts', type: 'AuthenticationServer',
         settings: { 'db-path': `configs/${name}/auth-0123456789abcdef0123456789abcdef.json` },
-        'panel-settings': { x: 60, y: 50 },
+        'panel-settings': { x: 60 }, // Older files can omit one or both automatic coordinates.
     };
     const config = { name, nodes: [{ ...node, 'panel-settings': { ...node['panel-settings'], 'user-stats': {
         'base-path': '/statistics/fixture', 'node-id': '6b3f62bea9ec47fb96aa14b323ffde49',
@@ -1555,7 +1579,7 @@ test('keeps unchanged JSON with User Stats settings clean in the graph and draft
 test('edits config values in the JSON tree without rounding large integers', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop, permissions: ['clipboard-read', 'clipboard-write'] });
     const data = fixture('stopped');
-    const config = { name: 'JSON editor fixture', nodes: [{ name: 'before', type: 'BlackHole' }] };
+    const config = { name: 'JSON editor fixture', nodes: [{ name: 'before', type: 'BlackHole', settings: { bytes: -1 } }] };
     data.server.core.configs = [{ id: 7, name: config.name, enabled: false, active: false }];
     const preview = await mockPreview(page, data);
     const editor = page.locator('#wave-json-editor');
@@ -1568,10 +1592,10 @@ test('edits config values in the JSON tree without rounding large integers', asy
         await status(page, /Nodes tab\. Nodes\. 1 node\./);
 
         await openConfigJsonEditor(page);
-        await page.evaluate(() => navigator.clipboard.writeText(
-            '[{"name":"before","type":"BlackHole","settings":{"bytes":18446744073709551615}}]'));
-        await selectConfigJsonText(page);
-        await page.keyboard.press('Control+v');
+        await pasteConfigJson(page, '[{"name":"before","type":"BlackHole","settings":{"bytes":18446744073709551615}}]');
+        await editor.waitFor({ state: 'hidden', timeout });
+        await status(page, /1 node\..*Unsaved changes\./);
+        await openConfigJsonEditor(page);
         await editor.locator('.cm-content').getByText('18446744073709551615', { exact: true }).waitFor({ timeout });
         await editor.getByRole('button', { name: 'tree', exact: true }).click({ timeout });
         await editor.locator('.jse-value').getByText('before', { exact: true }).dblclick({ timeout });
@@ -2082,7 +2106,8 @@ test('groups aliases in nested choices and text and port shortcuts', async () =>
                     choice_aliases: { passive: ['drop'], active: ['close'] }, case_insensitive: true, default: 'DROP' },
                 { key: 'address', kind: 'text', label: 'Address', choices: ['original', 'original-alias', 'other'],
                     choice_aliases: { original: ['original-alias'] } },
-                { key: 'port', kind: 'port', label: 'Port', choices: ['random', 'RANDOM'],
+                { key: 'port', kind: 'port', label: 'Port', choices: ['random', 'RANDOM', 'old-port'],
+                    legacy_choices: ['old-port'],
                     choice_aliases: { random: ['RANDOM'] }, default: 'RANDOM', minimum: 0, maximum: 65535 },
                 { key: 'count', kind: 'integer', label: 'Count' },
             ],
@@ -2095,7 +2120,8 @@ test('groups aliases in nested choices and text and port shortcuts', async () =>
         await click(page, 820, (group[0] + group[1]) / 2);
         const inputs = () => verticalRuns(page, 820, top + 125, bottom - 50, [13, 11, 14], 18);
         const shortcuts = async (input, following, count) => {
-            const [left, right] = (await horizontalRuns(page, input[0] + 5, 400, 1100, [13, 11, 14], 100))
+            // Sample above the typed text so quotes don't split the input's background.
+            const [left, right] = (await horizontalRuns(page, input[0] + 2, 400, 1100, [13, 11, 14], 100))
                 .find(([start, end]) => start <= 820 && end > 820);
             const [row] = await verticalRuns(page, left + 6, input[1], following[0], [69, 64, 79], 5);
             assert.ok(row, 'Expected canonical shortcut buttons below the input.');
@@ -2123,6 +2149,8 @@ test('groups aliases in nested choices and text and port shortcuts', async () =>
         [mode, address, port, count] = await inputs();
         await replaceText(page, 820, (port[0] + port[1]) / 2, 'invalid-port');
         await status(page, /Invalid setting profile\/port\./);
+        await replaceText(page, 820, (port[0] + port[1]) / 2, '"old-port"');
+        await status(page, /Invalid setting profile\/port\. Edit this compatibility value in Settings JSON\./);
         const [repairPort] = await shortcuts(port, count, 1);
         await click(page, repairPort.x, repairPort.y);
         await status(page, /Editing type BlackHole\. Fields view\.(?!.*Invalid setting)/);

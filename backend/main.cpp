@@ -1,11 +1,13 @@
 #include "auth.h"
 #include "auth_store.h"
 #include "console.h"
+#include "core_config_files.h"
 #include "host_metrics_recorder.h"
 #include "local_cli.h"
 #include "panel_listeners.h"
 #include "panel_settings.h"
 #include "preview.h"
+#include "waterwall_schematic.h"
 #include "waterwall_schematic_file.h"
 #include "workspace_backup.h"
 
@@ -39,6 +41,7 @@ void request_termination(int) noexcept
 struct Options {
     std::filesystem::path site_dir = "build/web-release/site";
     bool check_tls = false;
+    bool check_settings = false;
     std::filesystem::path check_schematic;
     std::filesystem::path ready_file;
     std::filesystem::path metrics_root;
@@ -50,6 +53,10 @@ bool parse_options(int argc, char* argv[], Options& options)
         const std::string_view option = argv[i];
         if (option == "--check-tls") {
             options.check_tls = true;
+            continue;
+        }
+        if (option == "--check-settings") {
+            options.check_settings = true;
             continue;
         }
         if (option != "--site-dir" && option != "--check-schematic" && option != "--ready-file" &&
@@ -82,7 +89,11 @@ bool parse_options(int argc, char* argv[], Options& options)
         std::cerr << "Choose either --check-tls or --check-schematic.\n";
         return false;
     }
-    if (!options.ready_file.empty() && (options.check_tls || !options.check_schematic.empty())) {
+    if (options.check_settings && (options.check_tls || !options.check_schematic.empty())) {
+        std::cerr << "Use --check-settings separately from other checks.\n";
+        return false;
+    }
+    if (!options.ready_file.empty() && (options.check_tls || options.check_settings || !options.check_schematic.empty())) {
         std::cerr << "--ready-file requires starting the Wave listener.\n";
         return false;
     }
@@ -151,6 +162,24 @@ void configure_workspace_routes(httplib::Server& server, const std::shared_ptr<w
     preview.configure(server, listen_host);
 }
 
+struct WorkspaceShutdown {
+    const wave::PreviewRoutes& preview;
+    wave::PanelDatabase& database;
+    const std::filesystem::path& ready_file;
+
+    ~WorkspaceShutdown()
+    {
+        if (!ready_file.empty()) {
+            // In-flight requests must not republish readiness during a self-restart,
+            // which keeps the service's main PID.
+            database.observe_listener({});
+            std::error_code ignored;
+            std::filesystem::remove(ready_file, ignored);
+        }
+        preview.request_shutdown();
+    }
+};
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -161,12 +190,11 @@ int main(int argc, char* argv[])
     Options options;
     if (!parse_options(argc, argv, options)) {
         std::cerr << "Usage: wave-backend [--site-dir PATH] [--metrics-root PATH] "
-                     "[--check-tls | --check-schematic PATH]\n"
+                     "[--check-settings | --check-tls | --check-schematic PATH]\n"
                      "       wave-backend --version\n";
         return EXIT_FAILURE;
     }
 
-    bool secure = false;
     wave::PanelSettings settings{};
     std::shared_ptr<wave::PanelDatabase> database;
     std::shared_ptr<wave::AuthStore> store;
@@ -177,25 +205,40 @@ int main(int argc, char* argv[])
             std::cout << "WaterWall schematic is valid.\n";
             return EXIT_SUCCESS;
         }
-        database =
-            std::make_shared<wave::PanelDatabase>(argv[0], options.site_dir, options.check_tls);
+        const bool check_only = options.check_tls || options.check_settings;
+        database = std::make_shared<wave::PanelDatabase>(argv[0], options.site_dir, check_only);
         if (!options.ready_file.empty()) {
             wave::validate_ready_file(options.ready_file, database->directory());
         }
-        if (!options.check_tls) {
+        if (!check_only) {
             wave::recover_workspace_restore(*database);
         }
         settings = database->settings();
-        secure = settings.tls.has_value();
-        if (!options.check_tls && !validate_site(options.site_dir, secure)) {
+        if (!check_only && !validate_site(options.site_dir, settings.tls.has_value())) {
             return EXIT_FAILURE;
         }
-        if (options.check_tls && !secure) {
+        if (options.check_tls && !settings.tls) {
             throw std::runtime_error("TLS is disabled in wave-db.json.");
         }
         server = database->make_listener(settings);
         if (options.check_tls) {
             std::cout << "TLS configuration is valid.\n";
+            return EXIT_SUCCESS;
+        }
+        if (options.check_settings) {
+            const wave::AuthStore auth(database);
+            // The editor stages the database without copying the release cache or configs.
+            const auto& saved = database->initial_contents();
+            if (const auto version = saved.find("waterwall_version"); version != saved.end() &&
+                !wave::valid_waterwall_version(wave::schematic_text(*version))) {
+                throw std::runtime_error("Invalid waterwall_version in wave-db.json.");
+            }
+            if (const auto configs = saved.find("core_configs"); configs != saved.end()) {
+                if (const auto error = wave::core_config_registry_error(*configs); !error.empty()) {
+                    throw std::runtime_error("core_configs in wave-db.json " + std::string(error));
+                }
+            }
+            std::cout << "Wave settings are valid.\n";
             return EXIT_SUCCESS;
         }
         wave::select_waterwall_schematic(*database);
@@ -248,6 +291,8 @@ int main(int argc, char* argv[])
             [&](wave::PanelListenerRestart restart) {
                 listeners.request_restart(std::move(restart));
             }, !options.ready_file.empty(), metrics_paths, listeners.user_stats());
+        // Stop the sampler before its listener callbacks expire, even on a listener failure.
+        const WorkspaceShutdown shutdown{preview, *database, options.ready_file};
         publish_active_listener({});
         listeners.start();
         while (!termination_requested.load(std::memory_order_relaxed)) {
@@ -262,14 +307,6 @@ int main(int argc, char* argv[])
                 listeners.activate_restart(std::move(*restart), publish_active_listener);
             }
         }
-        // The managed readiness record must not advertise this listener during
-        // a self-restart (which retains the service's main PID).
-        if (!options.ready_file.empty()) {
-            std::error_code ignored;
-            std::filesystem::remove(options.ready_file, ignored);
-        }
-        preview.request_shutdown();
-        listeners.stop();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

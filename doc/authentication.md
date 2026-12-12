@@ -309,9 +309,10 @@ while a fresh subscription for the same scope loads. The retained rows are
 read-only and are cleared if the connection, binding or list access is lost.
 `users_roster_refresh` takes the same string and requests a reread or retry.
 Set `resync: true` to restart delivery from the latest cached baseline.
-Before sending the first baseline to a saved subscription, Wave validates
-the file in a read scheduled for that entry. Concurrent entries can share that
-read. The gate also applies to resync. If Wave cannot read the saved config
+Before sending the first baseline or completing a manual refresh of a saved
+roster, Wave validates the file in a read started after that request.
+Concurrent requests can share that read. Resync also waits for pending
+validation. If Wave cannot read the saved config
 or verify its node structure, it keeps the last verified tabs and generations
 in `users_access` with a `binding_error` message. Saved actions and roster
 delivery pause until the binding is verified.

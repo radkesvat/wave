@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { readFile, unlink, writeFile } = require('node:fs/promises');
-const { dirname, join } = require('node:path');
+const { basename, dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isDeepStrictEqual } = require('node:util');
@@ -242,6 +242,9 @@ test('refuses missing or externally changed launch files and does not retry on t
     await wave.setResume(true);
     const first = await wave.startCore();
     const file = wave.file(name);
+    const [record] = (await wave.launchRecord()).configs;
+    assert.equal(record.name, basename(dirname(file)));
+    assert.equal(record.display_name, name);
     const saved = await readFile(file);
     const failed = await wave.bootOutcome(await wave.restartWave({
         coldBoot: true, beforeStart: () => unlink(file),

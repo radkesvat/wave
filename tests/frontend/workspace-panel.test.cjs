@@ -471,7 +471,7 @@ test('shows only the last 30 seconds of live host metrics', async () => {
         cpu_percent: samples.at(-1),
         cpu_history: samples,
     });
-    await mockPreview(page, data);
+    const preview = await mockPreview(page, data);
     try {
         await page.goto(workspace.url);
         await status(page, /CPU\. Metrics range: Live\./);
@@ -480,6 +480,19 @@ test('shows only the last 30 seconds of live host metrics', async () => {
         await status(page, /CPU 12%\./);
         await page.mouse.move(right - 2, y);
         await status(page, /CPU 32%\./);
+
+        // A backwards host clock adjustment must not hide the newest samples behind the old time axis.
+        Object.assign(data.server, {
+            metrics_last_sample_ms: latest - 60_000,
+            history_times_ms: [latest, latest - 60_500, latest - 60_000],
+            history_breaks: [true, true, false],
+            cpu_percent: 74,
+            cpu_history: [32, 63, 74],
+        });
+        await preview.broadcast();
+        await status(page, /CPU 74%\./);
+        await page.mouse.move(left + 1, y);
+        await status(page, /CPU 63%\./);
     } finally {
         await page.close();
     }

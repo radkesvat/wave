@@ -45,18 +45,6 @@ std::string schematic_filename(std::string_view version)
     return "waterwall-" + std::string(version) + ".json";
 }
 
-std::string_view version_in_schematic_filename(std::string_view name)
-{
-    constexpr std::string_view prefix = "waterwall-";
-    constexpr std::string_view suffix = ".json";
-    if (!name.starts_with(prefix) || !name.ends_with(suffix)) {
-        return {};
-    }
-    name.remove_prefix(prefix.size());
-    name.remove_suffix(suffix.size());
-    return valid_waterwall_version(name) ? name : std::string_view{};
-}
-
 bool missing(const fs::path& path)
 {
     struct stat info{};
@@ -105,7 +93,7 @@ void migrate_legacy_schematics(const fs::path& legacy, const fs::path& bin_direc
     for (fs::directory_iterator entry(legacy, error); !error && entry != end; entry.increment(error)) {
         const auto& source = entry->path();
         const auto name = source.filename().string();
-        const auto version = version_in_schematic_filename(name);
+        const auto version = waterwall_version_from_filename(name);
         std::error_code file_error;
         if (!version.empty() && trusted_path(source, S_IFREG) &&
             fs::file_size(source, file_error) <= max_waterwall_schematic_bytes && !file_error) {
@@ -332,6 +320,18 @@ void validate_runtime(Json& schematic)
 }
 
 } // namespace
+
+std::string_view waterwall_version_from_filename(std::string_view name)
+{
+    constexpr std::string_view prefix = "waterwall-";
+    constexpr std::string_view suffix = ".json";
+    if (!name.starts_with(prefix) || !name.ends_with(suffix)) {
+        return {};
+    }
+    name.remove_prefix(prefix.size());
+    name.remove_suffix(suffix.size());
+    return valid_waterwall_version(name) ? name : std::string_view{};
+}
 
 std::shared_ptr<const WaterWallSchematic> prepare_waterwall_schematic_file(const fs::path& path)
 {

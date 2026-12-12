@@ -675,7 +675,9 @@ and ordered configuration files from the last launch, including a draft that was
 applied successfully. Wave remembers a launch after the process stays up for
 five seconds. Pending drafts and edits saved for a future launch do not take
 effect. If a launch file is missing or has changed, Wave leaves WaterWall stopped
-and reports the reason under **WaterWall startup**. After the five-second check,
+and reports the reason under **WaterWall startup**. Wave remembers each
+configuration's display name with the launch so it can identify a missing file.
+After the five-second check,
 the card reports a successful resume and, for a host reboot, the boot time in UTC.
 Remaining stopped at Wave startup is logged but not shown as a hint in Settings.
 A successful manual start or restart clears the previous automatic startup result
@@ -911,7 +913,8 @@ values and removes the variable definitions and comments. All other top-level
 fields, including commits metadata, are preserved. The graph
 updates after the save succeeds. Paste and expansion are limited to 1 MiB each.
 
-Wave edits JSON config files up to 256 KiB. If another browser or a local
+Wave edits JSON config files up to 256 KiB. If indentation would push a
+config over that limit, Wave uses compact JSON. If another browser or a local
 editor changes the file first, reload it before saving again. When you confirm
 a reload with unsaved changes, the dialog stays open with a spinner until
 Wave receives the saved config or the request fails. The editor
@@ -970,6 +973,8 @@ and value, then select **Save QR syntax**. The built-in variables are `{password
 `{name}`, and `{id}`. Names are case-sensitive and can contain internal spaces.
 Values and literal text are copied as entered. Use `\{`, `\}`, `\:`, and
 `\\` for literal braces, a colon, or a backslash. An empty syntax disables sharing.
+Wave omits QR templates and per-user stats options from the configuration
+JSON editor and WaterWall launch files. It ignores both settings in pasted JSON.
 
 Open **Options → Share** on an account row to scan the QR code, download it as a
 PNG, or copy the picture to the clipboard. Select the generated link in the
@@ -1108,9 +1113,14 @@ write can move to another listener only when its complete request could not
 have reached WaterWall. Once Wave sends the complete write, it waits for its
 acknowledgement for the rest of the two-second request deadline.
 
-Wave reads private databases up to 16 MiB. Deleting a node or removing a
-config preserves these database files. To manage an existing database, put it
-in the config folder and set the node's `db-path` to that file. Each server
+Wave reads private databases up to 16 MiB. The Users tab prevents a create,
+edit, or traffic reset from taking saved account details over the editor's
+16 KiB limit. The limit excludes the password. Larger imported accounts
+remain visible in the roster and can be reset or deleted by ID.
+
+Deleting a node or removing a config preserves these database files.
+To manage an existing database, put it in the config folder and set the
+node's `db-path` to that file. Each server
 needs `auth-clients` settings to run. [WaterWall 1.6.0 AuthenticationServer](https://github.com/radkesvat/WaterWall/blob/v1.6.0/tunnels/AuthenticationServer/description.md)
 If a saved node is reassigned to a different database, reopen the account in
 its tab before editing or showing its password.

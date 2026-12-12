@@ -372,3 +372,19 @@ test('stats use the bound port and an admin can pin it without restarting the au
     assert.equal(await copy(reopened.socket, target), bearer);
     await expectUpload(bearer, 41);
 });
+
+test('a failed admin listener clears managed readiness before Wave exits', {
+    skip: !process.env.WAVE_TEST_LISTENER_FAULTS,
+}, async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false, managed: true });
+    await fixture.start({ LD_PRELOAD: process.env.WAVE_TEST_LISTENER_FAULTS,
+        WAVE_TEST_LISTENER_FAULT_PORT: new URL(fixture.origin).port });
+    assert.equal(await readFile(fixture.ready, 'utf8'), `${fixture.pid}\n${fixture.origin}${fixture.basePath}/\n`);
+
+    await writeFile(join(fixture.cwd, 'fail-listener-accept'), '');
+    await assert.rejects(get(fixture, fixture.basePath));
+    // Signal 0 waits for Wave's own exit without requesting a graceful shutdown.
+    assert.deepEqual(await fixture.stop(0), [1, null], fixture.stderr);
+    assert.match(fixture.stderr, /Could not serve requests on the active panel listener/);
+    await assert.rejects(readFile(fixture.ready), { code: 'ENOENT' });
+});

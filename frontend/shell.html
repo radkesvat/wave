@@ -865,8 +865,7 @@
           }
           event.preventDefault();
           if (!event.isPrimary) {
-            if (touch?.pattern) Module['_wave_pattern_touch_end'](0, 0, true);
-            touch = null;
+            cancelTouch();
             return;
           }
           const bounds = canvas.getBoundingClientRect();
@@ -905,7 +904,7 @@
           touch.lastY = event.clientY;
         });
         function cancelTouch(event) {
-          if (touch?.id !== event.pointerId) return;
+          if (!touch || (event && touch.id !== event.pointerId)) return;
           if (touch.pattern) Module['_wave_pattern_touch_end'](0, 0, true);
           if (touch.topology) Module['_wave_end_topology_touch']();
           touch = null;

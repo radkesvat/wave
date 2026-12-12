@@ -716,12 +716,14 @@ const char* title(State::Dialog dialog)
 Json editable_config(Json config)
 {
     strip_managed_user_settings(config);
+    // Use the same automatic coordinates for the editor and both sides of dirty checks.
+    record_node_positions(config["nodes"]);
     return config;
 }
 
 void begin_node_settings(State& state, const Json& settings = nullptr, bool custom_json = false)
 {
-    state.settings_text = settings.is_null() ? "{}" : settings.dump(2);
+    state.settings_text = settings.is_null() ? "{}" : format_core_config_json(settings);
     state.custom_json = custom_json;
     state.settings_json_view = custom_json || waterwall_node_is_legacy(state.node_type) ||
                                !waterwall_node(state.node_type).is_object() ||
@@ -761,12 +763,11 @@ void open_dialog(State& state, State::Dialog dialog)
         begin_node_settings(state, field(node, "settings"),
                             bool_field(field(node, "panel-settings"), "custom-json"));
     } else if (dialog == State::Dialog::json) {
-        state.json_text = editable_config(showing_base(state) ? state.base : state.saved).dump(2);
+        auto config = showing_base(state) ? state.base : state.saved;
+        strip_managed_user_settings(config);
+        state.json_text = format_core_config_json(config);
     } else if (dialog == State::Dialog::edit_json) {
-        auto config = editable_config(state.draft);
-        // Include positions in the editable JSON without marking a viewed graph dirty.
-        record_node_positions(config["nodes"]);
-        state.json_text = config.dump(2);
+        state.json_text = format_core_config_json(editable_config(state.draft));
         state.import_config = {};
     } else if (dialog == State::Dialog::confirm_import) {
         state.reply.reset();
@@ -928,8 +929,8 @@ bool apply_node(State& state, bool adding)
             rename_links(entry, previous_name, name);
         }
     }
-    const auto serialized = draft.dump(2);
-    if (serialized.size() + 1 > max_core_config_bytes) {
+    const auto serialized = draft.dump();
+    if (serialized.size() > max_core_config_bytes) {
         state.error = "Wave can save configs up to 256 KiB.";
         return false;
     }
@@ -996,11 +997,10 @@ bool apply_config_json(State& state)
             !local_database_paths.contains(string_field(*settings, key))) {
             settings->erase(std::string(key));
         }
-        remove_user_stats_settings(node);
+        strip_node_user_settings(node);
     }
 
     auto previous = editable_config(state.draft);
-    record_node_positions(previous["nodes"]);
     record_node_positions(imported);
     const bool nodes_changed = imported != array_field(previous, "nodes");
     // A complete config.json is an edit of the complete document. A bare nodes
@@ -1017,10 +1017,12 @@ bool apply_config_json(State& state)
             draft.erase(std::string(key));
         }
     }
-    if (!needs_confirmation && draft == previous) {
+    // Compare serialized values so changes between signed and large unsigned integers survive.
+    const auto serialized = draft.dump();
+    if (!needs_confirmation && serialized == previous.dump()) {
         return true;
     }
-    if (draft.dump(2).size() + 1 > max_core_config_bytes) {
+    if (serialized.size() > max_core_config_bytes) {
         state.error = "Wave can save configs up to 256 KiB.";
         return false;
     }
@@ -1033,7 +1035,7 @@ bool apply_config_json(State& state)
         reset_graph_view(state);
     }
     change(state);
-    state.dirty = state.draft != editable_config(state.saved);
+    state.dirty = serialized != editable_config(state.saved).dump();
     return true;
 }
 
@@ -1406,7 +1408,11 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
     if (invalid != state.invalid_setting_inputs.end()) {
         input = invalid->second.text;
     } else if (!value.is_null()) {
-        input = !multiline && value.is_string() ? value.get<std::string>() : value.dump(multiline ? 2 : -1);
+        if (multiline) {
+            input = format_core_config_json(value);
+        } else {
+            input = value.is_string() ? value.get<std::string>() : value.dump();
+        }
     }
     const auto hint = plain_text               ? (value == "" ? "Empty value" : "Enter text")
                       : setting.kind == number ? "Enter a number"
@@ -1429,14 +1435,12 @@ bool edit_setting_input(State& state, Json& settings, const spec::Field& setting
         state.invalid_setting_inputs.erase(path);
         if (input.empty()) {
             changed = settings.erase(key) != 0;
-        } else if (legacy_setting_choice(setting, Json(input))) {
-            state.invalid_setting_inputs[path] = {std::move(input), "Edit this compatibility value in Settings JSON."};
-        } else if (plain_text) {
-            settings[key] = input;
-            changed = true;
         } else {
             std::string error;
-            auto updated = parse_setting_input(setting, input, error);
+            auto updated = plain_text ? Json(input) : parse_setting_input(setting, input, error);
+            if (legacy_setting_choice(setting, updated)) {
+                error = "Edit this compatibility value in Settings JSON.";
+            }
             if (error.empty()) {
                 settings[key] = std::move(updated);
                 changed = true;
@@ -2055,7 +2059,7 @@ void node_settings_controls(State& state, bool adding, Json& settings, const std
                 const bool changed = edit_setting_fields(state, settings, adding, fields);
                 ImGui::EndDisabled();
                 if (changed && !state.custom_json && settings_error.empty()) {
-                    state.settings_text = settings.dump(2);
+                    state.settings_text = format_core_config_json(settings);
                     state.error.clear();
                 }
             }

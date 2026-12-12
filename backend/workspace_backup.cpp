@@ -207,6 +207,12 @@ void validate_manifest(const PanelDatabase& database, const Json& manifest)
     }
 }
 
+std::string_view config_label(const Json& config, std::string_view storage_id)
+{
+    const auto name = schematic_text(schematic_field(config, "name"));
+    return valid_core_node_name(name) ? name : storage_id;
+}
+
 void validate_stats_paths(const Json& config, std::string_view name, int panel_port, std::string_view panel_base,
                           UserStatsRouteMap& seen)
 {
@@ -250,7 +256,7 @@ ConfigDatabases config_databases(Json& config, std::string_view name, const fs::
             }
         }
         if (filename.empty() || !seen.insert(filename).second) {
-            throw std::runtime_error("Config " + std::string(name) +
+            throw std::runtime_error("Config " + std::string(config_label(config, name)) +
                                      " needs a unique AuthenticationServer database inside its config directory.");
         }
         databases.paths.push_back(CoreConfigUsers::relative_path(name, filename).generic_string());
@@ -533,12 +539,13 @@ void check_core_settings_dependencies(std::vector<std::string>& missing, const f
 }
 
 void check_config_dependencies(std::vector<std::string>& missing, const fs::path& directory, const Json& config,
-                               std::string_view name, const BackupEntries& entries)
+                               std::string_view storage_id, const BackupEntries& entries)
 {
     const auto& nodes = schematic_field(config, "nodes");
     if (!nodes.is_array()) {
         return;
     }
+    const auto name = config_label(config, storage_id);
     for (const auto& node : nodes) {
         const auto& settings = schematic_field(node, "settings");
         for (const auto* key : {"cert-file", "key-file", "ca-file"}) {
@@ -594,13 +601,14 @@ BackupEntries capture_workspace_backup(const PanelDatabase& database, Json panel
             throw std::runtime_error("Config " + std::string(name) + " is missing from disk.");
         }
         auto config = parse_object(entries.at(path), max_core_config_bytes, "config file");
-        validate_config(config, name, row.at("enabled").get<bool>(), nullptr);
-        validate_stats_paths(config, name, panel_port, panel_base, stats_paths);
+        const auto label = config_label(config, name);
+        validate_config(config, label, row.at("enabled").get<bool>(), nullptr);
+        validate_stats_paths(config, label, panel_port, panel_base, stats_paths);
         for (const auto& database : config_databases(config, name, directory, waterwall_schematic(), false).paths) {
             const auto recovery = database + ".backup";
             capture(database, max_backup_entry_bytes, true);
             capture(recovery, max_backup_entry_bytes, true);
-            validate_database_pair(entries, database, recovery, name);
+            validate_database_pair(entries, database, recovery, label);
         }
     }
     return entries;
@@ -656,17 +664,18 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
         }
         expected.insert(path);
         auto config = parse_object(file->second, max_core_config_bytes, "config file");
+        const auto label = config_label(config, name);
         const bool enabled = row.at("enabled").get<bool>();
-        validate_config(config, name, enabled, schematic.get());
-        validate_stats_paths(config, name, panel_port, panel_base, stats_paths);
+        validate_config(config, label, enabled, schematic.get());
+        validate_stats_paths(config, label, panel_port, panel_base, stats_paths);
         if (!enabled) {
-            check_config_compatibility(warnings, config, name, schema);
+            check_config_compatibility(warnings, config, label, schema);
         }
         const auto databases = config_databases(config, name, directory, schema, true);
         check_config_dependencies(missing, directory, config, name, entries);
         for (const auto& database : databases.paths) {
             const auto recovery = database + ".backup";
-            validate_database_pair(entries, database, recovery, name);
+            validate_database_pair(entries, database, recovery, label);
             for (const auto& candidate : {database, recovery}) {
                 if (const auto found = entries.find(candidate); found != entries.end()) {
                     expected.insert(candidate);
@@ -676,7 +685,7 @@ WorkspaceBackup prepare_workspace_backup(const PanelDatabase& database, BackupEn
             }
         }
         if (databases.relocated) {
-            file->second = config.dump(2) + '\n';
+            file->second = serialize_core_config(config);
             if (file->second.size() > max_core_config_bytes) {
                 throw std::runtime_error("A relocated config exceeds the config size limit.");
             }

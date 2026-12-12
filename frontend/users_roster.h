@@ -100,7 +100,7 @@ struct UsersRoster {
     const Rows& visible_rows() const;
     void pause();
     bool receive(const nlohmann::json& frame, std::size_t bytes, double now);
-    void reset_transfer(bool discard_rate_history = true);
+    void reset_transfer(bool invalidate_baseline = true);
     void reset_rates();
 };
 

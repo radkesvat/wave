@@ -885,6 +885,35 @@ test('keeps the restored workspace reachable when the restored port is occupied'
     assert.equal(db['panel-base-path'], basePath);
 });
 
+test('relocates absolute database paths without expanding a compact config past 256 KiB', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const session = await fixtureSession(fixture);
+    const { socket } = await openPreview(t, fixture.origin, session);
+    const created = await requestPreview(socket, 'create_core_config', { name: 'Compact config', add_auth_nodes: true });
+    assert.equal(created.ok, true, created.feedback);
+    const [{ id, storage_id }] = created.data.server.core.configs;
+    const { result: { config } } = await requestPreview(socket, 'get_core_config', { id });
+    const server = config.nodes.find(node => node.type === 'AuthenticationServer');
+    const database = server.settings['db-path'];
+    const directory = dirname(fixture.backend);
+    const path = join(directory, 'configs', storage_id, 'config.json');
+    server.settings['db-path'] = join(directory, database);
+    config.note = '';
+    const limit = 256 * 1024;
+    config.note = 'x'.repeat(limit - Buffer.byteLength(JSON.stringify(config)));
+    await writeFile(path, JSON.stringify(config));
+    const archive = await downloadBackup(fixture, session);
+
+    server.settings['db-path'] = database;
+    assert.ok(Buffer.byteLength(JSON.stringify(config, null, 2)) > limit);
+    const proposal = await readReply(await prepare(fixture, session, archive), true);
+    await readReply(await apply(fixture, session, proposal.token), true);
+    const restored = await readFile(path);
+    assert.ok(restored.length <= limit);
+    assert.deepEqual(JSON.parse(restored), config);
+});
+
 test('preserves empty rosters and byte-exact AuthenticationServer recovery pairs in ZIPs', async t => {
     const source = await authFixture(t, undefined, { encrypted: false });
     await source.start();
@@ -1151,9 +1180,8 @@ test('round trips disabled drafts retained across a release switch and warns bef
     const draft = { ...loaded.result.config, nodes: [{ name: 'retained', type }] };
     const saved = await requestPreview(socket, 'save_core_config', { id, revision: loaded.result.revision, config: draft });
     assert.equal(saved.ok, true, saved.feedback);
-    if (saved.data.server.core.checking_updates) {
-        await nextPreviewSnapshot(socket, frame => !frame.data.server.core.checking_updates);
-    }
+    // The save can finish before the sampler starts its initial catalog check.
+    await nextPreviewSnapshot(socket, frame => !frame.data.server.core.checking_updates);
     const changed = await requestPreview(socket, 'update_core', { version: '1.6.0' });
     assert.equal(changed.ok, true, changed.feedback);
     assert.equal(changed.data.server.core.version, '1.6.0');
@@ -1179,7 +1207,7 @@ test('lists required Router databases before confirmation and skips unused paths
     await fixture.start();
     const session = await fixtureSession(fixture);
     const { socket } = await openPreview(t, fixture.origin, session);
-    const name = 'Router dependencies';
+    const name = 'Office router';
     const created = await requestPreview(socket, 'create_core_config', { name });
     assert.equal(created.ok, true, created.feedback);
     const [{ id }] = created.data.server.core.configs;
@@ -1210,8 +1238,8 @@ test('lists required Router databases before confirmation and skips unused paths
     const archive = Buffer.from(await download.arrayBuffer());
     const proposal = await readReply(await prepare(fixture, session, archive), true);
     const dependencies = proposal.missing_dependencies.join('\n');
-    assert.match(dependencies, /geoip-db-path at required-geoip\.mmdb/);
-    assert.match(dependencies, /geosite-db-path at required-geosite\.json/);
+    assert.match(dependencies, /Office router needs geoip-db-path at required-geoip\.mmdb/);
+    assert.match(dependencies, /Office router needs geosite-db-path at required-geosite\.json/);
     assert.doesNotMatch(dependencies, /unused-(geoip|geosite)/);
 });
 

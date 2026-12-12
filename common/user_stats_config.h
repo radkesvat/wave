@@ -139,18 +139,6 @@ inline void set_user_stats_settings(nlohmann::json& node, bool enabled, std::str
     }
 }
 
-inline bool remove_user_stats_settings(nlohmann::json& node)
-{
-    const auto panel = node.find("panel-settings");
-    if (panel == node.end() || !panel->is_object() || panel->erase(user_stats_key) == 0) {
-        return false;
-    }
-    if (panel->empty()) {
-        node.erase(panel);
-    }
-    return true;
-}
-
 struct UserStatsRouteMap {
     std::map<std::pair<int, std::string>, std::string> routes;
     std::map<std::string, std::string, std::less<>> node_ids;

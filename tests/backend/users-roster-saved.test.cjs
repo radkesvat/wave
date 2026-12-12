@@ -129,6 +129,51 @@ test('resets only the selected saved user’s traffic and publishes the updated 
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), saved);
 });
 
+test('rejects saved roster writes that would make an account too large to reopen', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const { socket } = await openPreview(t, fixture.origin, await fixtureSession(fixture));
+    const created = await requestPreview(socket, 'create_core_config', { name: 'Account size', add_auth_nodes: true });
+    assert.equal(created.ok, true, created.feedback);
+    const [profile] = created.data.server.core.configs;
+    const [node] = profile.auth_nodes;
+    const { source, run_id } = profile.users_access[node];
+    const scope = { config_id: profile.id, node, source, run_id };
+    const save = user => requestPreview(socket, 'create_config_user', { ...scope, roster: true, user });
+    const user = { id: '1', password: 'fixture-password', notes: 'é'.repeat(8192) };
+    const oversized = await save(user);
+    assert.equal(oversized.ok, false);
+    assert.match(oversized.feedback, /16 KiB/);
+
+    user.notes = 'é'.repeat(8100);
+    const accepted = await save(user);
+    assert.equal(accepted.ok, true, accepted.feedback);
+    const detail = () => requestPreview(socket, 'get_config_user', { ...scope, user_id: user.id });
+    const before = await detail();
+    assert.equal(before.ok, true, before.feedback);
+    const edit = await requestPreview(socket, 'edit_config_user', {
+        ...scope, roster: true, user_id: user.id, user: { name: 'x'.repeat(200) },
+    });
+    assert.equal(edit.ok, false);
+    assert.match(edit.feedback, /16 KiB/);
+    assert.deepEqual((await detail()).result, before.result);
+
+    // Resetting traffic adds the counters if the account has never recorded any usage.
+    const remaining = 16 * 1024 - Buffer.byteLength(JSON.stringify(before.result.user));
+    const filled = await requestPreview(socket, 'edit_config_user', {
+        ...scope, roster: true, user_id: user.id, user: { notes: user.notes + 'x'.repeat(remaining) },
+    });
+    assert.equal(filled.ok, true, filled.feedback);
+    const full = await detail();
+    assert.equal(full.ok, true, full.feedback);
+    const reset = await requestPreview(socket, 'reset_config_user_traffic', {
+        ...scope, roster: true, user_id: user.id,
+    });
+    assert.equal(reset.ok, false);
+    assert.match(reset.feedback, /16 KiB/);
+    assert.deepEqual((await detail()).result, full.result);
+});
+
 test('streams a complete saved roster and reconciles edits across sessions and database bindings', async t => {
     const fixture = await authFixture(t, undefined, { encrypted: false });
     await fixture.start();
@@ -388,13 +433,17 @@ test('validates saved entry and recovers shared file loss and temporary config e
     assert.ok((await stat(staffFile)).atimeMs > idleAtime, 'A genuine re-entry must read even the unchanged file.');
     noData(first, 'initial', unchangedAt);
 
-    // Wait until a refresh has opened its file snapshot, then give a later entry a new file to verify.
+    // Both a later entry and a manual refresh must wait for the replacement file.
     const nextFile = staffFile + '.next-entry';
     const oldAtime = new Date('2020-01-01T00:00:00Z');
-    await writeFile(nextFile, JSON.stringify({ users }), { mode: 0o600 });
+    const padding = 'x'.repeat(15 * 1024 * 1024);
+    await writeFile(nextFile, JSON.stringify({ users, padding }), { mode: 0o600 });
     await utimes(nextFile, oldAtime, new Date());
-    await writeFile(staffFile, JSON.stringify({ users, padding: 'x'.repeat(15 * 1024 * 1024) }));
+    const oldUsers = [...users];
+    oldUsers[0] = { ...oldUsers[0], name: 'Before replacement' };
+    await writeFile(staffFile, JSON.stringify({ users: oldUsers, padding }));
     await utimes(staffFile, oldAtime, new Date());
+    const refreshAt = first.frames.length;
     first.send('users_roster_refresh', { subscription: 'initial' });
     const readDeadline = performance.now() + timeout;
     while ((await stat(staffFile)).atimeMs === oldAtime.getTime() && performance.now() < readDeadline) {
@@ -402,8 +451,11 @@ test('validates saved entry and recovers shared file loss and temporary config e
     }
     assert.ok((await stat(staffFile)).atimeMs > oldAtime.getTime());
     await rename(nextFile, staffFile);
+    first.send('users_roster_refresh', { subscription: 'initial' });
     second.subscribe('later-entry', original);
     assert.deepEqual((await transfer(second, 'later-entry')).rows, fromDisk.rows);
+    await state(first, 'initial', 'ready', refreshAt);
+    assert.ok(observedRows(first, 'initial', refreshAt).every(row => row.name !== 'Before replacement'));
     assert.ok((await stat(staffFile)).atimeMs > oldAtime.getTime(), 'The later entry must validate the new file.');
 
     await writeFile(staffFile, '{"users":');

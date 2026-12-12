@@ -1118,6 +1118,7 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
         }
         std::string changed_id;
         std::optional<std::size_t> changed_row;
+        bool keep_editable = compact_reply && (create || edit);
         if (create) {
             if (!patch.contains("password")) {
                 return {false, "Enter a password for the AuthenticationServer user."};
@@ -1165,12 +1166,20 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
                 }
             }
             changed_id = std::to_string(row->first);
+            if (reset_traffic && compact_reply) {
+                // Reset can add counters, but remains available for oversized imported accounts.
+                keep_editable = !oversized_user(public_user(record));
+            }
             if (edit || reset_traffic) {
                 patch_fields(record, patch, user_fields);
                 changed_row = row->second;
             } else {
                 rows.erase(rows.begin() + static_cast<Json::difference_type>(row->second));
             }
+        }
+        // A small patch can put the merged account over the roster editor's detail limit.
+        if (keep_editable && oversized_user(public_user(rows.at(*changed_row)))) {
+            return {false, "Account details exceed the 16 KiB editing limit. Shorten the account fields."};
         }
         const auto updated_index = index_users(rows);
         auto reply = compact_reply

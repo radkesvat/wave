@@ -34,7 +34,7 @@ using WorkspaceRestoreFiles = std::map<std::string, std::array<std::uintmax_t, 5
 void check_core_settings_dependencies(std::vector<std::string>& missing, const std::filesystem::path& directory,
                                       const nlohmann::json& settings, const BackupEntries& entries = {});
 void check_config_dependencies(std::vector<std::string>& missing, const std::filesystem::path& directory,
-                               const nlohmann::json& config, std::string_view name,
+                               const nlohmann::json& config, std::string_view storage_id,
                                const BackupEntries& entries = {});
 
 BackupEntries capture_workspace_backup(const PanelDatabase& database, nlohmann::json panel,

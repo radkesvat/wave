@@ -407,7 +407,11 @@ std::optional<Rollup> rollup_point(const Json& json, Day day, off_t raw_size)
     Point point{.start = *start, .end = *last, .count = static_cast<std::uint64_t>(*count),
                 .break_before = json.at("break_before").get<bool>(), .continuous = json.at("continuous").get<bool>()};
     for (std::size_t i = 0; i < point.series.size(); ++i) {
-        const auto& metric = field(json, series_names[i]);
+        const auto entry = json.find(series_names[i]);
+        if (entry == json.end()) {
+            return std::nullopt;
+        }
+        const auto& metric = *entry;
         if (metric.is_null()) {
             continue;
         }

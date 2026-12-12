@@ -26,6 +26,7 @@ struct CoreConfigDocument {
 
 std::string core_config_syntax_error(std::string_view name, const CoreConfigDocument& document);
 std::string core_runtime_config(const CoreConfigDocument& document);
+std::string serialize_core_config(const nlohmann::json& config);
 
 struct CoreConfigDraft {
     CoreConfigDocument document;

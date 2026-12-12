@@ -108,7 +108,7 @@ Color level_color(std::string_view level)
     if (level == "warning") {
         return Color::warning;
     }
-    if (level == "error") {
+    if (level == "error" || level == "fatal") {
         return Color::error;
     }
     return Color::info;

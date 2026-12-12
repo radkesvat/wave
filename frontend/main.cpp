@@ -412,11 +412,16 @@ struct Application {
                 session.cancel_all_metrics_history();
                 panel.host_metrics = {};
                 wave::clear_workspace_backup_request();
-                session.abandon(panel.settings.reboot_resume.request);
-                panel.settings = {};
                 theme_choice.reset();
                 session.abandon(theme_request);
                 session.stop();
+                // stop() logs unconfirmed changes but keeps replies for views that may reconnect.
+                session.abandon(panel.settings.core.request);
+                session.abandon(panel.settings.sessions.request);
+                session.abandon(panel.settings.tls.request);
+                session.abandon(panel.settings.port.request);
+                session.abandon(panel.settings.reboot_resume.request);
+                panel.settings = {};
             }
             if (authenticated && panel.entry.page != wave::EntryPage::workspace) {
                 if (workspace_session_id.empty() || workspace_session_id != panel.auth.session_id()) {

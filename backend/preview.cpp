@@ -1183,7 +1183,8 @@ class Preview {
             const auto& name = row.at("name").get_ref<const std::string&>();
             const bool registered = std::ranges::any_of(next, [&](const Json& config) { return config.at("name") == name; });
             if (!registered && !config_files_.remove_draft(name)) {
-                log("warning", "Could not remove the draft for the unregistered configuration " + name + '.');
+                log("warning", "Could not remove the draft for the unregistered configuration " +
+                               std::string(registered_config_label(row)) + '.');
             }
         }
     }
@@ -1370,8 +1371,10 @@ class Preview {
                 target.due = RosterTime::min();
                 wake_roster_workers();
             } else if (refresh_roster_binding(target.scope.config) && roster_is_current(target)) {
+                // A transfer or disk read started before this refresh cannot confirm it.
+                sub.transfer.reset();
+                sub.required_saved_validation = schedule_saved_roster_validation(target);
                 set_roster_state(target, "loading");
-                schedule_saved_roster_validation(target);
                 wake_roster_workers();
             }
             return;
@@ -1537,7 +1540,7 @@ class Preview {
                 return {};
             }
             sub.state_revision = target.state_revision;
-            const auto state = awaiting_validation && target.state == "stale" ? "error" : target.state;
+            const auto state = awaiting_validation && !sub.delivered && target.state == "stale" ? "error" : target.state;
             const auto cause = state == "lost" ? target.loss_cause : std::string_view{};
             return state_frame(state, target.message, current_roster_clock(target), cause);
         }
@@ -2444,20 +2447,22 @@ class Preview {
                 return "A configuration from the last WaterWall launch is no longer registered.";
             }
             const auto& name = config->at("name").get_ref<const std::string&>();
+            const auto saved_label = schematic_text(schematic_field(file, "display_name"));
+            const std::string label(valid_core_node_name(saved_label) ? saved_label : registered_config_label(*config));
             if (!config_files_.available(name)) {
-                return "The configuration file for " + std::string(registered_config_label(*config)) + " is missing or unsafe.";
+                return "The configuration file for " + label + " is missing or unsafe.";
             }
             auto document = config_files_.read_for_launch(name);
-            if (auto error = core_config_syntax_error(name, document); !error.empty()) {
+            if (auto error = core_config_syntax_error(label, document); !error.empty()) {
                 startup_error_ = std::move(error);
                 return startup_error_;
             }
             if (!document.error.empty()) {
-                log("error", name + " could not be read. " + document.error);
-                return "Wave could not read the configuration file for " + name + '.';
+                log("error", label + " could not be read. " + document.error);
+                return "Wave could not read the configuration file for " + label + '.';
             }
             if (schematic_field(file, "revision") != document.revision) {
-                return "The configuration file for " + std::string(registered_config_label(*config)) + " changed since the last launch.";
+                return "The configuration file for " + label + " changed since the last launch.";
             }
             check_config_dependencies(missing, database_->directory(), document.config, name);
             if (!documents.emplace(config_id, std::move(document)).second) {
@@ -2689,6 +2694,11 @@ class Preview {
                 if (const auto document = documents.find(config.at("id").get<int>()); document != documents.end()) {
                     files.push_back({{"id", config.at("id")}, {"name", config.at("name")},
                                      {"revision", document->second.revision}});
+                    // A missing or unreadable file cannot supply its name for startup diagnostics.
+                    const auto label = schematic_text(schematic_field(document->second.config, "name"));
+                    if (valid_core_node_name(label) && label != schematic_text(config.at("name"))) {
+                        files.back()["display_name"] = label;
+                    }
                 }
             }
         } else {
@@ -2724,7 +2734,7 @@ class Preview {
                     if (!binding.database.empty()) {
                         bool created;
                         if (auto error = config_users_.prepare(name, binding.database, created); !error.empty()) {
-                            return {false, name + ": " + std::move(error)};
+                            return {false, std::string(registered_config_label(*config)) + ": " + error};
                         }
                     }
                 }
@@ -2824,7 +2834,7 @@ class Preview {
                 return error;
             }
             if (!file.error.empty()) {
-                return name + ": " + file.error;
+                return std::string(label) + ": " + file.error;
             }
             const bool candidate = returning && id == restart.id &&
                                    restart.plan.at("candidate_revision") == file.revision;
@@ -2843,12 +2853,37 @@ class Preview {
                 const auto database = auth_database_name(node, name, database_->directory());
                 if (!database.empty()) {
                     if (auto error = config_users_.check_prepare(name, database); !error.empty()) {
-                        return std::string(name) + ": " + error;
+                        const auto label = schematic_text(schematic_field(config, "name"));
+                        return std::string(valid_core_node_name(label) ? label : name) + ": " + error;
                     }
                 }
             }
         }
         return {};
+    }
+
+    static std::string draft_graph_error(const Json& row, const CoreConfigDocument& draft, const Json& base)
+    {
+        if (auto error = core_config_syntax_error(registered_config_label(row), draft); !error.empty()) {
+            return error;
+        }
+        if (auto error = validate_config_graph(draft.config, base); !error.empty()) {
+            return error;
+        }
+        // JSON numeric equality can treat UINT64_MAX and -1 as the same value.
+        return draft.config.dump() == base.dump() ? "The draft has no changes to apply." : "";
+    }
+
+    static std::string dependency_errors(const std::vector<std::string>& dependencies)
+    {
+        std::string message;
+        for (const auto& dependency : dependencies) {
+            if (!message.empty()) {
+                message += '\n';
+            }
+            message += dependency;
+        }
+        return message;
     }
 
     bool check_inactive_draft(const Json& row, const CoreConfigDraft& draft, Json& result) const
@@ -2879,13 +2914,7 @@ class Preview {
         if (!base_error.empty()) {
             return false;
         }
-        auto graph_error = core_config_syntax_error(name, draft.document);
-        if (graph_error.empty()) {
-            graph_error = validate_config_graph(draft.document.config, base.config);
-        }
-        if (graph_error.empty() && draft.document.config == base.config) {
-            graph_error = "The draft has no changes to apply.";
-        }
+        const auto graph_error = draft_graph_error(row, draft.document, base.config);
         add_check("graph", "Wave graph and references", graph_error);
         std::string database_error;
         std::vector<std::string> dependencies;
@@ -2893,14 +2922,7 @@ class Preview {
             database_error = check_draft_databases(name, draft.document.config);
             add_check("databases", "Authentication database paths", database_error);
             check_config_dependencies(dependencies, database_->directory(), draft.document.config, name);
-            std::string missing;
-            for (const auto& dependency : dependencies) {
-                if (!missing.empty()) {
-                    missing += '\n';
-                }
-                missing += dependency;
-            }
-            add_check("dependencies", "Known WaterWall file dependencies", missing);
+            add_check("dependencies", "Known WaterWall file dependencies", dependency_errors(dependencies));
         }
         checks.push_back({{"id", "startup"}, {"label", "WaterWall settings and chain compatibility"},
                           {"status", "pending"}, {"message", "WaterWall checks these when the config is next started."}});
@@ -2933,7 +2955,8 @@ class Preview {
         if (!config_files_.remove_draft(name)) {
             // The new base is already saved. Keep the draft if cleanup fails.
             sync_draft_flag(row);
-            return complete("Applied the draft for " + name + ", but could not remove the saved draft file.",
+            return complete("Applied the draft for " + std::string(registered_config_label(row)) +
+                            ", but could not remove the saved draft file.",
                             "warning");
         }
         sync_draft_flag(row);
@@ -2978,13 +3001,7 @@ class Preview {
                               {"status", "pending"}, {"message", "WaterWall checks these when it starts."}});
             return std::nullopt;
         }
-        auto graph_error = core_config_syntax_error(schematic_text(row.at("name")), draft.document);
-        if (graph_error.empty()) {
-            graph_error = validate_config_graph(draft.document.config, running->second.config);
-        }
-        if (graph_error.empty() && draft.document.config == running->second.config) {
-            graph_error = "The draft has no changes to apply.";
-        }
+        const auto graph_error = draft_graph_error(row, draft.document, running->second.config);
         add_check("graph", "Wave graph and references", graph_error);
         DraftRestart restart{id,
             {{"format", 1}, {"id", id}, {"version", waterwall_version()}, {"configs", std::move(active)},
@@ -3010,14 +3027,7 @@ class Preview {
                 }
             }
             add_check("databases", "Authentication database paths", database_error);
-            std::string missing_dependencies;
-            for (const auto& dependency : dependencies) {
-                if (!missing_dependencies.empty()) {
-                    missing_dependencies += '\n';
-                }
-                missing_dependencies += dependency;
-            }
-            add_check("dependencies", "Known WaterWall file dependencies", missing_dependencies);
+            add_check("dependencies", "Known WaterWall file dependencies", dependency_errors(dependencies));
         }
         checks.push_back({{"id", "startup"}, {"label", "WaterWall settings and chain compatibility"},
                           {"status", "pending"}, {"message", "WaterWall checks these when it starts."}});
@@ -3052,7 +3062,7 @@ class Preview {
         }
         auto& target = documents.at(restart.id);
         if (returning) {
-            if (auto error = core_config_syntax_error(name, restart.previous); !error.empty()) {
+            if (auto error = core_config_syntax_error(registered_config_label(*row), restart.previous); !error.empty()) {
                 return {false, std::move(error)};
             }
             if (target.revision != restart.previous.revision &&
@@ -3142,7 +3152,8 @@ class Preview {
                 const auto draft = config_files_.read_draft(name);
                 if (draft && draft->document.revision == restart.plan.at("draft_revision") &&
                     !config_files_.remove_draft(name)) {
-                    log("warning", "Applied the draft for " + name + ", but could not remove the saved draft file.");
+                    log("warning", "Applied the draft for " + std::string(registered_config_label(*row)) +
+                                   ", but could not remove the saved draft file.");
                 } else {
                     log("success", "WaterWall is running the applied draft for " + std::string(registered_config_label(*row)) + '.');
                 }
@@ -3663,7 +3674,6 @@ class Preview {
             }
         }
 
-        update_user_stats_targets(id, config_name, config);
         const bool live = has_waterwall_users_api(config);
         bool changed = offline_users_config_errors_.erase(id) != 0 || row.contains("live_users") != live;
         // The registry name identifies a storage directory, not the editable
@@ -3677,6 +3687,7 @@ class Preview {
         } else {
             changed |= row.erase("display_name") != 0;
         }
+        update_user_stats_targets(id, config_name, config);
         if (live) {
             row["live_users"] = true;
         } else {
@@ -3877,21 +3888,28 @@ class Preview {
         return targets;
     }
 
+    std::string user_stats_label(const UserStatsTarget& target) const
+    {
+        const auto* row = roster_config(target.config);
+        const auto name = row ? registered_config_label(*row) : std::string_view(target.scope.config);
+        return std::string(name) + " / " + target.node;
+    }
+
     std::string panel_stats_conflict(int port, std::string_view path) const
     {
         for (const auto& [id, targets] : saved_user_stats_targets()) {
             for (const auto& target : targets) {
                 if (target.port == port && reserved_user_stats_base_path(target.path, path)) {
                     return "The panel or setup route conflicts with User Stats on port " + std::to_string(port) +
-                           " at " + target.path + " for " + target.scope.config + " / " + target.node + '.';
+                           " at " + target.path + " for " + user_stats_label(target) + '.';
                 }
             }
         }
         return {};
     }
 
-    static std::string user_stats_route_conflict(const UserStatsTargets& all, const UserStatsTarget& target,
-                                                  int admin_port, std::string_view admin_path)
+    std::string user_stats_route_conflict(const UserStatsTargets& all, const UserStatsTarget& target,
+                                          int admin_port, std::string_view admin_path) const
     {
         if (target.port == admin_port && reserved_user_stats_base_path(target.path, admin_path)) {
             return "The route at " + target.path + " on port " + std::to_string(target.port) +
@@ -3902,13 +3920,12 @@ class Preview {
                 if (id == target.config && other.node == target.node) {
                     continue;
                 }
-                const auto label = other.scope.config + " / " + other.node;
                 if (other.port == target.port && other.path == target.path) {
                     return "The User Stats route at " + target.path + " on port " + std::to_string(target.port) +
-                           " is already used by " + label + '.';
+                           " is already used by " + user_stats_label(other) + '.';
                 }
                 if (other.scope.node_id == target.scope.node_id) {
-                    return "The User Stats node identity is already used by " + label + '.';
+                    return "The User Stats node identity is already used by " + user_stats_label(other) + '.';
                 }
             }
         }
@@ -3943,7 +3960,7 @@ class Preview {
                     stats_logged_errors_.erase(key);
                 } else if (stats_logged_errors_[key] != error) {
                     stats_logged_errors_[key] = error;
-                    log("warning", "User Stats for " + target.scope.config + " / " + target.node + " (port " +
+                    log("warning", "User Stats for " + user_stats_label(target) + " (port " +
                                    std::to_string(target.port) + "): " + error);
                 }
             }
@@ -4114,7 +4131,7 @@ class Preview {
             }
             (*node)["panel-settings"][user_share_key] = serialized;
         }
-        auto contents = document.config.dump(2) + '\n';
+        auto contents = serialize_core_config(document.config);
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save configs up to 256 KiB."};
         }
@@ -4134,7 +4151,8 @@ class Preview {
         }
         document.revision = *saved;
         document.contents = std::move(contents);
-        auto reply = complete("Saved QR code syntax for " + config_name + " / " + std::string(name) + '.');
+        auto reply = complete("Saved QR code syntax for " + std::string(registered_config_label(*config)) +
+                              " / " + std::string(name) + '.');
         reply.result = options(*share);
         if (live != live_configs_.end()) {
             live->second = std::move(document);
@@ -4296,7 +4314,7 @@ class Preview {
                 return {false, std::move(error)};
             }
         }
-        auto contents = document.config.dump(2) + '\n';
+        auto contents = serialize_core_config(document.config);
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save configs up to 256 KiB."};
         }
@@ -4339,7 +4357,7 @@ class Preview {
         }
         user_stats_targets_ = std::move(prospective);
         publish_user_stats_listeners(std::move(plan));
-        auto reply = complete("Saved User Stats options for " + name + " / " + target.node + '.');
+        auto reply = complete("Saved User Stats options for " + user_stats_label(target) + '.');
         reply.result = user_stats_options(selected, node);
         if (changed && live != live_configs_.end()) {
             live->second = std::move(document);
@@ -4442,7 +4460,7 @@ class Preview {
         if (action == "user_stats_set_options") {
             auto reply = set_user_stats_options(input, target, document, *node);
             if (!reply.ok) {
-                reply.feedback += " (" + config_name + " / " + target.node + ')';
+                reply.feedback += " (" + user_stats_label(target) + ')';
             }
             return reply;
         }
@@ -4778,7 +4796,7 @@ class Preview {
             return {false, std::move(error)};
         }
         preserve_managed_user_settings(config, base.config, name, database_->directory());
-        const auto contents = config.dump(2) + '\n';
+        const auto contents = serialize_core_config(config);
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save drafts up to 256 KiB."};
         }
@@ -4893,7 +4911,7 @@ class Preview {
             return {false, std::move(error)};
         }
         preserve_managed_user_settings(config, document.config, name, database_->directory());
-        const auto contents = config.dump(2) + '\n';
+        const auto contents = serialize_core_config(config);
         if (contents.size() > max_core_config_bytes) {
             return {false, "Wave can save configs up to 256 KiB."};
         }

@@ -50,7 +50,8 @@ template <typename Change> void changed_members(const Json& previous, const Json
         }
     }
     for (const auto key : keys) {
-        if (previous.contains(key) != next.contains(key) || field(previous, key) != field(next, key)) {
+        if (previous.contains(key) != next.contains(key) ||
+            field(previous, key).dump() != field(next, key).dump()) {
             change(key);
         }
     }

@@ -14,6 +14,16 @@ namespace wave {
 inline constexpr std::size_t max_core_config_bytes = 256 * 1024;
 inline constexpr int max_core_config_depth = 64;
 
+inline std::string format_core_config_json(const nlohmann::json& config)
+{
+    // Keep an editable config within the size limit even if indentation would put it over.
+    auto text = config.dump(2);
+    if (text.size() > max_core_config_bytes) {
+        return config.dump();
+    }
+    return text;
+}
+
 inline nlohmann::json parse_plain_core_config_json(std::string_view source, std::string_view invalid,
                                                   std::string& error)
 {

@@ -123,8 +123,11 @@ if Wave cannot bind to the requested port.
 
 Use the browser panel to edit the base path, TLS, and administrator.
 Choose **Edit settings** to edit a private copy of `wave-db.json` in GNU nano.
-Wave checks the settings before saving. If the database changed during editing,
-open the editor again to work from the latest settings. If you decline the restart,
+Before saving, Wave checks the panel settings, administrator and session records,
+enabled TLS files, WaterWall version format, and config registry. The check runs
+without binding a port or loading the release cache and config files.
+If the database changed during editing, reopen the editor to work from the
+latest settings. If you decline the restart,
 the saved listener changes take effect the next time Wave starts. Compare
 `wave settings` with the active URL from `wave status`.
 

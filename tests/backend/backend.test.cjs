@@ -147,6 +147,38 @@ test('initializes a private database beside the executable and preserves existin
     await assert.rejects(stat(join(cwd, 'wave-db.json')), { code: 'ENOENT' });
 });
 
+test('checks staged settings without saving defaults, creating a cache, or binding a port', async () => {
+    const staged = await copyBackend(backend, cwd, 'staged settings');
+    const db = join(dirname(staged), 'wave-db.json');
+    const check = ['--check-settings', '--site-dir', siteDir];
+    const listen = { host: url.hostname, port: Number(url.port) }; // Already in use by this suite.
+    const row = { id: 1, name: 'fixture', enabled: false };
+    const before = await readdir(dirname(staged));
+    for (const settings of [{}, { listen, waterwall_version: '1.6.3', core_configs: [row] }]) {
+        const draft = JSON.stringify(settings);
+        await writeFile(db, draft);
+        await chmod(db, 0o640);
+        assert.match((await run(staged, check, { cwd, timeout })).stdout, /Wave settings are valid/);
+        assert.equal(await readFile(db, 'utf8'), draft);
+        assert.equal((await stat(db)).mode & 0o777, 0o640);
+        assert.deepEqual((await readdir(dirname(staged))).sort(), [...before, 'wave-db.json'].sort());
+    }
+
+    for (const [invalid, error] of [
+        [{ admin: [{ username: 'incomplete' }] }, /requires a username and an Argon2id credential hash/],
+        [{ setup_token: 'invalid' }, /Invalid setup_token/],
+        [{ waterwall_version: 'invalid' }, /waterwall_version/],
+        [{ core_configs: [row, row] }, /invalid or duplicate config/],
+        [{ tls: { enabled: true, domain: 'panel.example.test', certificate_chain: join(cwd, siteDir, 'cert.pem'),
+            private_key: join(cwd, 'key.pem') } }, /outside the Git checkout and the site directory|does not support HTTPS/],
+    ]) {
+        const draft = JSON.stringify({ listen, ...invalid });
+        await writeFile(db, draft);
+        await expectStartupFailure(check, error, staged);
+        assert.equal(await readFile(db, 'utf8'), draft);
+    }
+});
+
 test('rejects unsupported metrics root paths before startup', async () => {
     await expectStartupFailure(['--metrics-root', 'relative'], /--metrics-root requires an absolute path/);
     for (const path of [`${cwd}/./metrics`, `${cwd}/metrics/../archive`]) {
@@ -948,6 +980,7 @@ test('checks Wave and WaterWall together and retains the latest known versions o
         const newer = `${major}.${minor + 10}.${patch}`;
         const fullPage = first => [first, ...Array.from({ length: 99 }, (_, index) => `legacy-${index}`)];
         assert.deepEqual(initial.server.panel, {
+            state: 'running', capabilities: { lifecycle: true },
             checking_updates: false, update_check_generation: 0, update_available: false,
         });
         assert.equal(initial.server.checking_updates, false);

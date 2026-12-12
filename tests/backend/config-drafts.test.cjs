@@ -174,6 +174,33 @@ async function preflight(fixture, id, revision) {
     return assertPlan((await fixture.perform('preflight_core_config_draft', { id, revision })).result);
 }
 
+test('saves compact configs and drafts through the 256 KiB boundary', async t => {
+    const fixture = await draftFixture(t);
+    const id = await fixture.create(name, [listener, sink], true);
+    const { config, revision } = await getDraft(fixture, id);
+    const limit = 256 * 1024;
+    config.notes = '';
+    config.notes = 'x'.repeat(limit - Buffer.byteLength(JSON.stringify(config)));
+    assert.ok(Buffer.byteLength(JSON.stringify(config, null, 2)) > limit);
+
+    const saved = await fixture.perform('save_core_config', { id, config, revision });
+    const contents = await readFile(fixture.file(name), 'utf8');
+    assert.equal(Buffer.byteLength(contents), limit);
+    assert.deepEqual(JSON.parse(contents), config);
+    const tooBig = { ...config, notes: config.notes + 'x' };
+    const rejected = await fixture.send('save_core_config', { id, config: tooBig, revision: saved.result.revision });
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.feedback, /256 KiB/);
+    assert.equal(await readFile(fixture.file(name), 'utf8'), contents);
+
+    await fixture.start();
+    const running = await getDraft(fixture, id);
+    const changed = withPort(running.config, 9443);
+    await saveDraft(fixture, id, changed, running);
+    assert.deepEqual((await getDraft(fixture, id)).draft.config, changed);
+    assert.equal(await readFile(fixture.file(name), 'utf8'), contents);
+});
+
 test('keeps a live connection and launch unchanged while editing, reopening, checking, and discarding a draft',
     { skip: process.platform !== 'linux' }, async t => {
         const fixture = await draftFixture(t);
@@ -288,7 +315,8 @@ test('applies a saved draft while its config is inactive without starting or res
         // unsafe, but must not prevent saving this unchanged-base draft after stopping.
         const peerFile = file('Other running config');
         const peerGraph = JSON.parse(await readFile(peerFile, 'utf8'));
-        await writeFile(peerFile, JSON.stringify({ ...peerGraph, name: 'Renamed peer' }));
+        await writeFile(peerFile, JSON.stringify({ ...peerGraph, name: 'Renamed peer',
+            sequence: JSON.rawJSON('18446744073709551615') }));
         const blockedLive = (await perform('preflight_core_config_draft', { id, revision: draft.revision })).result;
         assert.equal(blockedLive.token, null);
         assert.match(blockedLive.checks.find(check => check.id === 'files').message, /Other running config.*changed/i);
@@ -332,8 +360,11 @@ test('applies a saved draft while its config is inactive without starting or res
 
         // A stopped core can also apply a draft directly, with no launch side effect.
         const otherRunning = await getDraft(fixture, peer);
-        const otherChanged = { ...otherRunning.config, nodes: [{ name: 'Changed sink', type: 'BlackHole' }] };
+        // UINT64_MAX and -1 must remain distinct when the number is the draft's only change.
+        const otherChanged = { ...otherRunning.config, sequence: -1 };
         const otherDraft = await saveDraft(fixture, peer, otherChanged, otherRunning);
+        const review = await perform('preflight_core_config_draft', { id: peer, revision: otherDraft.draft.revision });
+        assert.equal(typeof review.result.token, 'string', JSON.stringify(review.result.checks));
         const stoppedAgain = coreState(state => state.state === 'stopped');
         await perform('stop_core');
         await stoppedAgain;
@@ -512,6 +543,7 @@ test('stores QR code syntax per user node and omits it from WaterWall runtime fi
         assert.equal((await set(neighbor, initial.options, template)).ok, false);
         const saved = await set(primary, initial.options, template);
         assert.equal(saved.ok, true, saved.feedback);
+        assert.equal(saved.feedback, `Saved QR code syntax for ${name} / ${primary}.`);
         assert.deepEqual(saved.result.template, template);
         assert.notEqual(saved.result.options, initial.options);
         assert.equal(JSON.stringify(saved.data).includes('sample.example'), false);

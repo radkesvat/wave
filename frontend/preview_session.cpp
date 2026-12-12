@@ -430,6 +430,7 @@ void PreviewSession::refresh_users_roster(std::optional<std::uint64_t> subscript
         if (resync) {
             users_roster_->reset_transfer();
         } else {
+            users_roster_->fresh = false;
             users_roster_->state = UsersRoster::State::loading;
             users_roster_->message.clear();
         }
