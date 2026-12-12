@@ -49,3 +49,28 @@ for missing summaries and partial minutes. On taking over, the recorder
 truncates an incomplete sample at the end of the current day's file,
 keeps the valid prefix of the minute index and rebuilds the remaining
 summaries from the samples.
+
+## Minute history HTTP response
+
+The authenticated `GET /panel/metrics/minutes` request accepts UTC Unix
+milliseconds `from_ms` (inclusive) and `to_ms` (exclusive) up to 30 days
+apart. Wave combines readings from both archive formats and clips partial
+minutes at the ends. Empty minutes have no record. If the panel misses
+live readings, it can use the same endpoint to catch up from the recorder.
+
+The response is `application/octet-stream` with little-endian fields.
+The 24-byte header contains the eight ASCII bytes `WAVEMIN1` followed
+by the two requested timestamps as unsigned 64-bit integers. Each
+nonempty UTC minute contributes one 152-byte record, oldest first.
+A 30-day range can intersect up to 43,201 UTC minutes (about 6.26 MiB).
+
+| Byte offset | Type | Field |
+| ---: | --- | --- |
+| 0, 8 | Two unsigned 64-bit integers | First and last sample times in milliseconds |
+| 16 | Unsigned 32-bit integer | Total samples |
+| 20 | Unsigned 32-bit integer | Bit 0 marks a break before this minute, bit 1 a continuous interval |
+| 24, 56, 88, 120 | Four 32-byte summaries | CPU, memory, upload, download, in the same units as the archive |
+
+Each summary contains the minimum, maximum and mean as IEEE 754
+binary64 values, followed by an unsigned 64-bit count of available
+readings. A zero count marks the metric unavailable.

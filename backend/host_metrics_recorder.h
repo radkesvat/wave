@@ -19,6 +19,7 @@ struct HostMetricsPaths {
 HostMetricsPaths default_host_metrics_paths();
 
 struct HostMetricsRange {
+    enum class Mode { history, raw, minutes };
     static constexpr std::size_t default_buckets = 720;
     static constexpr std::size_t max_buckets = 1200;
     static constexpr auto retention = std::chrono::days{30};
@@ -27,11 +28,11 @@ struct HostMetricsRange {
     std::chrono::sys_time<std::chrono::milliseconds> from;
     std::chrono::sys_time<std::chrono::milliseconds> to;
     std::size_t buckets = default_buckets;
-    bool raw_only = false;
+    Mode mode = Mode::history;
 };
 
 struct HostMetricsHistoryResult {
-    nlohmann::json data;
+    std::string body;
     std::string error;
     bool raw_limit_exceeded = false;
 };

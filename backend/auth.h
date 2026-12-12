@@ -25,6 +25,7 @@ inline constexpr std::string_view backup_prepare_route = "/api/backup/prepare";
 inline constexpr std::string_view backup_apply_route = "/api/backup/apply";
 inline constexpr std::string_view workspace_http_route = "/api/workspace";
 inline constexpr std::string_view metrics_history_route = "/metrics/history";
+inline constexpr std::string_view metrics_minutes_route = "/metrics/minutes";
 inline constexpr std::size_t max_panel_json_bytes = 4096;
 inline constexpr std::size_t max_workspace_action_bytes = max_core_config_bytes + 1024;
 

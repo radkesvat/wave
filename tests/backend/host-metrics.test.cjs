@@ -52,10 +52,9 @@ async function instance(t, metricsRoot, basePath, runAs) {
         const reply = await nextPreviewSnapshot(preview.socket, frame => match(frame.data.server), timeout);
         return reply.data.server;
     }
-    const historyUrl = (query, prefix = fixture.basePath) =>
-        new URL(`${prefix}/metrics/history?${new URLSearchParams(query)}`, fixture.origin);
-    async function request(query, { signedIn = true, prefix } = {}) {
-        return fetch(historyUrl(query, prefix), {
+    async function request(query, { signedIn = true, prefix = fixture.basePath, endpoint = 'history' } = {}) {
+        const url = new URL(`${prefix}/metrics/${endpoint}?${new URLSearchParams(query)}`, fixture.origin);
+        return fetch(url, {
             headers: signedIn ? { Cookie: cookie } : {},
             redirect: 'manual', signal: AbortSignal.timeout(timeout),
         });
@@ -65,7 +64,35 @@ async function instance(t, metricsRoot, basePath, runAs) {
         assert.equal(response.status, 200, response.ok ? undefined : await response.text());
         return response.json();
     }
-    return { fixture, start, waitFor, request, history };
+    async function minutes(from_ms, to_ms) {
+        const response = await request({ from_ms, to_ms }, { endpoint: 'minutes' });
+        assert.equal(response.status, 200, response.ok ? undefined : await response.text());
+        assert.equal(response.headers.get('Content-Type'), 'application/octet-stream');
+        const body = Buffer.from(await response.arrayBuffer());
+        assert.equal(body.toString('ascii', 0, 8), 'WAVEMIN1');
+        assert.equal(body.readBigUInt64LE(8), BigInt(from_ms));
+        assert.equal(body.readBigUInt64LE(16), BigInt(to_ms));
+        assert.equal((body.length - 24) % 152, 0);
+        const points = [];
+        for (let offset = 24; offset < body.length; offset += 152) {
+            const row = body.subarray(offset, offset + 152);
+            const flags = row.readUInt32LE(20);
+            assert.ok(flags <= 3);
+            const point = {
+                start_ms: Number(row.readBigUInt64LE()), end_ms: Number(row.readBigUInt64LE(8)),
+                count: row.readUInt32LE(16), break_before: Boolean(flags & 1), continuous: Boolean(flags & 2),
+            };
+            for (const [i, name] of metrics.entries()) {
+                const pos = 24 + i * 32;
+                const count = Number(row.readBigUInt64LE(pos + 24));
+                point[name] = count ? aggregate(row.readDoubleLE(pos), row.readDoubleLE(pos + 8),
+                    row.readDoubleLE(pos + 16), count) : null;
+            }
+            points.push(point);
+        }
+        return points;
+    }
+    return { fixture, start, waitFor, request, history, minutes };
 }
 
 function archiveFile(time) {
@@ -386,6 +413,8 @@ test('reads both formats on upgrade, skips damaged samples and falls back from a
     await writeFile(file, raw);
     assert.deepEqual(await panel.history(start, start + 60_000, 1), summary,
         'The intact minute summary covers a damaged raw sample.');
+    assert.deepEqual(await panel.minutes(start, start + 60_000), summary.points,
+        'The preload combines legacy readings with indexed binary summaries in the same minute.');
     assert.deepEqual((await panel.history(start, start + 1500)).points.map(point => point.cpu_percent.avg), [10, 30]);
     minute[56] ^= 1;
     await writeFile(index, minute);
@@ -464,6 +493,8 @@ test('protects dated UTC history and aggregates a month without inventing sample
     assert.equal(month.points[1].count, 1);
     assert.deepEqual(month.points[1].cpu_percent, aggregate(80, 80, 80, 1));
     assert.equal(month.points[1].break_before, true);
+    assert.deepEqual(await panel.minutes(from, to), month.points);
+    assert.deepEqual(await panel.minutes(first + day, to - day), []);
 
     // An incomplete index must fall back to the raw rows, preserving recorded CPU readings.
     delete index.cpu_percent;
@@ -473,6 +504,37 @@ test('protects dated UTC history and aggregates a month without inventing sample
     const acrossMidnight = await panel.history(endOfMonth, to + sampleInterval, 4);
     assert.deepEqual(acrossMidnight.points.map(point => point.start_ms), [endOfMonth, to]);
     assert.deepEqual((await panel.history(first + day, to - day)).points, []);
+});
+
+test('protects the minute preload and clips UTC minutes beyond the history bucket limit', linuxOnly, async t => {
+    const { root, open } = await metricsFixture(t);
+    const midnight = (Math.floor(Date.now() / day) - 1) * day;
+    const from = midnight + 59_500;
+    const to = midnight + 1200 * 60_000 + 500;
+    const times = [from, ...Array.from({ length: 1200 }, (_, i) => midnight + (i + 1) * 60_000)];
+    await seedArchive(root, [from - 500, ...times, to].map(time => sample(time, false, [10, 4, 0, 1])));
+    const panel = await open('/test/nested-panel');
+    await panel.start();
+    const query = { from_ms: from, to_ms: to };
+    const endpoint = 'minutes';
+    assert.equal((await panel.request(query, { endpoint, signedIn: false })).status, 401);
+    assert.equal((await panel.request(query, { endpoint, prefix: '' })).status, 404);
+    for (const invalid of [
+        { to_ms: to }, { from_ms: from }, { from_ms: 'yesterday', to_ms: to },
+        { from_ms: to, to_ms: to }, { from_ms: to - 30 * day - 1, to_ms: to },
+        { ...query, buckets: 720 }, { from_ms: from, to_ms: from + 1000, raw: 1 },
+    ]) {
+        assert.equal((await panel.request(invalid, { endpoint })).status, 400, JSON.stringify(invalid));
+    }
+    const points = await panel.minutes(from, to);
+    assert.deepEqual(points.map(point => point.start_ms), times);
+    assert.ok(points.every(point => point.count === 1 && point.continuous && point.start_ms === point.end_ms));
+    assert.equal(points[1].break_before, false);
+    assert.ok(points.slice(2).every(point => point.break_before));
+
+    await mkdir(join(root, 'archive', binaryFile(midnight)));
+    assert.equal((await panel.request(query, { endpoint })).status, 503,
+        'An unreadable archive must not return a partial minute preload.');
 });
 
 test('uses indexed minutes in an unaligned history range and reads raw data for edges and missing index entries', linuxOnly, async t => {
@@ -521,6 +583,11 @@ test('uses indexed minutes in an unaligned history range and reads raw data for 
     assert.equal(history.points.at(-1).end_ms, to - 500);
     assert.equal(history.points[0].continuous, false);
     assert.ok(history.points.slice(1).every(point => point.break_before));
+    const minutes = await panel.minutes(from, to);
+    assert.deepEqual(minutes.map(point => point.cpu_percent), [
+        aggregate(1, 2, 1.5, 2), aggregate(3, 5, 4, 2), aggregate(7, 7, 7, 1),
+        aggregate(9, 9, 9, 1), aggregate(11, 11, 11, 1),
+    ]);
 });
 
 test('requires a shorter raw range when more than 1200 readings fit in ten minutes', linuxOnly, async t => {

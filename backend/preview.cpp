@@ -5256,9 +5256,10 @@ void configure_metrics_history_route(httplib::Server& server, const std::shared_
                                      const std::shared_ptr<AuthStore>& store,
                                      const std::shared_ptr<PanelDatabase>& database)
 {
-    server.Get(panel_route(metrics_history_route), [preview, store, database](const httplib::Request& req,
-                                                                             httplib::Response& res) {
+    const auto minutes_route = panel_route(metrics_minutes_route);
+    const auto serve = [preview, store, database, minutes_route](const httplib::Request& req, httplib::Response& res) {
         using namespace std::chrono;
+        using Mode = HostMetricsRange::Mode;
         const auto session = websocket_session(store, database, req);
         if (!session()) {
             res.status = 401;
@@ -5266,6 +5267,7 @@ void configure_metrics_history_route(httplib::Server& server, const std::shared_
         }
         const auto from = metrics_parameter(req, "from_ms");
         const auto to = metrics_parameter(req, "to_ms");
+        const bool by_minute = req.matched_route == minutes_route;
         const auto buckets = req.has_param("buckets")
                                  ? metrics_parameter(req, "buckets")
                                  : std::optional<std::int64_t>(HostMetricsRange::default_buckets);
@@ -5273,9 +5275,11 @@ void configure_metrics_history_route(httplib::Server& server, const std::shared_
         const auto max_time = ceil<milliseconds>(system_clock::now() + days{1}).time_since_epoch().count();
         const auto max_range = duration_cast<milliseconds>(HostMetricsRange::retention).count();
         if (!from || !to || *from < 0 || *to <= *from || *to > max_time || *to - *from > max_range ||
+            (by_minute && (raw_only || req.has_param("buckets"))) ||
             !buckets || *buckets < 1 || *buckets > static_cast<std::int64_t>(HostMetricsRange::max_buckets)) {
             res.status = 400;
-            res.set_content(R"({"error":"Choose a valid date range of up to 30 days and 1 to 1200 buckets."})",
+            res.set_content(by_minute ? R"({"error":"Choose a date range of up to 30 days using from_ms and to_ms."})"
+                                      : R"({"error":"Choose a valid date range of up to 30 days and 1 to 1200 buckets."})",
                             "application/json");
             return;
         }
@@ -5286,9 +5290,10 @@ void configure_metrics_history_route(httplib::Server& server, const std::shared_
             return;
         }
 
+        const auto mode = by_minute ? Mode::minutes : raw_only ? Mode::raw : Mode::history;
         auto history = preview->metrics_history({sys_time<milliseconds>{milliseconds{*from}},
                                                   sys_time<milliseconds>{milliseconds{*to}},
-                                                  static_cast<std::size_t>(*buckets), raw_only});
+                                                  static_cast<std::size_t>(*buckets), mode});
         if (!session()) {
             res.status = 401;
             return;
@@ -5304,8 +5309,10 @@ void configure_metrics_history_route(httplib::Server& server, const std::shared_
                             "application/json");
             return;
         }
-        res.set_content(history.data.dump(), "application/json");
-    });
+        res.set_content(std::move(history.body), by_minute ? "application/octet-stream" : "application/json");
+    };
+    server.Get(panel_route(metrics_history_route), serve);
+    server.Get(minutes_route, serve);
 }
 
 } // namespace

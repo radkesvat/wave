@@ -1,5 +1,6 @@
 #include "host_metrics_recorder.h"
 
+#include "host_metrics_minutes.h"
 #include "host_metrics_sampling.h"
 #include "linux_metrics.h"
 
@@ -727,19 +728,38 @@ class ArchiveWriter {
     off_t pending_end_ = 0;
 };
 
+HostMetricsMinuteRecord minute_record(const Point& point)
+{
+    HostMetricsMinuteRecord record{};
+    record.start_ms = htole64(point.start);
+    record.end_ms = htole64(point.end);
+    record.count = htole32(static_cast<std::uint32_t>(point.count));
+    record.flags = htole32((point.break_before ? 1u : 0u) | (point.continuous ? 2u : 0u));
+    const auto little_endian = [](double value) { return std::bit_cast<double>(encode_value(value)); };
+    for (std::size_t i = 0; i < point.series.size(); ++i) {
+        const auto& metric = point.series[i];
+        if (metric.count) {
+            record.series[i] = {little_endian(metric.minimum), little_endian(metric.maximum),
+                                little_endian(metric.sum / static_cast<double>(metric.count)), htole64(metric.count)};
+        }
+    }
+    return record;
+}
+
 struct Buckets {
+    using Mode = HostMetricsRange::Mode;
     static constexpr auto minute_ms = duration_cast<Milliseconds>(minutes{1}).count();
 
     explicit Buckets(HostMetricsRange request)
         : first(milliseconds_since_epoch(request.from)), last(milliseconds_since_epoch(request.to)),
-          raw_only(request.raw_only),
-          raw(raw_only || last - first <= static_cast<std::int64_t>(request.buckets) * sample_interval.count()),
-          resolution(std::max(sample_interval.count(),
-                              (last - first + static_cast<std::int64_t>(request.buckets) - 1) /
-                                  static_cast<std::int64_t>(request.buckets))),
+          mode(request.mode),
+          resolution(mode == Mode::minutes ? minute_ms :
+                     std::max(sample_interval.count(),
+                              (last - first - 1) / static_cast<std::int64_t>(request.buckets) + 1)),
+          raw(mode == Mode::raw || resolution == sample_interval.count()),
           first_minute(first / minute_ms),
           minute_count(resolution >= minute_ms ? (last - 1) / minute_ms - first_minute + 1 : 0),
-          groups(request.buckets) {}
+          groups(mode == Mode::minutes ? static_cast<std::size_t>(minute_count) : request.buckets) {}
 
     std::size_t index(std::int64_t time) const
     {
@@ -753,7 +773,7 @@ struct Buckets {
 
     void add(const Point& point)
     {
-        if (!raw_only) {
+        if (mode != Mode::raw) {
             groups[index(point.start)].add(point);
         }
         if (!raw) {
@@ -761,7 +781,7 @@ struct Buckets {
         }
         if (samples.size() < groups.size()) {
             samples.push_back(point);
-        } else if (raw_only) {
+        } else if (mode == Mode::raw) {
             raw_limit_exceeded = true;
         } else {
             raw = false;
@@ -769,9 +789,25 @@ struct Buckets {
         }
     }
 
-    Json json()
+    HostMetricsHistoryResult minute_payload() const
     {
-        auto points = Json::array();
+        const HostMetricsMinutesHeader header{host_metrics_minutes_magic, htole64(first), htole64(last)};
+        std::string body(reinterpret_cast<const char*>(&header), sizeof(header));
+        body.reserve(sizeof(header) + groups.size() * sizeof(HostMetricsMinuteRecord));
+        for (const auto& point : groups) {
+            if (point.count > std::numeric_limits<std::uint32_t>::max()) {
+                return {{}, "Too many readings in a minute."};
+            }
+            if (point.count) {
+                const auto record = minute_record(point);
+                body.append(reinterpret_cast<const char*>(&record), sizeof(record));
+            }
+        }
+        return {std::move(body), {}};
+    }
+
+    HostMetricsHistoryResult result()
+    {
         auto& source = raw ? samples : groups;
         if (raw) {
             std::stable_sort(source.begin(), source.end(), [](const Point& a, const Point& b) {
@@ -782,22 +818,31 @@ struct Buckets {
         for (auto& point : source) {
             if (point.count) {
                 point.break_before |= previous && !follows(*previous, point.start);
-                points.push_back(point.json());
                 previous = point.end;
+            }
+        }
+        if (mode == Mode::minutes) {
+            return minute_payload();
+        }
+        auto points = Json::array();
+        for (const auto& point : source) {
+            if (point.count) {
+                points.push_back(point.json());
             }
         }
         const auto count = static_cast<std::int64_t>(groups.size());
         const auto width = minute_count ? (minute_count + count - 1) / count * minute_ms : resolution;
-        return {{"from_ms", first}, {"to_ms", last}, {"resolution_ms", raw ? sample_interval.count() : width},
-                {"points", std::move(points)}};
+        Json response{{"from_ms", first}, {"to_ms", last}, {"resolution_ms", raw ? sample_interval.count() : width},
+                      {"points", std::move(points)}};
+        return {response.dump(), {}};
     }
 
     std::int64_t first;
     std::int64_t last;
-    bool raw_only;
+    Mode mode;
+    std::int64_t resolution;
     bool raw;
     bool raw_limit_exceeded = false;
-    std::int64_t resolution;
     std::int64_t first_minute;
     std::int64_t minute_count;
     std::vector<Point> groups;
@@ -875,34 +920,34 @@ HostMetricsHistoryResult read_range(const fs::path& archive, HostMetricsRange re
 {
     if (request.from < Time() || request.to <= request.from ||
         request.to - request.from > HostMetricsRange::retention ||
-        (request.raw_only && request.to - request.from > HostMetricsRange::max_raw_duration) ||
+        (request.mode == HostMetricsRange::Mode::raw && request.to - request.from > HostMetricsRange::max_raw_duration) ||
         request.buckets == 0 || request.buckets > HostMetricsRange::max_buckets) {
-        return {nullptr, "Choose a range up to 30 days and between 1 and 1200 buckets."};
+        return {{}, "Choose a range up to 30 days and between 1 and 1200 buckets."};
     }
     Buckets buckets(request);
     const auto now = floor<Milliseconds>(system_clock::now());
     const auto first = std::max(request.from, now - HostMetricsRange::retention);
     const auto last = std::min(request.to, now + 1ms);
     if (first >= last) {
-        return {buckets.json(), {}};
+        return buckets.result();
     }
     const auto directory = open_directory(archive, false);
     if (!directory) {
-        return errno == ENOENT ? HostMetricsHistoryResult{buckets.json(), {}} :
-                                 HostMetricsHistoryResult{nullptr, "The host metrics archive could not be opened safely."};
+        return errno == ENOENT ? buckets.result() :
+                                 HostMetricsHistoryResult{{}, "The host metrics archive could not be opened safely."};
     }
     for (auto day = floor<days>(first); day <= floor<days>(last - 1ms); day += days(1)) {
         for (const auto format : {ArchiveFormat::legacy, ArchiveFormat::binary}) {
             if (!read_day(directory.get(), day, milliseconds_since_epoch(first), milliseconds_since_epoch(last),
                           buckets, format)) {
-                return {nullptr, "Could not read the recorded host metrics."};
+                return {{}, "Could not read the recorded host metrics."};
             }
             if (buckets.raw_limit_exceeded) {
-                return {nullptr, {}, true};
+                return {{}, {}, true};
             }
         }
     }
-    return {buckets.json(), {}};
+    return buckets.result();
 }
 
 Json empty_metrics()

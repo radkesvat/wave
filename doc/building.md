@@ -447,6 +447,11 @@ samples locally for the **Live** charts and reports history recording as
 paused. A follower returns to the shared readings when a fresh snapshot is
 available again.
 
+The authenticated `GET /panel/metrics/minutes` endpoint serves the
+[binary minute summaries](host-metrics.md#minute-history-http-response).
+It takes `from_ms` and `to_ms` with the same time limits as the history
+endpoint below. It uses a fixed resolution and rejects `buckets` and `raw`.
+
 The authenticated `GET /panel/metrics/history` endpoint serves history
 separately from the live workspace. Pass `from_ms` and `to_ms` as UTC
 Unix milliseconds. The start is inclusive and the end is exclusive.
