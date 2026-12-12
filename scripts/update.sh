@@ -116,10 +116,7 @@ release_install_candidate() {
 }
 
 release_migrate_config_storage() {
-    # Only migrate when crossing the storage-format boundary.
-    if ! release_newer "$target" v0.0.23 || release_newer "v$current" v0.0.23; then
-        return 0
-    fi
+    # Only the target package knows every migration crossed by this update.
     if python3 -I "$candidate/.wave-run/update-archive" migrate-config-storage \
         "$candidate" "$target" --from-version "v$current" --runtime-instance "$instance_dir"; then
         return 0

@@ -154,6 +154,39 @@ link in a private recovery ZIP, and replaces the old release files. The
 update carries over saved settings, configs, and the panel address. If the
 new panel fails to start, the manager restores the previous release.
 
+### Ordered upgrades
+
+The target release runs each outstanding step in release order, including
+when you skip versions. A beta and stable release of the same version share
+the same storage format. The updater runs the target's packaged helper
+against the stopped candidate before exchanging directories. On older
+installations the new service launcher finishes any steps the installed
+updater did not know about, before starting the backend.
+
+| First release | Upgrade step | Completion marker under `.wave-run/` |
+| --- | --- | --- |
+| 0.0.24 | Move registered configuration directories and rewrite paths | `config-storage-v1` |
+| 0.0.26 | Seed private JSON recovery copies from the resulting files | `json-recovery-v1` |
+
+An upgrade from 0.0.25 runs the second step. An upgrade from 0.0.23 or
+earlier runs both steps. Each step records completion only after success.
+Retrying checks those records and resumes unfinished work. A completed
+installation no longer needs the temporary recovery ZIP to start.
+
+The second step copies the exact bytes of `wave-db.json` and each registered
+`config.json` into private recovery files. It leaves WaterWall's own
+databases and backups in place. A conflicting file at a new recovery path
+stops the update. Preserve it and resolve the conflict before retrying.
+See [JSON storage and recovery](storage.md) for the filenames and how to
+review recovered accounts. Existing [metrics history](host-metrics.md)
+remains readable and expires normally. New samples use the embedded binary
+format. Older releases cannot display those new samples after a revert.
+
+For future releases, append each format change to `MIGRATIONS` in
+[`scripts/update_archive.py`](../scripts/update_archive.py). Keep the
+`migrate-config-storage` command for older managers. Add direct, skipped
+and interrupted upgrade cases and run `python3 -B release/test-config-storage-migration.py`.
+
 ### Configuration storage migration (0.0.23 and older)
 
 When updating from Wave 0.0.23 or earlier (including beta releases) to a

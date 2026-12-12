@@ -153,7 +153,6 @@ def exchange_paths(first, second):
 
 # Configuration storage format v1. Keep this subcommand in the existing
 # update-archive payload: the <=0.0.23 updater only installs known helpers.
-STORAGE_BOUNDARY = (0, 0, 23)
 STORAGE_ID = re.compile(r"cfg-[0-9a-f]{32}\Z")
 MIGRATION_JOURNAL = ".config-storage-migration.json"
 MIGRATION_MARKER = "config-storage-v1"
@@ -188,7 +187,7 @@ def read_json_document(text, path):
     def invalid_number(_):
         raise ValueError("Non-finite JSON number.")
     try:
-        value = json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid_number)
+        value = json.loads(text.removeprefix("\ufeff"), object_pairs_hook=unique_object, parse_constant=invalid_number)
     except (ValueError, RecursionError) as error:
         raise ValueError(f"Cannot migrate invalid JSON in {path}.") from error
     if not isinstance(value, dict):
@@ -467,49 +466,98 @@ def apply_config_migration(instance, runtime_instance, plan):
     apply_migration_file(instance / "wave-db.json", database)
 
 
+def migrate_config_directories(instance, runtime_instance):
+    journal = instance / ".wave-run" / MIGRATION_JOURNAL
+    if os.path.lexists(journal):
+        plan = read_json_document(read_private_text(journal), journal)
+    else:
+        plan = plan_config_migration(instance, runtime_instance)
+        atomic_text(journal, json_text(plan))
+    apply_config_migration(instance, runtime_instance, plan)
+    print(f"Configuration storage migration complete ({len(plan['moves'])} configs).", flush=True)
+
+
+def seed_json_recovery(instance, _runtime_instance):
+    # Copy the exact committed bytes, after any directory and path rewrites.
+    # Do not rotate WaterWall's own previous-generation recovery files.
+    panel = instance / "wave-db.json"
+    text = read_private_text(panel)
+    rows = read_json_document(text, panel).get("core_configs", [])
+    if not isinstance(rows, list) or len(rows) > 64:
+        raise ValueError("Invalid core_configs registry in wave-db.json.")
+    root = instance / "configs"
+    if rows:
+        owned_directory(root)
+    if os.path.lexists(instance / ".wave-restore") or os.path.lexists(root / ".wave-draft-apply.json"):
+        raise ValueError("Finish the pending workspace or draft recovery before upgrading.")
+
+    def seed(path, contents):
+        if os.path.lexists(path.with_name(path.name + ".pending")):
+            raise ValueError(f"Unfinished recovery write for {path}.")
+        if os.path.lexists(path):
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600 or read_private_text(path) != contents):
+                raise ValueError(f"Existing recovery file conflicts with the saved data: {path}.")
+            return
+        atomic_text(path, contents)
+
+    for row in rows:
+        if not isinstance(row, dict) or not safe_storage_component(row.get("name")):
+            raise ValueError("Invalid configuration registry row.")
+        directory = root / row["name"]
+        owned_directory(directory)
+        path = directory / "config.json"
+        graph = read_private_text(path)
+        if not isinstance(read_json_document(graph, path).get("nodes"), list):
+            raise ValueError(f"Expected a nodes array in {path}.")
+        seed(directory / ".wave-config.json.backup", graph)
+    seed(instance / "wave-db.json.backup", text)
+
+
+# First release with each format (beta included), completion marker, step.
+# Older updaters only install known helpers and may invoke this by its old name.
+MIGRATIONS = (
+    ((0, 0, 24), MIGRATION_MARKER, migrate_config_directories),
+    ((0, 0, 26), "json-recovery-v1", seed_json_recovery),
+)
+
+
 def migrate_config_storage(instance, target, source=None, recovery=None, runtime_instance=None):
-    if release_numbers(target) <= STORAGE_BOUNDARY:
-        return
+    target_version = release_numbers(target)
     runtime_instance = runtime_instance or instance
     owned_directory(instance)
     state = instance / ".wave-run"
     owned_directory(state)
-    marker = state / MIGRATION_MARKER
-    journal = state / MIGRATION_JOURNAL
     fd = os.open(instance, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("Stop Wave before migrating its configuration storage.") from error
-        if os.path.lexists(marker):
-            if read_private_text(marker) != "1\n":
-                raise ValueError("Invalid configuration storage migration marker.")
-            if os.path.lexists(journal):
+        for introduced, name, migrate in MIGRATIONS:
+            if introduced > target_version:
+                break
+            marker = state / name
+            journal = state / MIGRATION_JOURNAL
+            if os.path.lexists(marker):
+                if read_private_text(marker) != "1\n":
+                    raise ValueError(f"Invalid migration marker: {marker}.")
+            else:
+                # Read a legacy updater's ZIP only if a step is pending. The ZIP
+                # may have aged out by the time the service is restarted later.
+                if source is None:
+                    source = source_version_from_recovery(recovery, runtime_instance)
+                if release_numbers(source) < introduced:
+                    print(f"Migrating Wave {name} ({source} -> {target}).", flush=True)
+                    migrate(instance, runtime_instance)
+                elif name == MIGRATION_MARKER and os.path.lexists(journal):
+                    raise ValueError("A previous configuration storage migration still needs attention.")
+                atomic_text(marker, "1\n")
+            if name == MIGRATION_MARKER and os.path.lexists(journal):
                 read_private_text(journal)
                 journal.unlink()
                 sync_directory(state)
-            return
-        if source is None:
-            source = source_version_from_recovery(recovery, runtime_instance)
-        if release_numbers(source) > STORAGE_BOUNDARY:
-            if os.path.lexists(journal):
-                raise ValueError("A previous configuration storage migration still needs attention.")
-            # A fresh installation of a newer release may not have a marker.
-            # Do not require its temporary recovery ZIP on every later boot.
-            atomic_text(marker, "1\n")
-            return
-        print(f"Migrating Wave configuration storage ({source} -> {target}).", flush=True)
-        if os.path.lexists(journal):
-            plan = read_json_document(read_private_text(journal), journal)
-        else:
-            plan = plan_config_migration(instance, runtime_instance)
-            atomic_text(journal, json_text(plan))
-        apply_config_migration(instance, runtime_instance, plan)
-        atomic_text(marker, "1\n")
-        journal.unlink()
-        sync_directory(state)
-        print(f"Configuration storage migration complete ({len(plan['moves'])} configs).", flush=True)
     finally:
         os.close(fd)
 

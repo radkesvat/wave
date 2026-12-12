@@ -221,26 +221,12 @@ edit_settings() (
 )
 
 migrate_updated_config_storage() {
-    # A <=0.0.23 manager has already installed this new manager before starting
-    # the service, but its old updater cannot call the new migration step.
-    # Use its authenticated recovery record to identify the source version.
-    if [[ -e $state_dir/config-storage-v1 || -L $state_dir/config-storage-v1 ]]; then
-        if ! private_update_file "$state_dir/config-storage-v1" 600 ||
-            [[ $(cat -- "$state_dir/config-storage-v1") != 1 ]]; then
-            fail 'Invalid configuration storage migration marker.'
-            return 1
-        fi
-        return 0
-    fi
+    # The installed updater may predate any subset of the target's steps.
+    # Let the target helper check all markers, even on a skipped release.
     [[ -e $state_dir/revert-archive || -L $state_dir/revert-archive ]] || return 0
     local target archive
     local -a previous=()
     target=$("$backend" --version) || return 1
-    # The boundary excludes 0.0.23 itself (both stable and beta).
-    if [[ $target =~ ^0[.]0[.](0|[1-9][0-9]?)(-beta)?$ ]] &&
-        (( 10#${BASH_REMATCH[1]} <= 23 )); then
-        return 0
-    fi
     if ! private_update_file "$state_dir/revert-archive" 600 ||
         ! mapfile -t previous < "$state_dir/revert-archive" || (( ${#previous[@]} != 1 )) ||
         ! private_update_file "$state_dir/update-archive" 700; then
@@ -248,8 +234,7 @@ migrate_updated_config_storage() {
         return 1
     fi
     archive=${previous[0]}
-    if [[ ! $archive =~ ^/var/tmp/wave-backup\.[[:alnum:]]{8}/backup\.zip$ ]] ||
-        ! private_update_file "$archive" 600; then
+    if [[ ! $archive =~ ^/var/tmp/wave-backup\.[[:alnum:]]{8}/backup\.zip$ ]]; then
         fail 'Configuration storage migration needs the private pre-update recovery ZIP.'
         return 1
     fi

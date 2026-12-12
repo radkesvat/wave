@@ -153,6 +153,68 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.assert_migrated(), keys)
 
+    def assert_recovery_copies(self):
+        copies = [(self.db, self.instance / "wave-db.json.backup")]
+        for row in json.loads(self.db.read_bytes())["core_configs"]:
+            folder = self.configs / row["name"]
+            copies.append((folder / "config.json", folder / ".wave-config.json.backup"))
+            self.assertFalse((folder / "users.json.backup").exists())
+        for primary, copy in copies:
+            self.assertEqual(copy.read_bytes(), primary.read_bytes())
+            self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(copy.samefile(primary))
+        self.assertEqual((self.state / "json-recovery-v1").read_text(), "1\n")
+
+    def test_skip_releases_seeds_final_paths_only_once(self):
+        result = self.invoke("v0.0.12-beta", "v0.0.26-beta")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index("config-storage-v1"), result.stdout.index("json-recovery-v1"))
+        keys = self.assert_migrated()
+        self.assert_recovery_copies()
+        stamp = (self.instance / "wave-db.json.backup").stat().st_ino
+        retry = self.invoke("v0.0.12-beta", "v0.0.26-beta")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(retry.stdout, "")
+        self.assertEqual(self.assert_migrated(), keys)
+        self.assertEqual((self.instance / "wave-db.json.backup").stat().st_ino, stamp)
+
+    def test_published_version_preserves_bytes_and_does_not_repeat_old_step(self):
+        self.assertEqual(self.invoke().returncode, 0)
+        keys = self.assert_migrated()
+        # A fresh install of the published release may lack the first marker.
+        (self.state / MARKER).unlink()
+        # A leading BOM and CRLF are accepted by the existing JSON reader.
+        for path in (self.db, self.configs / keys[1] / "config.json"):
+            path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
+        before = self.db.read_bytes()
+        result = self.invoke("v0.0.25-beta", "v0.0.26-beta")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("config-storage-v1", result.stdout)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertEqual(tuple(row["name"] for row in json.loads(before)["core_configs"]), keys)
+        self.assert_recovery_copies()
+
+    def test_interruption_between_steps_and_unsafe_recovery_destination(self):
+        # A pre-existing path must never be followed or silently replaced.
+        conflict = self.configs / self.second / ".wave-config.json.backup"
+        conflict.symlink_to("notes.txt")
+        result = self.invoke("v0.0.21", "v0.0.26-beta")
+        self.assertNotEqual(result.returncode, 0)
+        keys = self.assert_migrated()
+        self.assertFalse((self.state / "json-recovery-v1").exists())
+        conflict = self.configs / keys[1] / conflict.name
+        self.assertTrue(conflict.is_symlink())
+        conflict.unlink()
+        retry = self.invoke("v0.0.21", "v0.0.26-beta")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.assert_migrated(), keys)
+        self.assert_recovery_copies()
+
+    def test_migrations_are_declared_in_release_order(self):
+        versions, markers, _ = zip(*HELPER["MIGRATIONS"])
+        self.assertEqual(list(versions), sorted(versions))
+        self.assertEqual(len(markers), len(set(markers)))
+
     def test_old_target_does_not_migrate(self):
         result = self.invoke("v0.0.22-beta", "v0.0.23")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -234,7 +296,7 @@ class MigrationTests(unittest.TestCase):
         shutil.copyfile(SCRIPT, helper)
         helper.chmod(0o700)
         backend = self.instance / "wave-backend"
-        backend.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo 0.0.24-beta; else echo backend-started; fi\n')
+        backend.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo 0.0.26-beta; else echo backend-started; fi\n')
         backend.chmod(0o700)
         site = self.instance / "site"
         site.mkdir()
@@ -280,6 +342,28 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(migrated["name"], self.graph["name"])
         self.assertEqual(migrated["nodes"][0]["settings"]["db-path"],
                          f"configs/{first}/users.json")
+        self.assert_recovery_copies()
+
+        # The 0.0.25 updater installs the new launcher but skips its migration
+        # hook when upgrading an already migrated configuration directory.
+        (self.state / "json-recovery-v1").unlink()
+        (self.instance / "wave-db.json.backup").unlink()
+        with zipfile.ZipFile(archive) as package:
+            entries = {name: package.read(name) for name in package.namelist()}
+        with zipfile.ZipFile(archive, "w") as package:
+            for name, value in entries.items():
+                package.writestr(name, value.replace(b"0.0.23-beta", b"0.0.25-beta"))
+        result = subprocess.run(["bash", str(manager), "__run-service"],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("backend-started", result.stdout)
+        self.assertNotIn("Migrating Wave config-storage-v1", result.stdout)
+        self.assert_recovery_copies()
+        archive.unlink()
+        result = subprocess.run(["bash", str(manager), "__run-service"],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("backend-started", result.stdout)
 
     def test_legacy_recovery_archive_identifies_source_version(self):
         recovery = self.root / "recovery"
