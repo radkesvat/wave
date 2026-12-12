@@ -77,6 +77,7 @@ inline WorkspaceAction workspace_action(std::string_view action)
         {"edit_config_user", saved_users, true, account},
         {"delete_config_user", saved_users, true},
         {"reset_config_user_traffic", saved_users, true},
+        {"set_config_users_enabled", saved_users, true, account},
         {"get_live_config_user_status", live_users, false, max_request_bytes, Op::status},
         {"get_live_config_users", live_users, false, max_request_bytes, Op::list},
         {"get_live_config_user", live_users, false, max_request_bytes, Op::get},

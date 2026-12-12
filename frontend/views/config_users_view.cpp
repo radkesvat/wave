@@ -2379,6 +2379,7 @@ const UsersRosterRow* live_rate_row(const ConfigUsersState& state, const Preview
 
 void invalidate_roster_access(ConfigUsersState& state, PreviewSession& session, UsersRoster::LossCause cause)
 {
+    cancel_bulk_actions(state, session);
     using Cause = UsersRoster::LossCause;
     const bool list_denial = cause == Cause::permission && state.source == Source::live;
     const bool saved_config_error = cause == Cause::config_unverified && state.source == Source::offline;
@@ -2463,6 +2464,9 @@ void sync_roster(ConfigUsersState& state, PreviewSession& session)
         return;
     }
     state.roster_commits = roster->commits;
+    if (state.selecting && !state.bulk.open()) {
+        std::erase_if(state.selected_ids, [&](auto id) { return !roster->baseline.contains(id); });
+    }
     if (state.recent_live_id && roster->baseline.contains(state.recent_live_id)) {
         state.recent_live_id = 0;
     }
@@ -2693,7 +2697,7 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
             continue;
         }
         const auto column = columns[index];
-        ImGui::TableHeader(column_label(column));
+        ImGui::TableHeader(column == Column::options && state.selecting ? "Select" : column_label(column));
         if (column == Column::traffic_usage) {
             ImGui::SetItemTooltip("Uploaded and downloaded bytes combined, after WaterWall charge multipliers.");
         } else if (column == Column::upload_speed || column == Column::download_speed) {
@@ -2727,7 +2731,8 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
                 continue;
             }
             const auto id = std::to_string(user->id);
-            const auto selected = state.selection == id;
+            const auto selected =
+                state.selecting ? state.selected_ids.contains(user->id) : state.selection == id;
             ImGui::PushID(id.c_str());
             ImGui::TableNextRow(ImGuiTableRowFlags_None, row_height);
             if (selected) {
@@ -2746,11 +2751,11 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
                     ImGui::SetItemTooltip("This account is too large to edit in Wave.");
                 }
             }
-            if (choose) {
+            if (choose && !state.selecting) {
                 select_account(state, session, id);
             }
             if (ImGui::TableSetColumnIndex(2)) {
-                if (show_enable_control && !user->limited_detail) {
+                if (!state.selecting && show_enable_control && !user->limited_detail) {
                     ImGui::BeginDisabled(!ready);
                     if (view::toggle_switch("Enable account", enable_switch_size, enable_switch_size, user->enabled)) {
                         toggle_account(state, session, config_id, node, id, user->enabled);
@@ -2764,7 +2769,27 @@ void render_rows(ConfigUsersState& state, PreviewSession& session, int config_id
                     ImGui::PopStyleColor();
                 }
             }
-            if (ImGui::TableSetColumnIndex(3)) {
+            const bool show_actions = ImGui::TableSetColumnIndex(3);
+            if (state.selecting) {
+                const bool can_select =
+                    ready &&
+                    (selected || (!user->limited_detail && state.selected_ids.size() < UserBulkState::limit));
+                if (show_actions) {
+                    ImGui::BeginDisabled(!can_select);
+                    bool checked = selected;
+                    choose |= ImGui::Checkbox("##select", &checked);
+                    const auto label = std::format("{} account {}", selected ? "Deselect" : "Select", id);
+                    choose |= node_stats_control("button", label.c_str());
+                    ImGui::EndDisabled();
+                }
+                if (choose && can_select) {
+                    if (selected) {
+                        state.selected_ids.erase(user->id);
+                    } else {
+                        state.selected_ids.insert(user->id);
+                    }
+                }
+            } else if (show_actions) {
                 const bool options_allowed = can_lookup(state);
                 ImGui::BeginDisabled(!ready || !options_allowed);
                 if (theme::button("Actions", {-1, enable_switch_size.y})) {
@@ -3208,7 +3233,7 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
     const bool offline = state.source == Source::offline;
     const bool show_create = create || (offline && roster && roster->retained_baseline);
     const bool list = can_list(state) && session.supports_users_roster();
-    const bool lookup = (!list || list_stale(roster) || !state.list_error.empty()) &&
+    const bool lookup = !state.selecting && (!list || list_stale(roster) || !state.list_error.empty()) &&
                         can_lookup(state) && state.source == Source::live;
     const auto draw_search = [&](float width) {
         ImGui::SetNextItemWidth(width);
@@ -3225,7 +3250,8 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
     };
     if (show_create) {
         next_control(view::button_width("Create User"));
-        ImGui::BeginDisabled(!create || !session.ready() || pending || state.mutation_uncertain);
+        ImGui::BeginDisabled(!create || !session.ready() || pending || state.mutation_uncertain ||
+                             state.selecting);
         if (theme::button("Create User")) {
             select_user(state, Editor::add);
         }
@@ -3237,7 +3263,7 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
     }
     if (status) {
         next_control(view::button_width("Database status"));
-        ImGui::BeginDisabled(state.status_request.has_value() || !session.ready());
+        ImGui::BeginDisabled(state.status_request.has_value() || !session.ready() || state.selecting);
         if (theme::button("Database status")) {
             state.status_open = true;
             state.status_error.clear();
@@ -3281,12 +3307,32 @@ void render_toolbar(ConfigUsersState& state, PreviewSession& session, int config
         }
         ImGui::EndDisabled();
     }
+    ImGui::BeginDisabled(state.selecting);
     render_node_options_button(state, session, config_id, node, previous || lookup);
+    ImGui::EndDisabled();
     if (lookup && !allowed(state, "list-users")) {
         view::wrapped("Browsing and name search require listing access.", Color::secondary_text);
     }
     if (list && !state.status_open) {
         render_user_filters(state);
+        if (state.selecting || (can_edit(state) && can_lookup(state) && user_field("enabled").is_object())) {
+            const char* label = state.selecting ? "Cancel selection" : "Select";
+            same_line_if_fits(view::button_width(label));
+            const bool available =
+                state.selecting || (session.ready() && roster && roster->fresh && roster->sequence &&
+                                    !pending && !state.mutation_uncertain);
+            ImGui::BeginDisabled(!available);
+            const bool clicked = theme::button(label);
+            if ((node_stats_control("button", state.selecting ? label : "Select accounts") || clicked) &&
+                available && !state.bulk.open()) {
+                if (state.selecting) {
+                    cancel_bulk_actions(state, session);
+                } else {
+                    state.selecting = true;
+                }
+            }
+            ImGui::EndDisabled();
+        }
     }
     if (list && narrow) {
         draw_search(-1);
@@ -3316,7 +3362,9 @@ void render_user_roster(ConfigUsersState& state, PreviewSession& session, int co
     render_user_notices(state, session, progress ? std::string_view{} : notice);
     const bool accessible = state.source == Source::offline || state.source == Source::live;
     if (accessible) {
+        ImGui::BeginDisabled(state.bulk.open());
         render_toolbar(state, session, config_id, node, roster, narrow);
+        ImGui::EndDisabled();
         roster = session.users_roster(state.subscription);
         state.query.update(state.binding_error.empty() ? roster : nullptr, emscripten_get_now());
     } else {
@@ -3326,6 +3374,9 @@ void render_user_roster(ConfigUsersState& state, PreviewSession& session, int co
         render_node_options_button(state, session, config_id, node, !session.ready());
     }
     const auto* rows = state.binding_error.empty() ? roster : nullptr;
+    if (state.selecting && render_bulk_actions(state, session, rows)) {
+        return;
+    }
     render_roster_status(state, session, rows, progress ? notice : std::string_view{});
     if (state.status_open) {
         if (ImGui::BeginChild("Database status panel", {0, 0}, ImGuiChildFlags_Borders)) {
@@ -3715,6 +3766,7 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
     state.list_permitted = list_permitted;
     const bool live_lookup_revoked = source == Source::live && previously_lookup && !can_lookup(state);
     if (scope_changed || connection_lost || live_lookup_revoked) {
+        cancel_bulk_actions(state, session);
         session.unsubscribe_users_roster(state.subscription);
         state.editable = false;
         state.query.dirty = true;
@@ -3790,6 +3842,9 @@ void sync_config_users(ConfigUsersState& state, PreviewSession& session, const J
 
 void hide_config_users(ConfigUsersState& state, PreviewSession& session)
 {
+    if (state.selecting) {
+        cancel_bulk_actions(state, session);
+    }
     if (state.drawer_closing || state.editor == Editor::options || state.editor == Editor::share ||
         confirming_roster_action(state.editor)) {
         select_user(state, Editor::none);
@@ -3946,6 +4001,9 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
             append("Compact rows.");
         }
     }
+    if (state.selecting) {
+        append(describe_bulk_actions(state));
+    }
     const auto* rows = state.binding_error.empty() ? roster : nullptr;
     if (const auto* selected = find_row(rows, state.selection)) {
         append("Selected account " + account_summary(*selected, rows->clock, state.source,
@@ -3973,6 +4031,7 @@ std::string describe_config_users(const ConfigUsersState& state, const PreviewSe
 
 void abandon_config_users(ConfigUsersState& state, PreviewSession& session)
 {
+    cancel_bulk_actions(state, session);
     unconfirmed_create(state, session);
     session.unsubscribe_users_roster(state.subscription);
     session.abandon(state.detail_request);

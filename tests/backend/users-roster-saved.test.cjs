@@ -926,3 +926,74 @@ test('delivers only changed saved rows across bursts and pinned roster transfers
     }
     await recordMemory(t, fixture, 'Two live saved subscriptions across the bursts and pinned transfers');
 });
+
+test('changes saved users in one batch, rotates the primary once and sends only changed rows', async t => {
+    const fixture = await authFixture(t, undefined, { encrypted: false });
+    await fixture.start();
+    const first = await openPreview(t, fixture.origin, await fixtureSession(fixture));
+    const second = await openPreview(t, fixture.origin, await fixtureSession(fixture, { setup: false }));
+    const created = await requestPreview(first.socket, 'create_core_config', { name: 'Batch edit', add_auth_nodes: true });
+    assert.equal(created.ok, true, created.feedback);
+    const [profile] = created.data.server.core.configs;
+    const [node] = profile.auth_nodes;
+    const { source, run_id, database_generation } = profile.users_access[node];
+    const scope = { config_id: profile.id, node, source, run_id, database_generation };
+    const { result: { config } } = await requestPreview(first.socket, 'get_core_config', { id: profile.id });
+    const file = join(dirname(fixture.backend), config.nodes.find(entry => entry.name === node).settings['db-path']);
+    const backup = file + '.backup';
+    const maxId = '18446744073709551615';
+    const users = [
+        { id: '1', password: 'one', stats: { traffic: { u: '83' } } },
+        { id: '2', password: 'two', enabled: false },
+        { id: maxId, pass: 'three', enabled: true },
+        { id: '4', password: 'four', enabled: true },
+        { id: '5', password: 'five', notes: 'x'.repeat(16384) },
+    ];
+    const original = JSON.stringify({ users }, null, 2) + '\n';
+    await writeFile(file, original);
+    const older = '{"users":[]}\n';
+    await writeFile(backup, older, { mode: 0o600 });
+
+    const action = 'set_config_users_enabled';
+    const input = { ...scope, roster: true, user_ids: [maxId, '99', '2', '1', '5'], enabled: false };
+    for (const invalid of [
+        { user_ids: [] }, { user_ids: ['1', '1'] }, { user_ids: ['1', '0'] }, { user_ids: ['1', 2] },
+        { user_ids: Array.from({ length: 501 }, (_, i) => String(i + 1)) },
+        { enabled: 'false' }, { run_id: 'outdated' },
+    ]) {
+        const reply = await requestPreview(first.socket, action, { ...input, ...invalid });
+        assert.equal(reply.ok, false);
+        assert.equal(await readFile(file, 'utf8'), original);
+        assert.equal(await readFile(backup, 'utf8'), older);
+    }
+
+    const viewers = [first, second].map(({ socket, schematicRevision }) => watch(socket, schematicRevision));
+    const initial = await Promise.all(viewers.map(viewer => {
+        viewer.subscribe('batch', scope);
+        return transfer(viewer, 'batch');
+    }));
+    assert.deepEqual(await viewers[0].action(action, input), { outcomes: [
+        { user_id: maxId, outcome: 'applied' }, { user_id: '99', outcome: 'missing' },
+        { user_id: '2', outcome: 'unchanged' }, { user_id: '1', outcome: 'applied' },
+        { user_id: '5', outcome: 'too_large' },
+    ] });
+    for (const [i, viewer] of viewers.entries()) {
+        const delta = await transfer(viewer, 'batch', initial[i].nextOffset);
+        assert.equal(delta.base, initial[i].sequence);
+        assert.equal(BigInt(delta.sequence), BigInt(delta.base) + 1n);
+        assert.deepEqual(delta.removed, []);
+        assert.deepEqual(delta.rows.map(row => [row.id, row.enabled]).sort(), [['1', false], [maxId, false]]);
+    }
+    users[0].enabled = users[2].enabled = false;
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { users });
+    assert.equal(await readFile(backup, 'utf8'), original);
+
+    // The full batch of 20-digit IDs exceeds the ordinary workspace request limit.
+    const user_ids = Array.from({ length: 500 }, (_, i) => String(BigInt(maxId) - BigInt(i)));
+    const before = await stat(file);
+    assert.deepEqual(await viewers[0].action(action, { ...input, user_ids }), {
+        outcomes: user_ids.map(user_id => ({ user_id, outcome: user_id === maxId ? 'unchanged' : 'missing' })),
+    });
+    assert.equal((await stat(file)).ino, before.ino);
+    assert.equal(await readFile(backup, 'utf8'), original);
+});

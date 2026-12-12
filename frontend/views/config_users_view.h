@@ -1,6 +1,7 @@
 #pragma once
 
 #include "browser_ui.h"
+#include "config_users_bulk.h"
 #include "preview_session.h"
 #include "user_share_qr.h"
 #include "user_share_template.h"
@@ -121,6 +122,9 @@ struct ConfigUsersState {
     users::Query query;
     std::vector<users::Filters> saved_filters;
     bool compact_rows = false;
+    UserBulkState bulk;
+    std::set<std::uint64_t> selected_ids;
+    bool selecting = false;
     nlohmann::json selected_user;
     nlohmann::json review_user;
     nlohmann::json database_status;

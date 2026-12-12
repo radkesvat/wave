@@ -935,6 +935,46 @@ std::string account_revision(std::span<const unsigned char> key, const Json& row
     return revision;
 }
 
+CoreConfigUsers::Result set_users_enabled(const Json& input, Json& rows, const UserIndex& index)
+{
+    const auto& ids = schematic_field(input, "user_ids");
+    const auto& enabled = schematic_field(input, "enabled");
+    if (!ids.is_array() || ids.empty() || ids.size() > 500 || !enabled.is_boolean()) {
+        throw UserError("Select 1 to 500 accounts and choose whether to enable them.");
+    }
+    std::set<std::uint64_t> seen;
+    auto outcomes = Json::array();
+    auto changes = Json::array();
+    const auto apply = [&](const Json& id) {
+        const auto number = id.is_string() ? unsigned_value(id, false) : std::nullopt;
+        if (!number || *number == 0 || !seen.insert(*number).second) {
+            throw UserError("Select distinct, nonzero account IDs.");
+        }
+        const auto row = index.find(*number);
+        if (row == index.end()) {
+            return "missing";
+        }
+        auto& record = rows.at(row->second);
+        auto user = public_user(record);
+        if (user.at("enabled") == enabled) {
+            return "unchanged";
+        }
+        user["enabled"] = enabled;
+        if (oversized_user(user)) {
+            return "too_large";
+        }
+        // Only this flag changes, so uniqueness and network indexes remain valid.
+        patch_fields(record, {{"enabled", enabled}}, user_fields);
+        changes.push_back({{"user_id", id}, {"user", make_users_roster_row(user)}});
+        return "applied";
+    };
+    for (const auto& id : ids) {
+        outcomes.push_back({{"user_id", id}, {"outcome", apply(id)}});
+    }
+    return {true, changes.empty() ? "No saved accounts changed." : "Saved account changes.",
+            {{"outcomes", std::move(outcomes)}}, std::move(changes)};
+}
+
 } // namespace
 
 CoreConfigUsers::StatsFileRevision::StatsFileRevision(const struct stat& info)
@@ -1265,7 +1305,8 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
     const bool create = action == "create_config_user";
     const bool edit = action == "edit_config_user";
     const bool reset_traffic = action == "reset_config_user_traffic";
-    if (!list && !detail && !read_password && !create && !edit && !reset_traffic &&
+    const bool batch = action == "set_config_users_enabled";
+    if (!list && !detail && !read_password && !create && !edit && !reset_traffic && !batch &&
         action != "delete_config_user") {
         return {false, "Unknown AuthenticationServer user action."};
     }
@@ -1341,6 +1382,13 @@ CoreConfigUsers::Result CoreConfigUsers::execute(std::string_view action, std::s
             }
             return result;
         };
+        if (batch) {
+            auto result = set_users_enabled(input, rows, index);
+            if (result.roster_change.empty()) {
+                return result;
+            }
+            return save(std::move(result));
+        }
         Json patch;
         if (create || edit) {
             const auto user = input.find("user");

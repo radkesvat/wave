@@ -1672,3 +1672,102 @@ test('keeps the active Add user field visible above the phone keyboard', async (
         await page.close();
     }
 });
+
+test('previews exact IDs before one saved batch and reports skipped accounts', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const press = name => page.getByRole('button', { name, exact: true }).press('Enter', { timeout });
+    try {
+        const { preview, scope } = await openRosterFixture(page);
+        const { subscription } = await preview.rosterAction(0);
+        const ids = ['9007199254740993', '18446744073709551615'];
+        const rows = [...ids.map(id => ({ id, enabled: true })), { id: '2', enabled: false }];
+        await preview.roster(subscription, rows);
+        await status(page, /Saved · 3 users/);
+        await press('Select accounts');
+        await press('Select filtered');
+        await status(page, /3 selected/);
+        await press('Disable selected');
+        await status(page, /Disable 2 of 3 selected accounts/);
+        await press('Back to selection');
+        await status(page, /3 selected/);
+        assert.equal(preview.actions.length, 1, 'Backing out of preview does not edit users.');
+        await press('Disable selected');
+        await status(page, /Disable 2 of 3 selected accounts/);
+        await preview.roster(subscription, [{ id: '1', enabled: true }], {
+            sequence: '2', base_sequence: '1', total: 4,
+        });
+        await press('Confirm disable');
+        const batch = await preview.action(1);
+        assertRequest(batch.request, { action: 'set_config_users_enabled', ...scope, roster: true,
+            enabled: false, user_ids: ids });
+        batch.reply({ result: { outcomes: [
+            { user_id: ids[0], outcome: 'applied' }, { user_id: ids[1], outcome: 'missing' },
+        ] } });
+        await status(page, /1 applied · 1 unchanged · 1 to review/);
+        await press('Done');
+        await status(page, /Saved · 4 users/);
+        assert.equal(preview.actions.length, 2);
+    } finally {
+        await page.close();
+    }
+});
+
+test('bulk live changes use fresh tokens in sequence and stop after an unknown outcome', async () => {
+    const page = await workspace.browser.newPage({ viewport: coreDesktop });
+    const press = name => page.getByRole('button', { name, exact: true }).press('Enter', { timeout });
+    try {
+        const { preview, scope, entry } = await openRosterFixture(page, 'live');
+        const { subscription } = await preview.rosterAction(0);
+        const rows = ['1', '2', '3', '4'].map(id => ({ id, enabled: false }));
+        await preview.roster(subscription, rows);
+        await status(page, /Live · 4 users/);
+        await press('Select accounts');
+        await press('Select filtered');
+        await status(page, /4 selected/);
+        await press('Enable selected');
+        await status(page, /Enable 4 of 4 selected accounts/);
+        await press('Confirm enable');
+        let index = 1;
+        for (const [i, outcome] of ['conflict', 'applied', 'unknown'].entries()) {
+            const user = rows[i];
+            const token = ('a' + i).repeat(24);
+            const read = await preview.action(index++);
+            assertRequest(read.request, { action: 'get_live_config_user', ...scope, user_id: user.id });
+            read.reply({ result: { user, if_match: token } });
+            const edit = await preview.action(index++);
+            assertRequest(edit.request, { action: 'edit_live_config_user', ...scope, user_id: user.id,
+                if_match: token, user: { enabled: true } });
+            edit.reply({ ok: outcome === 'applied', result: { user_id: user.id, outcome } });
+        }
+        await status(page, /1 applied · 0 unchanged · 3 to review/);
+        assert.equal(preview.actions.length, index, 'No retries or further writes after an uncertain change.');
+
+        await press('Done');
+        await press('Select accounts');
+        await press('Select account 4');
+        await status(page, /1 selected/);
+        await press('Enable selected');
+        await press('Confirm enable');
+        const stopped = await preview.action(index++);
+        await press('Stop after current request');
+        stopped.reply({ result: { user: rows[3], if_match: 'bb'.repeat(24) } });
+        await status(page, /0 applied · 0 unchanged · 1 to review/);
+        assert.equal(preview.actions.length, index, 'A stopped lookup cannot start another write.');
+
+        await press('Done');
+        await press('Select accounts');
+        await press('Select account 4');
+        await status(page, /1 selected/);
+        await press('Enable selected');
+        await press('Confirm enable');
+        const lookup = await preview.action(index++);
+        entry.users_access.staff.run_id = 'next-run';
+        await preview.broadcast();
+        await status(page, /Loading users/);
+        lookup.reply({ result: { user: rows[3], if_match: 'aa'.repeat(24) } });
+        await settleCanvas(page);
+        assert.equal(preview.actions.length, index, 'A reply from another run cannot authorize a change.');
+    } finally {
+        await page.close();
+    }
+});

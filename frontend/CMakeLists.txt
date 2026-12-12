@@ -95,6 +95,7 @@ add_executable(wave
     views/config_graph_changes.cpp
     views/config_json_import.cpp
     views/config_nodes_view.cpp
+    views/config_users_bulk.cpp
     views/config_users_view.cpp
     views/user_share_template_view.cpp
     views/config_workspace_view.cpp

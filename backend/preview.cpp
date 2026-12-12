@@ -4811,7 +4811,7 @@ class Workspace {
         }
         const auto& node = target->get_ref<const std::string&>();
         const auto* binding = offline_users_binding(config, node);
-        if ((action == "get_config_user" || action == "reset_config_user_traffic" ||
+        if ((action == "get_config_user" || action == "reset_config_user_traffic" || action == "set_config_users_enabled" ||
              schematic_field(input, "roster") == true || input.contains("source") || input.contains("run_id")) &&
             (!binding || schematic_field(input, "source") != "offline" ||
              schematic_field(input, "run_id") != offline_users_run_id(config, node, *binding))) {
