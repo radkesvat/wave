@@ -663,6 +663,7 @@ test('delivers only changed saved rows across bursts and pinned roster transfers
             rows: transfers.flatMap(delta => delta.rows),
             removed: transfers.flatMap(delta => delta.removed),
             bytes: frames.reduce((sum, entry) => sum + entry.bytes, 0),
+            transfers,
             deltas: transfers.length,
         };
     }
@@ -695,12 +696,13 @@ test('delivers only changed saved rows across bursts and pinned roster transfers
         const pinnedBegin = await second.wait(position[1], frame => frame.type === rosterType &&
             frame.subscription === subscriptions[1] && frame.event === 'begin');
         assert.equal(pinnedBegin.frame.base_sequence, String(sequence));
-        const writes = [addTransient(), edit('1', `${label} temporary`), edit('1', `${label} 1`)];
+        const writes = [['1001', 'Transient'], ['1', `${label} temporary`], ['1', `${label} 1`]];
         if (keepEdit) {
-            writes.push(edit('2', `${label} intermediate`), edit('2', `${label} final`));
+            writes.push(['2', `${label} intermediate`], ['2', `${label} final`]);
         }
-        writes.push(deleteTransient());
-        await Promise.all(writes);
+        writes.push(['1001', null]);
+        await Promise.all(writes.map(([id, name]) =>
+            id === '1001' ? (name === null ? deleteTransient() : addTransient()) : edit(id, name)));
         const pinned = await transfer(second, subscriptions[1], position[1]);
         assert.equal(pinned.rows.length, 1000);
         assert.ok(pinned.chunks > 1);
@@ -711,11 +713,26 @@ test('delivers only changed saved rows across bursts and pinned roster transfers
             catchUp(second, subscriptions[1], pinned.nextOffset, pinned.sequence, endSequence),
         ]);
         assert.ok(otherViewer.rows.length >= 1000);
-        assert.deepEqual(delayed.rows.map(row => [row.id, row.name]), keepEdit ? [['2', `${label} final`]] : []);
-        assert.deepEqual(delayed.removed, []);
-        assert.equal(delayed.deltas, 1);
-        t.diagnostic(`After a pinned ${pinned.chunks}-chunk delta, ${writes.length} writes coalesced to ` +
-            `${delayed.rows.length} changed IDs, no removals and ${delayed.bytes} payload bytes.`);
+        // The socket may finish its transfer before all disk writes commit.
+        // Each delivery must contain exactly the net change since its own
+        // base, including an empty delta if every intervening edit reverted.
+        const visible = new Map([['1', `${label} 1`], ['2', `${label} 2`]]);
+        let applied = 0;
+        for (const delta of delayed.transfers) {
+            const before = new Map(visible);
+            const through = Number(BigInt(delta.sequence) - BigInt(pinned.sequence));
+            for (; applied < through; applied++) {
+                const [id, name] = writes[applied];
+                if (name === null) visible.delete(id);
+                else visible.set(id, name);
+            }
+            const changes = [...visible].filter(([id, name]) => before.get(id) !== name);
+            assert.deepEqual(delta.rows.map(row => [row.id, row.name]).sort(), changes.sort());
+            assert.deepEqual(delta.removed, [...before.keys()].filter(id => !visible.has(id)));
+        }
+        assert.deepEqual([...visible], [['1', `${label} 1`], ['2', keepEdit ? `${label} final` : `${label} 2`]]);
+        t.diagnostic(`After a pinned ${pinned.chunks}-chunk delta, ${writes.length} writes produced ` +
+            `${delayed.deltas} deltas and ${delayed.bytes} payload bytes.`);
         sequence = endSequence;
     }
     await recordMemory(t, fixture, 'Two live saved subscriptions across the bursts and pinned transfers');

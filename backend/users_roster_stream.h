@@ -3,23 +3,12 @@
 #include "users_roster.h"
 
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace wave {
-
-struct UsersRosterVersion {
-    using Rows = std::map<std::string, std::shared_ptr<const std::string>, std::less<>>;
-    std::uint64_t sequence = 0;
-    std::size_t bytes = 0;
-    Rows rows;
-
-    bool insert(const nlohmann::json& row);
-    void erase(std::string_view id);
-};
 
 struct UsersRosterDelta {
     std::uint64_t base_sequence;

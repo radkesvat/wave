@@ -53,6 +53,8 @@ constexpr std::string_view waterwall_users_operation_name(WaterWallUsersOperatio
     return {};
 }
 
+inline constexpr std::size_t waterwall_users_max_list_limit = 100;
+
 struct WaterWallUsersRequest {
     WaterWallUsersOperation operation;
     std::string id;

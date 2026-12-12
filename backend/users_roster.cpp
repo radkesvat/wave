@@ -148,16 +148,15 @@ struct Walk {
 
 Walk scan(const Request& request, const Current& current, const std::optional<WaterWallUsersRevisions>& previous)
 {
-    UsersRosterRows rows;
+    auto version = std::make_shared<UsersRosterVersion>();
     std::set<std::string, std::less<>> cursors;
     std::string cursor;
-    std::size_t bytes = 0;
     std::optional<WaterWallUsersRevisions> first;
     std::uint64_t last_stats = 0;
     UsersRosterClock clock;
     bool follow_up = false;
     while (current()) {
-        auto reply = request({.operation = Op::list, .cursor = cursor});
+        auto reply = request({.operation = Op::list, .cursor = cursor, .list_limit = waterwall_users_max_list_limit});
         if (!current()) {
             break;
         }
@@ -188,27 +187,28 @@ Walk scan(const Request& request, const Current& current, const std::optional<Wa
         follow_up |= revisions.stats != first->stats;
         clock = clock_sample(revisions);
 
-        if (!valid_page_count(reply, rows.size())) {
+        if (!valid_page_count(reply, version->rows.size())) {
             return {.result = invalid_roster()};
         }
-        for (const auto& entry : reply.result.at("users")) {
-            auto row = make_users_roster_row(entry);
+        if (revisions.count > max_users_roster_rows) {
+            return {.result = unavailable("The WaterWall user list exceeds Wave's 100,000-account roster limit.")};
+        }
+        // The API adapter already validates each field and returns only the
+        // summary fields, with decimal numbers in their canonical string form.
+        for (const auto& row : reply.result.at("users")) {
             const auto id = text(field(row, "id"));
-            if (id.empty() || rows.contains(id)) {
+            if (id.empty() || version->rows.contains(id)) {
                 return {.result = invalid_roster()};
             }
-            const auto size = row.dump().size();
-            if (rows.size() == max_users_roster_rows || size > max_users_roster_bytes - bytes) {
-                return {.result = unavailable("The WaterWall user list exceeds Wave's roster size limit.")};
+            if (!version->insert(row)) {
+                return {.result = unavailable("The WaterWall user list exceeds Wave's 32 MiB summary limit.")};
             }
-            bytes += size;
-            rows.emplace(std::string(id), std::move(row));
         }
         const auto& next = field(reply.result, "next_cursor");
         if (next.is_null()) {
             // At least the first page's statistics revision is represented throughout this walk.
             // A newer revision might have changed an account in a page already visited.
-            return {.result = {.rows = std::move(rows), .clock = clock},
+            return {.result = {.version = std::move(version), .clock = clock},
                     .covered = std::move(first), .follow_up = follow_up};
         }
         cursor = text(next);

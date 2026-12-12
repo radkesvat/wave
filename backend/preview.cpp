@@ -1078,8 +1078,15 @@ class Preview {
             if (roster.id.empty()) {
                 continue;
             }
-            auto update = next_users_roster_frame(roster);
-            if (!update.payload.empty()) {
+            // Yield to incoming commands after the first chunk, then after
+            // every 1 MiB or a slow send. A small delta can finish in one pass.
+            const int burst = roster.transfer ? 8 : 2;
+            const auto deadline = std::chrono::steady_clock::now() + 20ms;
+            for (int sent = 0; sent < burst || (roster.transfer && roster.transfer->will_end()); ++sent) {
+                auto update = next_users_roster_frame(roster);
+                if (update.payload.empty()) {
+                    break;
+                }
                 if (!session()) {
                     socket.close(httplib::ws::CloseStatus::PolicyViolation, "Session ended.");
                     return;
@@ -1090,6 +1097,10 @@ class Preview {
                 if (update.completes_transfer) {
                     roster.delivered = roster.transfer->version();
                     roster.transfer.reset();
+                    break;
+                }
+                if (!roster.transfer || std::chrono::steady_clock::now() >= deadline) {
+                    break;
                 }
             }
         }
@@ -1578,14 +1589,6 @@ class Preview {
         };
         UsersRosterPoll result;
         auto reader = target.reader;
-        auto version = std::make_shared<UsersRosterVersion>();
-        const auto append = [&](const Json& row) {
-            if (!version->insert(row)) {
-                result.error = "The user list exceeds Wave's roster size limit.";
-                return false;
-            }
-            return true;
-        };
         if (target.scope.live) {
             bool has_status = false;
             {
@@ -1614,16 +1617,13 @@ class Preview {
             result.clock = read.clock;
             result.error = std::move(read.error);
             result.loss = read.loss;
-            if (!read.rows) {
+            if (!read.version) {
                 return result;
             }
-            for (const auto& entry : *read.rows) {
-                if (!append(entry.second)) {
-                    return result;
-                }
-            }
+            result.version = std::move(read.version);
         } else {
-            const auto read = config_users_.load_roster(target.config_name, target.database);
+            result.version = std::make_shared<UsersRosterVersion>();
+            const auto read = config_users_.load_roster(target.config_name, target.database, *result.version);
             if (!read.success) {
                 return {.error = read.message,
                         .loss = read.database_unavailable ? std::optional(UsersRosterLoss::identity) : std::nullopt};
@@ -1631,17 +1631,11 @@ class Preview {
             const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             result.clock.wall_time_ms = static_cast<std::uint64_t>(std::max<std::int64_t>(0, wall));
-            for (const auto& row : read.result) {
-                if (!append(row)) {
-                    return result;
-                }
-            }
         }
         if (previous) {
-            result.delta = compare_and_share_users_rosters(*previous, *version);
+            result.delta = compare_and_share_users_rosters(*previous, *result.version);
         }
         target.reader = std::move(reader);
-        result.version = std::move(version);
         return result;
     }
 

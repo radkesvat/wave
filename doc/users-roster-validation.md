@@ -73,6 +73,14 @@ a producer usage report.
 
 ## Catch-up and recovery regressions
 
+The live transport fixture checks that a passive viewer receives 5,000
+summaries in 50 full WaterWall pages. It measures delivery from the first
+`begin` frame through `end` to catch a socket read timeout between every
+pair of chunks. A second node returns just 37 rows per page to exercise
+short pages, shared polling and a workspace command during transfer. An
+oversized reported total stops the read on the first page without publishing
+partial rows.
+
 The saved burst fixture loaded 1,000 accounts in two independent sign-ins.
 Two edits delivered exactly two changed IDs to each viewer. The writer
 received 1,294 WebSocket payload bytes across two deltas, and the passive viewer

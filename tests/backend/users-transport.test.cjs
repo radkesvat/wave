@@ -304,7 +304,7 @@ function rosterCore({ profileName, listNode, statusNode }) {
             record({ id, node, operation, body, time: Date.now(), mode: control.mode });
             const config = control.config ?? 1;
             let stats = control.stats ?? 1;
-            const count = control.count ?? (node === listNode ? 1000 : 2);
+            const count = control.count ?? (node === listNode ? 1000 : 5000);
             const offset = body.cursor ? Number.parseInt(body.cursor, 16) - 1 : 0;
             const cursor = position => (position + 1).toString(16).padStart(64, '0');
             const token = config.toString(16).padStart(48, control.mode === 'new-instance' ? 'b' : '0');
@@ -322,7 +322,7 @@ function rosterCore({ profileName, listNode, statusNode }) {
             }
 
             if (node === listNode && control.mode === 'mixed') {
-                if (!firstMixedPageSent && operation === 'list-users' && body.limit === 50 && !offset) {
+                if (!firstMixedPageSent && operation === 'list-users' && body.limit === 100 && !offset) {
                     firstMixedPageSent = true;
                 } else if (firstMixedPageSent) {
                     stats += 1;
@@ -346,8 +346,9 @@ function rosterCore({ profileName, listNode, statusNode }) {
                 staleCursorSent = true;
                 result({ error: { code: 'stale_cursor' } });
             } else {
-                // The management limit is an upper bound. Force short nonterminal pages.
-                const end = Math.min(offset + Math.min(body.limit, 37), count);
+                // Exercise full pages and short nonterminal pages on different nodes.
+                const pageSize = node === listNode ? Math.min(body.limit, 37) : body.limit;
+                const end = Math.min(offset + pageSize, count);
                 const users = [];
                 for (let i = offset; i < end; ++i) {
                     const record = control.mode === 'duplicate' && offset && i === offset ? 0 : i;
@@ -367,7 +368,7 @@ function rosterCore({ profileName, listNode, statusNode }) {
             }
             if (node === statusNode && operation === 'status' && control.delay) {
                 setTimeout(send, control.delay);
-            } else if (node === listNode && control.mode === 'initial' && !offset && body.limit === 50) {
+            } else if (node === listNode && control.mode === 'initial' && !offset && body.limit === 100) {
                 setTimeout(send, 240);
             } else {
                 send();
@@ -514,7 +515,7 @@ test('shares complete live rosters, reconciles mixed revisions, and retains only
         assert.deepEqual(baseline.removed, []);
     }
     assert.deepEqual(initial[0].rows, initial[1].rows);
-    const traversal = (await reads(listNode)).filter(request => request.body.limit === 50);
+    const traversal = (await reads(listNode)).filter(request => request.body.limit === 100);
     assert.equal(traversal.length, Math.ceil(1000 / 37));
     assert.equal(traversal.filter(request => !request.body.cursor).length, 1);
 
@@ -523,7 +524,7 @@ test('shares complete live rosters, reconciles mixed revisions, and retains only
     const resynced = await second.transfer(missedChunkFrom);
     assert.equal(resynced.begin.base_sequence, undefined);
     assert.deepEqual(resynced.rows, initial[1].rows);
-    assert.deepEqual((await reads(listNode)).filter(request => request.body.limit === 50), traversal);
+    assert.deepEqual((await reads(listNode)).filter(request => request.body.limit === 100), traversal);
 
     const unchangedFrom = second.frames.length;
     const probes = await waitFor(async () => (await reads(listNode)).filter(request => request.body.limit === 1),
@@ -536,7 +537,17 @@ test('shares complete live rosters, reconciles mixed revisions, and retains only
 
     const status = await viewer('status-viewer', statusNode);
     status.subscribe();
-    assert.equal((await status.transfer()).rows.length, 2);
+    await status.event('begin');
+    const deliveryStart = performance.now();
+    await status.event('end');
+    const elapsed = Math.round(performance.now() - deliveryStart);
+    const baseline = await status.transfer();
+    assert.equal(baseline.rows.length, 5000);
+    assert.equal((await reads(statusNode)).filter(request => request.operation === 'list-users').length, 50);
+    assert.ok(baseline.chunks.length > 8);
+    assert.ok(elapsed < baseline.chunks.length * 70,
+        `A passive viewer waited ${elapsed} ms for ${baseline.chunks.length} chunks. Check for per-frame read timeouts.`);
+    t.diagnostic(`5,000 live accounts delivered to an idle socket in ${elapsed} ms across ${baseline.chunks.length} chunks.`);
     const unauthorized = await viewer('unauthorized-viewer', blockedNode);
     unauthorized.subscribe();
     await unauthorized.wait(frame => frame.type === 'users_roster' && frame.event === 'state' &&
@@ -586,12 +597,17 @@ test('shares complete live rosters, reconciles mixed revisions, and retains only
         assert.deepEqual(delta.removed, []);
     }
 
-    const malformedWalks = ['duplicate', 'loop', 'wrong-total', 'stats-backward'];
+    const malformedWalks = ['duplicate', 'loop', 'wrong-total', 'stats-backward', 'too-large'];
     for (const [i, mode] of malformedWalks.entries()) {
         const from = second.frames.length;
-        await update(listNode, { mode, config: i + 2, stats: 4, aliceUsage });
+        await update(listNode, { mode, config: i + 2, stats: 4, aliceUsage, count: mode === 'too-large' ? 100001 : 1000 });
         second.refresh();
-        await second.state('stale', from);
+        const stale = await second.state('stale', from);
+        if (mode === 'too-large') {
+            assert.match(stale.message, /100,000-account/);
+            assert.ok(!(await reads(listNode)).some(entry => entry.mode === mode && entry.body.cursor),
+                'Stop an oversized traversal at the first page.');
+        }
         assert.ok(second.frames.slice(from).every(frame => frame.event !== 'chunk'));
         const recoveryFrom = second.frames.length;
         const recovery = second.state('ready', recoveryFrom);
@@ -613,16 +629,24 @@ test('shares complete live rosters, reconciles mixed revisions, and retains only
     assert.equal(edited.rows[0].name, 'Renamed account');
     assert.deepEqual(edited.removed, ['1000']);
     assert.ok((await reads(listNode)).filter(request => request.mode === 'stale-cursor' &&
-        request.body.limit === 50 && !request.body.cursor).length >= 2);
+        request.body.limit === 100 && !request.body.cursor).length >= 2);
 
+    const firstReplacedFrom = first.frames.length;
     const replacedFrom = second.frames.length;
     await update(listNode, { mode: 'new-instance', config: editedConfig, stats: 4, count: 999,
         name: 'Replacement account' });
     assert.equal((await second.state('lost', replacedFrom)).cause, 'identity');
+    assert.equal((await first.state('lost', firstReplacedFrom)).cause, 'identity');
     assert.ok(second.frames.slice(replacedFrom).every(frame => frame.event !== 'chunk'));
+    // Both subscriptions are still active. Let the slower socket finish this
+    // authorized baseline before counting frames from the permission-loss test.
+    const firstReplacementFrom = first.frames.length;
     const replacementFrom = second.frames.length;
     second.refresh();
-    const replacement = await second.transfer(replacementFrom);
+    const [peerReplacement, replacement] = await Promise.all([
+        first.transfer(firstReplacementFrom), second.transfer(replacementFrom),
+    ]);
+    assert.deepEqual(peerReplacement.rows, replacement.rows);
     assert.equal(replacement.begin.base_sequence, undefined);
     assert.equal(replacement.rows.length, 999);
     assert.equal(replacement.rows.find(row => row.id === '1').name, 'Replacement account');

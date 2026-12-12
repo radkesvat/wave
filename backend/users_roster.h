@@ -4,12 +4,22 @@
 
 namespace wave {
 
-using UsersRosterRows = std::map<std::string, nlohmann::json, std::less<>>;
-
 inline constexpr std::size_t max_users_roster_rows = 100'000;
 inline constexpr std::size_t max_users_roster_bytes = 32 * 1024 * 1024;
 
-// Project a validated, normalized account onto the common live/saved row shape.
+// Both readers encode rows as they validate them. Retaining a second JSON
+// tree until the whole roster is ready costs considerably more than the wire data.
+struct UsersRosterVersion {
+    using Rows = std::map<std::string, std::shared_ptr<const std::string>, std::less<>>;
+    std::uint64_t sequence = 0;
+    std::size_t bytes = 0;
+    Rows rows;
+
+    bool insert(const nlohmann::json& row);
+    void erase(std::string_view id);
+};
+
+// Project a validated saved account onto the summary shape returned by list-users.
 nlohmann::json make_users_roster_row(const nlohmann::json& normalized);
 
 struct UsersRosterClock {
@@ -20,7 +30,7 @@ struct UsersRosterClock {
 enum class UsersRosterLoss { identity, permission };
 
 struct LiveUsersRosterRead {
-    std::optional<UsersRosterRows> rows;
+    std::shared_ptr<UsersRosterVersion> version;
     UsersRosterClock clock;
     std::string error;
     std::optional<UsersRosterLoss> loss;

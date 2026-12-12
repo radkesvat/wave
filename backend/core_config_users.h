@@ -16,6 +16,8 @@ struct stat;
 
 namespace wave {
 
+struct UsersRosterVersion;
+
 class CoreConfigUsers {
   public:
     struct StatsFileRevision {
@@ -56,7 +58,7 @@ class CoreConfigUsers {
     std::string prepare(std::string_view config_name, std::string_view db_name, bool& created) const;
     std::string check_prepare(std::string_view config_name, std::string_view db_name) const;
     bool remove(std::string_view config_name, std::string_view db_name) const;
-    Result load_roster(std::string_view config_name, std::string_view db_name) const;
+    Result load_roster(std::string_view config_name, std::string_view db_name, UsersRosterVersion& version) const;
     std::optional<StatsFileRevision> stats_file_revision(std::string_view config_name, std::string_view db_name) const;
     SavedStats read_stats_account(std::string_view config_name, std::string_view db_name, std::string_view user_id,
                                   const StatsFileRevision& expected) const;

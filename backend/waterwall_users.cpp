@@ -32,7 +32,6 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 constexpr std::size_t page_size = 50;
-constexpr std::size_t max_list_limit = 100;
 constexpr std::size_t max_read_request_bytes = 4 * 1024;
 constexpr std::size_t max_mutation_request_bytes = 32 * 1024;
 constexpr std::size_t max_response_body_bytes = 256 * 1024;
@@ -559,7 +558,7 @@ Json request_body(const WaterWallUsersRequest& request)
         return Json::object();
     }
     if (request.operation == Operation::list) {
-        if (request.list_limit == 0 || request.list_limit > max_list_limit) {
+        if (request.list_limit == 0 || request.list_limit > waterwall_users_max_list_limit) {
             return nullptr;
         }
         Json body{{"limit", request.list_limit}};

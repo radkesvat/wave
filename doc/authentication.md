@@ -322,7 +322,10 @@ delivery pause until the binding is verified.
 The authenticated workspace handler sends these frames with
 `type: "users_roster"`, the subscription string and an `event` field.
 Ordinary workspace snapshots and action replies still use their existing
-format and may arrive between roster frames.
+format and may arrive between roster frames. For a transfer with multiple
+chunks, the handler checks for commands after the first chunk and between
+bursts of up to eight more chunks. It checks the session and database scope
+for every frame.
 
 | Event | Fields and behavior |
 | --- | --- |
@@ -343,9 +346,12 @@ work. Retry starts a fresh scoped subscription. Protocol callers that keep
 their own subscriptions can explicitly refresh them.
 
 The backend bounds the cache at
-100,000 normalized rows and 32 MiB of serialized rows per roster. It keeps
-account credentials, full edit details and write preconditions on their
-separately scoped action paths.
+100,000 normalized rows and 32 MiB of serialized rows per roster. Live
+roster reads request up to 100 summaries per WaterWall page and follow
+the cursor even when a page is short. A reported total over the row limit
+stops the traversal before Wave requests a second page. The older paged
+client still requests 50 records. Account credentials, full edit details
+and write preconditions stay on their separately scoped action paths.
 
 ## Tests
 

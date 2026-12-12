@@ -606,29 +606,9 @@ Json saved_roster_row(Json user)
     return make_users_roster_row(user);
 }
 
-struct SavedRoster {
-    std::optional<Json> rows = Json::array();
-    std::size_t bytes = 2;
-
-    void append(Json user)
-    {
-        if (!rows) {
-            return;
-        }
-        auto summary = saved_roster_row(std::move(user));
-        const auto size = summary.dump().size() + (rows->empty() ? 0 : 1);
-        if (rows->size() == max_users_roster_rows || size > max_users_roster_bytes - bytes) {
-            rows.reset();
-            return;
-        }
-        bytes += size;
-        rows->push_back(std::move(summary));
-    }
-};
-
 using UserIndex = std::map<std::uint64_t, std::size_t>;
 
-UserIndex index_users(const Json& rows, SavedRoster* roster = nullptr)
+UserIndex index_users(const Json& rows, UsersRosterVersion* roster = nullptr)
 {
     UserIndex index;
     std::set<std::string> names;
@@ -661,8 +641,8 @@ UserIndex index_users(const Json& rows, SavedRoster* roster = nullptr)
             const auto network = parse_network(cidr->get_ref<const std::string&>());
             insert_network(network, network.family == AF_INET ? ipv4 : ipv6);
         }
-        if (roster) {
-            roster->append(std::move(user));
+        if (roster && !roster->insert(saved_roster_row(std::move(user)))) {
+            throw UserError("The saved users roster exceeds Wave's 100,000-account or 32 MiB summary limit.");
         }
     }
     return index;
@@ -1015,18 +995,14 @@ bool CoreConfigUsers::remove(std::string_view config_name, std::string_view db_n
            fsync(directory.get()) == 0;
 }
 
-CoreConfigUsers::Result CoreConfigUsers::load_roster(std::string_view config_name, std::string_view db_name) const
+CoreConfigUsers::Result CoreConfigUsers::load_roster(std::string_view config_name, std::string_view db_name,
+                                                     UsersRosterVersion& version) const
 {
     try {
         const File directory(open_users_directory(root_, config_name, db_name));
         auto database = read_saved_database(directory.get(), std::string(db_name));
-        const auto users = database_rows(database);
-        SavedRoster roster;
-        index_users(users, &roster);
-        if (!roster.rows) {
-            return {false, "The saved users roster exceeds Wave's 100,000-account or 32 MiB summary limit."};
-        }
-        return {true, {}, std::move(*roster.rows)};
+        index_users(database_rows(database), &version);
+        return {true, {}};
     } catch (const UserDatabaseAccessError& error) {
         return {.success = false, .message = error.what(), .database_unavailable = true};
     } catch (const UserError& error) {
