@@ -452,6 +452,44 @@ test('persists draft edits, reviews and confirms the shared restart, and offers 
         }
     });
 
+test('offers Save layout for an active draft only after the backend confirms a layout change', async () => {
+    const page = await workspace.browser.newPage({ viewport: desktop });
+    const data = fixture('running');
+    const [row] = data.server.core.configs;
+    row.has_draft = true;
+    const sink = { name: 'Sink', type: 'BlackHole' };
+    const running = { name: row.name, nodes: [sink] };
+    const moved = { ...running, nodes: [{ ...sink, 'panel-settings': { x: 65, y: 29 } }] };
+    const preview = await mockPreview(page, data);
+    try {
+        await page.goto(workspace.url);
+        await page.getByRole('link', { name: row.name, exact: true }).focus();
+        await page.keyboard.press('Enter');
+        const initial = await preview.action(0);
+        initial.reply({ result: { config: running, revision: 'running-revision', editable: false,
+            draft: { config: moved, base_revision: 'running-revision', revision: 'moved' } } });
+        await status(page, /Draft version.*Running and Draft version switch.*Draft saved/);
+        await clickDraftControl(page, 518);
+        const preflight = await preview.action(1);
+        assertRequest(preflight.request, { action: 'preflight_core_config_draft', id: row.id, revision: 'moved' });
+        assert.doesNotMatch(await page.locator('#canvas').getAttribute('aria-label'), /Save layout/);
+        preflight.reply({ result: { apply_mode: 'layout', token: 'positions', affected_configs: [], checks: [] } });
+        await status(page, /1 node moved on the canvas.*without restarting WaterWall.*Save layout\./);
+        await confirmDialog(page, (x, y) => click(page, x, y), 640);
+        const apply = await preview.action(2);
+        assertRequest(apply.request, { action: 'apply_core_config_draft', id: row.id, token: 'positions' });
+        delete row.has_draft;
+        apply.reply();
+        const refresh = await preview.action(3);
+        assertRequest(refresh.request, { action: 'get_core_config', id: row.id });
+        refresh.reply({ result: { config: moved, revision: 'saved-layout', editable: false, draft: null } });
+        await status(page, /Running version\. Running and Draft version switch\./);
+        assert.equal(preview.actions.length, 4);
+    } finally {
+        await page.close();
+    }
+});
+
 test('reviews and applies a pending draft after the core stops without restarting it', async () => {
     const page = await workspace.browser.newPage({ viewport: desktop });
     const data = fixture('running');

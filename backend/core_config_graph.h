@@ -33,6 +33,7 @@ std::string auth_database_name(const nlohmann::json& node, std::string_view conf
                                const nlohmann::json& node_definition);
 std::string validate_config_graph(const nlohmann::json& config, const nlohmann::json& previous,
                                   const WaterWallSchematic* schematic = nullptr);
+bool same_graph_except_positions(nlohmann::json previous, nlohmann::json draft);
 std::string configure_auth_databases(nlohmann::json& config, const OfflineUsersBindings& previous,
                                      std::string_view config_name,
                                      const std::filesystem::path& executable_directory);

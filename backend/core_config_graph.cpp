@@ -308,6 +308,37 @@ std::string validate_config_graph(const Json& config, const Json& previous, cons
     return {};
 }
 
+bool same_graph_except_positions(Json previous, Json draft)
+{
+    auto before = previous.find("nodes");
+    auto after = draft.find("nodes");
+    if (before == previous.end() || after == draft.end() || !before->is_array() || !after->is_array() ||
+        before->size() != after->size()) {
+        return false;
+    }
+    const auto positioned = [](const Json& node) {
+        const auto& panel = field(node, "panel-settings");
+        return panel.contains("x") || panel.contains("y");
+    };
+    for (std::size_t i = 0; i < before->size(); ++i) {
+        if (!positioned((*before)[i]) && !positioned((*after)[i])) {
+            continue;
+        }
+        for (auto* node : {&(*before)[i], &(*after)[i]}) {
+            if (auto panel = node->find("panel-settings"); panel != node->end() && panel->is_object()) {
+                panel->erase("x");
+                panel->erase("y");
+                if (panel->empty()) {
+                    node->erase(panel);
+                }
+            }
+        }
+    }
+    // Keep unknown settings, node order and exact integers in the comparison.
+    // JSON numeric equality alone can equate UINT64_MAX with -1.
+    return previous.dump() == draft.dump();
+}
+
 std::string configure_auth_databases(Json& config, const OfflineUsersBindings& previous, std::string_view config_name,
                                      const fs::path& executable_directory)
 {

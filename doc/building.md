@@ -793,6 +793,11 @@ the executable, the saved files for the active configs, and known file
 dependencies. WaterWall checks additional node settings and chain compatibility
 at startup.
 
+If only node coordinates changed, **Save layout** updates the saved graph
+and the launch revision while WaterWall keeps running. Wave checks the
+current draft, on-disk file, running version and graph contents again before
+saving. Changes to runtime settings still require a restart.
+
 Select **Apply and restart** when you can interrupt the named configs. Wave
 rechecks the plan, stops the shared process, and starts it with the draft in
 place of the previous graph for that config. The restart uses the same set of

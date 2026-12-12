@@ -294,6 +294,75 @@ test('keeps a live connection and launch unchanged while editing, reopening, che
         assert.equal((await launches()).length, 1);
     });
 
+test('saves only node positions on a live graph and rechecks the exact graph and launch before publishing',
+    { skip: process.platform !== 'linux' }, async t => {
+        const fixture = await draftFixture(t);
+        const { perform, send, file, launches, database } = fixture;
+        const id = await createProfiles(fixture);
+        const sequence = JSON.rawJSON('18446744073709551615');
+        const base = { ...JSON.parse(await readFile(file(name), 'utf8')), sequence };
+        const original = JSON.stringify(base);
+        await writeFile(file(name), original);
+        const started = await fixture.start();
+        const connection = createConnection({ host: '127.0.0.1', port: started.port });
+        t.after(() => connection.destroy());
+        await once(connection, 'connect', { signal: AbortSignal.timeout(timeout) });
+        await assertEcho(connection, 'before layout');
+
+        const running = await getDraft(fixture, id);
+        const positions = { x: 41, y: 87 };
+        const changed = { ...base, nodes: [{ ...listener, 'panel-settings': positions }, sink] };
+        const check = async ({ draft: { revision } }) =>
+            (await perform('preflight_core_config_draft', { id, revision })).result;
+        const layout = await saveDraft(fixture, id, changed, running);
+        const plan = await check(layout);
+        assert.equal(plan.apply_mode, 'layout');
+        assert.deepEqual(plan.affected_configs, []);
+        assert.equal(typeof plan.token, 'string', JSON.stringify(plan.checks));
+
+        // A runtime integer can compare equal to a different unsigned value in nlohmann::json.
+        const runtime = await saveDraft(fixture, id, { ...changed, sequence: -1 }, layout);
+        const restart = await check(runtime);
+        assert.equal(restart.apply_mode, 'restart');
+        assertPlan(restart);
+        assert.equal((await send('apply_core_config_draft', { id, token: plan.token })).ok, false);
+        const other = await saveDraft(fixture, id, {
+            ...base, nodes: [{ ...listener, 'panel-settings': { ...positions, 'custom-json': true } }, sink],
+        }, runtime);
+        assert.equal((await check(other)).apply_mode, 'restart');
+        const metadata = await saveDraft(fixture, id, {
+            ...base, nodes: [changed.nodes[0], { ...sink, 'panel-settings': {} }],
+        }, other);
+        assert.equal((await check(metadata)).apply_mode, 'restart');
+        const reviewed = await check(await saveDraft(fixture, id, changed, metadata));
+        assert.equal((await send('apply_core_config_draft', { id, token: restart.token })).ok, false);
+        await writeFile(file(name), original + ' ');
+        const stale = await send('apply_core_config_draft', { id, token: reviewed.token });
+        assert.equal(stale.ok, false);
+        assert.equal(stale.result.token, null);
+        assert.equal(await readFile(file(name), 'utf8'), original + ' ');
+        await writeFile(file(name), original);
+
+        const applied = await perform('apply_core_config_draft', { id, token: reviewed.token });
+        assert.equal(applied.data.server.core.state, 'running');
+        assert.equal(applied.data.server.core.draft_apply, undefined);
+        assert.equal(applied.data.server.core.configs.find(config => config.id === id).has_draft, undefined);
+        const updated = await getDraft(fixture, id);
+        assert.equal(updated.draft, null);
+        assert.equal(updated.editable, false);
+        assert.notEqual(updated.revision, running.revision);
+        assert.deepEqual(updated.config.nodes[0]['panel-settings'], positions);
+        const bytes = await readFile(file(name), 'utf8');
+        assert.match(bytes, /18446744073709551615/);
+        assert.deepEqual(JSON.parse(bytes), updated.config);
+        await assertEcho(connection, 'after layout');
+        assert.equal((await launches()).length, 1);
+        await waitForJson(database, db => db.core_reboot_resume?.launch?.configs
+            .find(config => config.id === id)?.revision === updated.revision);
+        const next = await saveDraft(fixture, id, withPort(changed, 9443), updated);
+        assertPlan(await check(next));
+    });
+
 test('applies a saved draft while its config is inactive without starting or restarting WaterWall',
     { skip: process.platform !== 'linux' }, async t => {
         const fixture = await draftFixture(t);

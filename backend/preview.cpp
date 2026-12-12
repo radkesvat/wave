@@ -2892,11 +2892,13 @@ class Preview {
         return message;
     }
 
-    bool check_inactive_draft(const Json& row, const CoreConfigDraft& draft, Json& result) const
+    bool check_draft_without_restart(const Json& row, const CoreConfigDraft& draft,
+                                     const CoreConfigDocument* live_layout, Json& result) const
     {
         const int id = row.at("id").get<int>();
         const auto& name = row.at("name").get_ref<const std::string&>();
-        result = {{"apply_mode", "save"}, {"affected_configs", Json::array()},
+        const auto mode = live_layout ? "layout" : "save";
+        result = {{"apply_mode", mode}, {"affected_configs", Json::array()},
                   {"checks", Json::array()}, {"token", nullptr}};
         auto& checks = result["checks"];
         const auto add_check = [&](std::string_view check_id, std::string_view label, const std::string& error) {
@@ -2904,17 +2906,19 @@ class Preview {
                               {"status", error.empty() ? "passed" : "failed"}, {"message", error}});
         };
         const auto state = core_->state();
-        const bool ready = (state == "running" || state == "stopped" || state == "missing") &&
-                           !restart_pending_ && !draft_restart_ && !draft_journal_error_ && !core_update_ &&
-                           !shutting_down_ && row.at("active") != true && !live_configs_.contains(id);
-        add_check("inactive", "Configuration can be saved without restarting WaterWall",
+        const bool available = live_layout ? state == "running" && row.at("active") == true
+                                           : (state == "running" || state == "stopped" || state == "missing") &&
+                                                 row.at("active") != true && !live_configs_.contains(id);
+        const bool ready = available && !restart_pending_ && !draft_restart_ && !draft_journal_error_ &&
+                           !core_update_ && !shutting_down_;
+        add_check(live_layout ? "layout" : "inactive", "Configuration can be saved without restarting WaterWall",
                   ready ? "" : "Wait for any core operation to finish and resolve any draft recovery first.");
         if (!ready) {
             return false;
         }
         const auto base = config_files_.read(name);
         const std::string base_error = !base.error.empty() ? base.error :
-            draft.base_revision != base.revision ?
+            draft.base_revision != base.revision || (live_layout && live_layout->revision != base.revision) ?
                 "The saved configuration changed since this draft was created. Review it before replacing the draft." : "";
         add_check("base", "Draft matches the saved configuration", base_error);
         if (!base_error.empty()) {
@@ -2922,22 +2926,24 @@ class Preview {
         }
         const auto graph_error = draft_graph_error(row, draft.document, base.config);
         add_check("graph", "Wave graph and references", graph_error);
-        std::string database_error;
-        std::vector<std::string> dependencies;
-        if (graph_error.empty()) {
-            database_error = check_draft_databases(name, draft.document.config);
+        if (!graph_error.empty()) {
+            return false;
+        }
+        if (!live_layout) {
+            const auto database_error = check_draft_databases(name, draft.document.config);
             add_check("databases", "Authentication database paths", database_error);
+            std::vector<std::string> dependencies;
             check_config_dependencies(dependencies, database_->directory(), draft.document.config, name);
             add_check("dependencies", "Known WaterWall file dependencies", dependency_errors(dependencies));
-        }
-        checks.push_back({{"id", "startup"}, {"label", "WaterWall settings and chain compatibility"},
-                          {"status", "pending"}, {"message", "WaterWall checks these when the config is next started."}});
-        if (!graph_error.empty() || !database_error.empty() || !dependencies.empty()) {
-            return false;
+            checks.push_back({{"id", "startup"}, {"label", "WaterWall settings and chain compatibility"},
+                              {"status", "pending"}, {"message", "WaterWall checks these when the config is next started."}});
+            if (!database_error.empty() || !dependencies.empty()) {
+                return false;
+            }
         }
         // Bind the token to the exact draft, saved base, selected release and run.
         // A later live restart or a different draft cannot reuse a save-only token.
-        const Json plan{{"mode", "save"}, {"id", id}, {"name", name}, {"version", waterwall_version()},
+        const Json plan{{"mode", mode}, {"id", id}, {"name", name}, {"version", waterwall_version()},
                         {"base_revision", base.revision}, {"draft_revision", draft.document.revision},
                         {"state", state}};
         result["token"] = CoreConfigFiles::revision_of(users_session_id_ + '/' + std::to_string(live_run_) + '/' +
@@ -2945,19 +2951,34 @@ class Preview {
         return true;
     }
 
-    Reply apply_inactive_draft(Json& row, const CoreConfigDraft& draft)
+    Reply apply_draft_without_restart(Json& row, const CoreConfigDraft& draft, CoreConfigDocument* live_layout)
     {
         const auto& name = row.at("name").get_ref<const std::string&>();
         std::vector<std::string> created;
-        if (auto error = prepare_auth_databases(name, draft.document.config, created); !error.empty()) {
-            remove_created_auth_databases(name, created);
-            return {false, std::move(error)};
+        if (!live_layout) {
+            if (auto error = prepare_auth_databases(name, draft.document.config, created); !error.empty()) {
+                remove_created_auth_databases(name, created);
+                return {false, std::move(error)};
+            }
         }
-        if (!config_files_.save(name, draft.document.contents)) {
+        const auto saved = config_files_.save(name, draft.document.contents);
+        if (!saved) {
             remove_created_auth_databases(name, created);
             return {false, "Could not publish the draft configuration file."};
         }
-        update_config_tabs(row, draft.document.config);
+        if (live_layout) {
+            if (!update_panel_settings_launch_revision(row.at("id").get<int>(), live_layout->revision, *saved)) {
+                if (config_files_.save(name, live_layout->contents)) {
+                    return {false, "Could not update the WaterWall startup resume record. The previous layout was kept."};
+                }
+                return {false, "Could not update the WaterWall startup resume record or restore the previous layout. "
+                               "Review the saved configuration.", true};
+            }
+            *live_layout = draft.document;
+            live_layout->revision = *saved;
+        } else {
+            update_config_tabs(row, draft.document.config);
+        }
         if (!config_files_.remove_draft(name)) {
             // The new base is already saved. Keep the draft if cleanup fails.
             sync_draft_flag(row);
@@ -2966,7 +2987,8 @@ class Preview {
                             "warning");
         }
         sync_draft_flag(row);
-        return complete("Applied the draft for " + std::string(registered_config_label(row)) + " without restarting WaterWall.");
+        const auto action = live_layout ? "Saved the layout for " : "Applied the draft for ";
+        return complete(action + std::string(registered_config_label(row)) + " without restarting WaterWall.");
     }
 
     std::optional<DraftRestart> check_draft_restart(const Json& row, const CoreConfigDraft& draft, Json& result) const
@@ -4863,8 +4885,14 @@ class Preview {
             return {false, "The draft changed. Reload it before checking again."};
         }
         auto result = Json::object();
-        if (row->at("active") != true && !live_configs_.contains(id)) {
-            const bool ready = check_inactive_draft(*row, *draft, result);
+        // Derive the mode again on apply. A layout token must never publish runtime changes.
+        const auto live = live_configs_.find(id);
+        const bool inactive = row->at("active") != true && live == live_configs_.end();
+        const bool layout = live != live_configs_.end() &&
+                            same_graph_except_positions(live->second.config, draft->document.config);
+        if (inactive || layout) {
+            auto* live_layout = layout ? &live->second : nullptr;
+            const bool ready = check_draft_without_restart(*row, *draft, live_layout, result);
             if (action == "preflight_core_config_draft") {
                 return {true, {}, false, std::move(result)};
             }
@@ -4872,7 +4900,7 @@ class Preview {
                 return {false, "The draft, saved configuration or checks changed. Review the apply screen again.",
                         false, std::move(result)};
             }
-            return apply_inactive_draft(*row, *draft);
+            return apply_draft_without_restart(*row, *draft, live_layout);
         }
         auto restart = check_draft_restart(*row, *draft, result);
         if (action == "preflight_core_config_draft") {

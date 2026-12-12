@@ -669,6 +669,9 @@ constexpr char reload_title[] = "Reload configuration";
 constexpr char discard_draft_title[] = "Discard draft";
 constexpr char discard_draft_question[] = "Delete this draft and all of its changes?";
 constexpr char review_draft_title[] = "Review draft";
+constexpr char save_layout_label[] = "Save layout";
+constexpr char save_layout_notice[] =
+    "Save the node positions without restarting WaterWall or interrupting connections.";
 constexpr char recover_draft_title[] = "Return to previous configuration";
 
 const Json& import_schematic()
@@ -2313,14 +2316,19 @@ void render_draft_dialog(State& state, PreviewSession& session)
     if (state.dialog == State::Dialog::review_draft) {
         const bool current = can_submit && !state.refresh_needed;
         const bool save_only = field(state.preflight, "apply_mode") == "save";
-        const bool can_apply =
-            current && field(core_status(session), "draft_apply").is_null() &&
-            field(state.preflight, "token").is_string() && !state.changes.identical &&
-            (save_only ? !state.active : state.active && !array_field(state.preflight, "affected_configs").empty());
+        const bool layout = field(state.preflight, "apply_mode") == "layout";
+        const auto& affected = array_field(state.preflight, "affected_configs");
+        const bool matches_state = save_only ? !state.active : state.active && (layout || !affected.empty());
+        const bool can_apply = current && matches_state &&
+                               field(core_status(session), "draft_apply").is_null() &&
+                               field(state.preflight, "token").is_string() && !state.changes.identical;
+        const auto apply_label = layout         ? save_layout_label
+                                 : state.active ? "Apply and restart"
+                                                : "Apply draft";
         Dialog popup(review_draft_title, 640,
                      {{"Cancel", pending && state.operation == State::Request::apply},
                       {"Run checks again", !current},
-                      {state.active ? "Apply and restart" : "Apply draft", !can_apply}},
+                      {apply_label, !can_apply}},
                      {.busy = pending});
         if (!popup) {
             return;
@@ -2351,8 +2359,10 @@ void render_draft_dialog(State& state, PreviewSession& session)
                 ImGui::TreePop();
             }
         }
-        const auto& affected = array_field(state.preflight, "affected_configs");
-        if (save_only) {
+        if (layout) {
+            ImGui::Separator();
+            wrapped(save_layout_notice);
+        } else if (save_only) {
             ImGui::Separator();
             wrapped("Applying this draft saves the configuration without starting or restarting WaterWall.");
         } else if (!affected.empty()) {
@@ -3092,7 +3102,8 @@ void update_config_nodes(ConfigNodesState& state, PreviewSession& session)
     }
     if (result->ok()) {
         if (workflow) {
-            if (operation == apply && field(state.preflight, "apply_mode") == "save") {
+            const auto& mode = field(state.preflight, "apply_mode");
+            if (operation == apply && (mode == "save" || mode == "layout")) {
                 state.refresh_needed = true;
             }
             if (operation == discard_draft) {
@@ -3369,7 +3380,9 @@ std::string describe_config_nodes(const ConfigNodesState& state)
                 }
             }
             const auto& affected = array_field(state.preflight, "affected_configs");
-            if (field(state.preflight, "apply_mode") == "save") {
+            if (field(state.preflight, "apply_mode") == "layout") {
+                description += std::format(" {} {}.", save_layout_notice, save_layout_label);
+            } else if (field(state.preflight, "apply_mode") == "save") {
                 description += " Applying this draft saves the configuration without starting or restarting WaterWall.";
                 description += " Apply draft.";
             } else if (!affected.empty()) {
